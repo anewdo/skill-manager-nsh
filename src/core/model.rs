@@ -57,6 +57,36 @@ string_enum!(LocalState, {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum DeployMode {
+    Link,
+    Copy,
+}
+
+string_enum!(DeployMode, {
+    Link => "link",
+    Copy => "copy"
+});
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRecord {
+    pub key: String,
+    pub enabled: bool,
+    pub custom_path: Option<String>,
+    pub mode: Option<DeployMode>,
+    pub is_custom: bool,
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentDeploymentRecord {
+    pub skill_id: String,
+    pub dir_name: String,
+    pub dir_key: String,
+    pub mode: DeployMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum UpdateState {
     Unknown,
     UpToDate,
@@ -300,6 +330,9 @@ pub struct Settings {
     pub proxy: ProxySettings,
     #[serde(default = "show_market_avatars_default")]
     pub show_market_avatars: bool,
+    /// Agents the user hid from the navigation; display only.
+    #[serde(default)]
+    pub hidden_agents: Vec<String>,
 }
 
 fn show_market_avatars_default() -> bool {
@@ -313,6 +346,7 @@ impl Default for Settings {
             theme: Theme::default(),
             proxy: ProxySettings::default(),
             show_market_avatars: show_market_avatars_default(),
+            hidden_agents: Vec::new(),
         }
     }
 }
@@ -355,6 +389,7 @@ impl SettingsPatch {
             show_market_avatars: self
                 .show_market_avatars
                 .unwrap_or(current.show_market_avatars),
+            hidden_agents: current.hidden_agents.clone(),
         }
     }
 }
@@ -432,6 +467,19 @@ mod tests {
 
         assert_eq!(saved.language, Language::En);
         assert!(saved.show_market_avatars);
+    }
+
+    #[test]
+    fn settings_saved_before_agent_visibility_hid_no_agents() {
+        let saved = serde_json::from_value::<Settings>(serde_json::json!({
+            "language": "zh_cn",
+            "theme": "system",
+            "proxy": { "mode": "system", "custom_url": null },
+            "show_market_avatars": true
+        }))
+        .unwrap();
+
+        assert!(saved.hidden_agents.is_empty());
     }
 
     #[test]

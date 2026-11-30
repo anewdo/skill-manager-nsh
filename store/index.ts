@@ -3,7 +3,9 @@ import type { ToastMessage, ToastTone } from "../components/ui";
 import * as api from "../lib/api";
 import { conflictSkillId, describeError, toAppError } from "../lib/errors";
 import { translate, type MessageKey, type MessageParams } from "../i18n";
+import { reconcileSelection } from "./agents";
 import type {
+  AgentSummary,
   AppError,
   InstalledSkill,
   InstallResult,
@@ -32,6 +34,14 @@ export interface AppStore {
   /** Every Installed Skill of the library. */
   readonly skills: Signal<InstalledSkill[]>;
   readonly skillsError: Signal<AppError | null>;
+  /** Every built-in and custom Agent, in navigation order. */
+  readonly agents: Signal<AgentSummary[]>;
+  readonly agentsError: Signal<AppError | null>;
+  /** The Agent shown by the Agents page; null when every Agent is hidden. */
+  readonly selectedAgentKey: Signal<string | null>;
+  readonly agentsCollapsed: Signal<boolean>;
+  readonly agentManagerOpen: Signal<boolean>;
+  readonly agentVisibilityPending: Signal<ReadonlySet<string>>;
   /** The operation running or queued most recently, of any kind. */
   readonly activeOperation: Signal<OperationSnapshot | null>;
   readonly installs: Signal<InstallTracker[]>;
@@ -44,6 +54,14 @@ export interface AppStore {
   errorText(error: AppError): string;
   start(): void;
   refreshSkills(): Promise<void>;
+  refreshAgents(): Promise<void>;
+  setAgentVisible(key: string, visible: boolean): Promise<void>;
+  /** Shows or hides every Agent that is not already in that state. */
+  setAllAgentsVisible(visible: boolean): Promise<void>;
+  selectAgent(key: string): void;
+  setAgentsCollapsed(collapsed: boolean): void;
+  openAgentManager(): void;
+  closeAgentManager(): void;
   saveSettings(patch: SettingsPatch): Promise<Settings>;
   /** The latest snapshot of an operation the app has seen. */
   operation(id: string): OperationSnapshot | null;
@@ -67,6 +85,12 @@ export function createAppStore(): AppStore {
   const settingsError = signal<AppError | null>(null);
   const skills = signal<InstalledSkill[]>([]);
   const skillsError = signal<AppError | null>(null);
+  const agents = signal<AgentSummary[]>([]);
+  const agentsError = signal<AppError | null>(null);
+  const selectedAgentKey = signal<string | null>(null);
+  const agentsCollapsed = signal(false);
+  const agentManagerOpen = signal(false);
+  const agentVisibilityPending = signal<ReadonlySet<string>>(new Set());
   const activeOperation = signal<OperationSnapshot | null>(null);
   const operations = signal<Record<string, OperationSnapshot>>({});
   const installs = signal<InstallTracker[]>([]);
@@ -76,7 +100,9 @@ export function createAppStore(): AppStore {
 
   let started = false;
   let skillsRequest = 0;
+  let agentsRequest = 0;
   let settingsQueue: Promise<unknown> = Promise.resolve();
+  let agentVisibilityQueue: Promise<unknown> = Promise.resolve();
 
   const text: TextFn = (key, params) =>
     translate(settings()?.language ?? "zh_cn")(key, params);
@@ -164,6 +190,76 @@ export function createAppStore(): AppStore {
     }
   }
 
+  async function refreshAgents(): Promise<void> {
+    const request = ++agentsRequest;
+    try {
+      const list = await api.listAgents();
+      if (request !== agentsRequest) {
+        return;
+      }
+      agents.set(list);
+      agentsError.set(null);
+      reconcileAgentSelection(list);
+    } catch (error) {
+      if (request !== agentsRequest) {
+        return;
+      }
+      agentsError.set(toAppError(error));
+    }
+  }
+
+  function reconcileAgentSelection(list: AgentSummary[]): void {
+    selectedAgentKey.set(reconcileSelection(list, selectedAgentKey()));
+  }
+
+  async function setAgentVisible(key: string, visible: boolean): Promise<void> {
+    const pending = new Set(agentVisibilityPending());
+    pending.add(key);
+    agentVisibilityPending.set(pending);
+    const request = agentVisibilityQueue.then(() => api.setAgentVisible(key, visible));
+    agentVisibilityQueue = request.catch(() => undefined);
+    try {
+      const list = await request;
+      agents.set(list);
+      agentsError.set(null);
+      reconcileAgentSelection(list);
+    } catch (error) {
+      notifyFailure("agents.visibilityFailed", error);
+    } finally {
+      const next = new Set(agentVisibilityPending());
+      next.delete(key);
+      agentVisibilityPending.set(next);
+    }
+  }
+
+  async function setAllAgentsVisible(visible: boolean): Promise<void> {
+    const pending = agentVisibilityPending();
+    await Promise.all(
+      agents()
+        .filter((agent) => agent.visible !== visible && !pending.has(agent.key))
+        .map((agent) => setAgentVisible(agent.key, visible)),
+    );
+  }
+
+  function selectAgent(key: string): void {
+    const agent = agents().find((item) => item.key === key);
+    if (agent?.visible) {
+      selectedAgentKey.set(key);
+    }
+  }
+
+  function setAgentsCollapsed(collapsed: boolean): void {
+    agentsCollapsed.set(collapsed);
+  }
+
+  function openAgentManager(): void {
+    agentManagerOpen.set(true);
+  }
+
+  function closeAgentManager(): void {
+    agentManagerOpen.set(false);
+  }
+
   async function loadSettings(): Promise<void> {
     try {
       const value = await api.getSettings();
@@ -186,6 +282,7 @@ export function createAppStore(): AppStore {
     downloads.start();
     void loadSettings();
     void refreshSkills();
+    void refreshAgents();
     readActiveOperation();
   }
 
@@ -289,6 +386,12 @@ export function createAppStore(): AppStore {
     settingsError,
     skills,
     skillsError,
+    agents,
+    agentsError,
+    selectedAgentKey,
+    agentsCollapsed,
+    agentManagerOpen,
+    agentVisibilityPending,
     activeOperation,
     installs,
     toasts: toasts.list,
@@ -298,6 +401,13 @@ export function createAppStore(): AppStore {
     errorText,
     start,
     refreshSkills,
+    refreshAgents,
+    setAgentVisible,
+    setAllAgentsVisible,
+    selectAgent,
+    setAgentsCollapsed,
+    openAgentManager,
+    closeAgentManager,
     saveSettings,
     operation,
     startInstall,

@@ -178,6 +178,7 @@ export interface Settings {
   theme: Theme;
   proxy: ProxySettings;
   show_market_avatars: boolean;
+  hidden_agents: string[];
 }
 
 export interface SettingsPatch {
@@ -282,4 +283,70 @@ export interface UrlDiscovery {
   revision: string;
   candidates: UrlCandidate[];
   issues: { path: string; error: AppError }[];
+}
+
+export type DeployMode = "link" | "copy";
+
+/** One built-in or custom Agent with detection and navigation display state. */
+export interface AgentSummary {
+  key: string;
+  display_name: string;
+  is_custom: boolean;
+  enabled: boolean;
+  detected: boolean;
+  configured: boolean;
+  visible: boolean;
+  /** The Agent's own directory, where its installation is detected. */
+  main_path: string;
+  /** The Skills directory this app scans. */
+  skills_path: string;
+  path_exists: boolean;
+  mode: DeployMode | null;
+}
+
+export type AgentEntryKind =
+  | "skill"
+  | "library_link"
+  | "external_link"
+  | "dangling_link"
+  | "folder"
+  | "file"
+  | "error";
+
+export interface AgentDirectoryEntry {
+  name: string;
+  path: string;
+  kind: AgentEntryKind;
+  managed: boolean;
+  /** A SKILL.md can be read when the user explicitly previews this entry. */
+  previewable: boolean;
+  skill_id?: string;
+  display_name?: string;
+  detail?: string;
+  /** `wrapper/child` for a Skill found one level below a folder. */
+  relative_path?: string;
+}
+
+/** The SKILL.md of one Agent directory entry, read only on an explicit preview. */
+export interface AgentSkillPreview {
+  path: string;
+  name: string;
+  description: string;
+  skill_md: string;
+}
+
+export interface AgentScanIssue {
+  path: string;
+  message: string;
+}
+
+export interface AgentDirectorySnapshot {
+  agent_key: string;
+  root_path: string;
+  exists: boolean;
+  entries: AgentDirectoryEntry[];
+  issues: AgentScanIssue[];
+  error: AppError | null;
+  truncated: boolean;
+  scanned_at: number;
 }

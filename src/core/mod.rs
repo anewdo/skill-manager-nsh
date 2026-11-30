@@ -1,3 +1,4 @@
+pub mod agents;
 pub(crate) mod archive;
 pub mod central_repo;
 pub mod content_identity;

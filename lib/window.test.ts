@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { primaryWorkArea, startingWindowBounds, type WindowDisplay } from "./window";
+import { gridColumnsFor, primaryWorkArea, startingWindowBounds, type WindowDisplay } from "./window";
 
 function display(primary: boolean, x: number, y: number, width: number, height: number): WindowDisplay {
   return { primary, visibleBounds: { origin: { x, y }, size: { width, height } } };
@@ -42,4 +42,11 @@ test("shrinks the window on small displays and keeps a positive size", () => {
 test("skips placement when no display is available", () => {
   expect(startingWindowBounds(null)).toBe(null);
   expect(startingWindowBounds(undefined)).toBe(null);
+});
+
+test("picks card grid columns from the window width", () => {
+  expect(gridColumnsFor(600)).toBe(1);
+  expect(gridColumnsFor(700)).toBe(2);
+  expect(gridColumnsFor(1024)).toBe(3);
+  expect(gridColumnsFor(1400)).toBe(4);
 });

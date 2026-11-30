@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 
+use crate::core::agents::{paths, service};
 use crate::core::central_repo::CentralRepo;
 use crate::core::error::{AppError, Result};
 use crate::core::http;
@@ -333,6 +334,59 @@ impl AppNative {
             )))
         })?;
         run_json(move || settings::update(&app_state()?.store, patch)).await
+    }
+
+    /// Lists built-in and custom Agents with detection and display preferences.
+    pub async fn list_agents() -> std::result::Result<JsonValue, JsError> {
+        run_json(|| {
+            let state = app_state()?;
+            service::list(&state.store, &paths::home_directory()?)
+        })
+        .await
+    }
+
+    /// Reads one Agent's main Skills directory without modifying it.
+    pub async fn agent_directory(agent_key: String) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || {
+            let state = app_state()?;
+            service::directory_snapshot(
+                &state.store,
+                &state.repo,
+                &paths::home_directory()?,
+                &agent_key,
+            )
+        })
+        .await
+    }
+
+    /// Reads the SKILL.md of one observed directory entry for an explicit preview.
+    pub async fn agent_skill_preview(
+        agent_key: String,
+        entry_path: String,
+    ) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || {
+            let state = app_state()?;
+            service::skill_preview(
+                &state.store,
+                &paths::home_directory()?,
+                &agent_key,
+                &entry_path,
+            )
+        })
+        .await
+    }
+
+    /// Persists whether an Agent appears in the navigation and returns the refreshed list.
+    pub async fn set_agent_visible(
+        agent_key: String,
+        visible: bool,
+    ) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || {
+            let state = app_state()?;
+            service::set_visible(&state.store, &agent_key, visible)?;
+            service::list(&state.store, &paths::home_directory()?)
+        })
+        .await
     }
 
     /// Clears the in-memory market and preview caches and reports the removed count.

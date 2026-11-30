@@ -1,5 +1,8 @@
 import { nativeModule } from "nsh";
 import type {
+  AgentDirectorySnapshot,
+  AgentSkillPreview,
+  AgentSummary,
   CacheClearReport,
   LocalDiscovery,
   ConnectivityCheck,
@@ -41,6 +44,10 @@ interface NativeModules {
     subscribeOperations(onEvent: (value: OperationEvent) => void): Promise<void>;
     getSettings(): Promise<unknown>;
     updateSettings(patch: unknown): Promise<unknown>;
+    listAgents(): Promise<unknown>;
+    agentDirectory(agentKey: string): Promise<unknown>;
+    agentSkillPreview(agentKey: string, entryPath: string): Promise<unknown>;
+    setAgentVisible(agentKey: string, visible: boolean): Promise<unknown>;
     clearCache(): Promise<unknown>;
     testConnectivity(): Promise<unknown>;
     dataDirectory(): Promise<unknown>;
@@ -153,6 +160,25 @@ export async function getSettings(): Promise<Settings> {
 
 export async function updateSettings(patch: SettingsPatch): Promise<Settings> {
   return await AppNative.updateSettings(patch) as Settings;
+}
+
+export async function listAgents(): Promise<AgentSummary[]> {
+  return await AppNative.listAgents() as AgentSummary[];
+}
+
+export async function agentDirectory(agentKey: string): Promise<AgentDirectorySnapshot> {
+  return await AppNative.agentDirectory(agentKey) as AgentDirectorySnapshot;
+}
+
+export async function agentSkillPreview(
+  agentKey: string,
+  entryPath: string,
+): Promise<AgentSkillPreview> {
+  return await AppNative.agentSkillPreview(agentKey, entryPath) as AgentSkillPreview;
+}
+
+export async function setAgentVisible(agentKey: string, visible: boolean): Promise<AgentSummary[]> {
+  return await AppNative.setAgentVisible(agentKey, visible) as AgentSummary[];
 }
 
 export async function clearCache(): Promise<CacheClearReport> {

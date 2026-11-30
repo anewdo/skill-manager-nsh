@@ -40,6 +40,9 @@ nsh 不提供内置图标。项目内所有图标集中定义在 [icon.tsx](../c
 | `minus` | `minus` | 复选框的部分选中 |
 | `package` | `package` | 技能库为空 |
 | `searchX` | `search-x` | 搜索或筛选无结果 |
+| `bot` | `bot` | Agent 导航、品牌缺图时的默认图 |
+| `link` | `link` | Agent 目录中的链接条目 |
+| `file` | `file` | Agent 目录中的文件条目 |
 
 ## 3. 使用方式
 

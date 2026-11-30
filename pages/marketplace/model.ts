@@ -16,20 +16,6 @@ export function filterBySource(
   return skills.filter((skill) => skill.lineage.source_type === filter);
 }
 
-/** The grid's column count for the window's width in points. */
-export function gridColumnsFor(width: number): number {
-  if (width >= 1400) {
-    return 4;
-  }
-  if (width >= 1024) {
-    return 3;
-  }
-  if (width >= 700) {
-    return 2;
-  }
-  return 1;
-}
-
 /** The GitHub owner of a Marketplace Entry; null for sources without one. */
 export function githubOwner(entry: MarketplaceSkill): string | null {
   if (entry.lineage.source_type !== "github") {

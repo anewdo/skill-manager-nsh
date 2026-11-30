@@ -76,6 +76,14 @@ _Avoid_: Agent、同步目标
 应用在某个 Deploy Target 中为一份 Installed Skill 放置的链接或副本的记录。它记录的是应用过去做过什么，不证明磁盘上现在的内容归应用所有。
 _Avoid_: 同步、安装
 
+**Deployment Baseline**:
+一份复制 Deployment 上次成功部署时的完整目录内容状态，用于识别副本此后的文件增删、目录变化和内容修改。
+_Avoid_: Content Baseline、当前源内容
+
+**Link Adoption**:
+将 Agent 主 Skills 目录内已有且指向 Installed Skill 的未记录链接确认为一条 Deployment 的操作，保持现有链接及其源内容不变。
+_Avoid_: Local Import、安装
+
 **Desired State**:
 用户希望某个 Deploy Target 拥有的 Installed Skill 集合，等于其启用的 Preset 的成员与单独启用的 Skill 的并集。
 _Avoid_: 已部署列表、当前 Preset

@@ -30,6 +30,7 @@
       "success": "#1f8f55",
       "warning": "#b86a14",
       "info": "#2f6fc4",
+      "brand-tile": "#ffffff",
       "overlay": "#10121866"
     },
     "dark": {
@@ -59,6 +60,7 @@
       "success": "#4fc48d",
       "warning": "#e6a04e",
       "info": "#6aa9f0",
+      "brand-tile": "#f1f2f5",
       "overlay": "#00000099"
     }
   }

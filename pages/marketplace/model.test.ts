@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { InstalledSkill, MarketplaceSkill, SourceType } from "../../lib/types";
-import { filterBySource, githubOwner, gridColumnsFor, installedLineages } from "./model";
+import { filterBySource, githubOwner, installedLineages } from "./model";
 
 function entry(name: string, sourceType: SourceType = "github"): MarketplaceSkill {
   return {
@@ -58,13 +58,6 @@ test("collects the lineage keys of the skills whose files still exist", () => {
   ]);
 
   expect([...keys].sort()).toEqual(["github:owner/repo/one", "well-known:example.com/two"]);
-});
-
-test("picks the grid columns from the window width", () => {
-  expect(gridColumnsFor(600)).toBe(1);
-  expect(gridColumnsFor(700)).toBe(2);
-  expect(gridColumnsFor(1024)).toBe(3);
-  expect(gridColumnsFor(1400)).toBe(4);
 });
 
 test("recognizes a marketplace entry after its real repository directory is resolved", () => {

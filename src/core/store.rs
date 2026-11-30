@@ -8,7 +8,10 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use super::central_repo::CentralRepo;
 use super::error::{AppError, ErrorCode, Result};
 use super::migrations;
-use super::model::{InstalledSkill, LocalState, Settings, SkillSource, UpdateState};
+use super::model::{
+    AgentDeploymentRecord, AgentRecord, DeployMode, InstalledSkill, LocalState, Settings,
+    SkillSource, UpdateState,
+};
 use super::sources::github::common::GitVerification;
 
 const SETTINGS_KEY: &str = "app";
@@ -38,6 +41,12 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn in_memory() -> Result<Self> {
         Self::from_connection(Connection::open_in_memory()?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn execute_batch_for_test(&self, sql: &str) -> Result<()> {
+        self.conn()?.execute_batch(sql)?;
+        Ok(())
     }
 
     fn from_connection(conn: Connection) -> Result<Self> {
@@ -266,6 +275,80 @@ impl Store {
         )?;
         Ok(())
     }
+
+    pub fn agent_records(&self) -> Result<Vec<AgentRecord>> {
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT key, enabled, custom_path, mode, is_custom, display_name
+             FROM agents
+             ORDER BY is_custom, key",
+        )?;
+        let records = statement
+            .query_map([], map_agent)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        records
+            .into_iter()
+            .map(|(record, mode)| {
+                Ok(AgentRecord {
+                    mode: mode.map(|mode| DeployMode::parse(&mode)).transpose()?,
+                    ..record
+                })
+            })
+            .collect()
+    }
+
+    pub fn agent_record(&self, key: &str) -> Result<Option<AgentRecord>> {
+        let conn = self.conn()?;
+        let record = conn
+            .query_row(
+                "SELECT key, enabled, custom_path, mode, is_custom, display_name
+                 FROM agents WHERE key = ?1",
+                [key],
+                map_agent,
+            )
+            .optional()?;
+        record
+            .map(|(record, mode)| {
+                Ok(AgentRecord {
+                    mode: mode.map(|mode| DeployMode::parse(&mode)).transpose()?,
+                    ..record
+                })
+            })
+            .transpose()
+    }
+
+    /// Deployments whose target is the given directory. Reading only.
+    pub fn deployments_for_root(&self, root: &Path) -> Result<Vec<AgentDeploymentRecord>> {
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT d.skill_id, d.dir_name, d.dir_key, d.mode, t.root_path
+             FROM deployments d
+             JOIN deploy_targets t ON t.id = d.target_id",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut deployments = Vec::new();
+        for (skill_id, dir_name, dir_key, mode, root_path) in rows {
+            if super::agents::paths::same_path(Path::new(&root_path), root) {
+                deployments.push(AgentDeploymentRecord {
+                    skill_id,
+                    dir_name,
+                    dir_key,
+                    mode: DeployMode::parse(&mode)?,
+                });
+            }
+        }
+        Ok(deployments)
+    }
 }
 
 fn insert_skill_on(
@@ -322,6 +405,20 @@ fn source_columns(
             Some(serde_json::to_string(source)?),
         ))
     })
+}
+
+fn map_agent(row: &Row<'_>) -> rusqlite::Result<(AgentRecord, Option<String>)> {
+    Ok((
+        AgentRecord {
+            key: row.get(0)?,
+            enabled: row.get::<_, i64>(1)? != 0,
+            custom_path: row.get(2)?,
+            mode: None,
+            is_custom: row.get::<_, i64>(4)? != 0,
+            display_name: row.get(5)?,
+        },
+        row.get(3)?,
+    ))
 }
 
 fn map_skill(row: &Row<'_>) -> rusqlite::Result<InstalledSkill> {

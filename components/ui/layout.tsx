@@ -11,6 +11,8 @@ export function Page(props: { children?: JSX.Element }) {
 export interface PageHeaderProps {
   title: string;
   subtitle?: string;
+  /** An identity mark before the title, such as a brand or an avatar. */
+  leading?: JSX.Element;
   /** Its actions, at the end of the title's row. */
   children?: JSX.Element;
 }
@@ -18,6 +20,7 @@ export interface PageHeaderProps {
 export function PageHeader(props: PageHeaderProps) {
   return (
     <View class="flex-row items-center gap-3 px-6 pt-5 pb-3">
+      {props.leading}
       <View class="flex-1 gap-0.5">
         <Label variant="title">{props.title}</Label>
         <If when={props.subtitle}>
@@ -46,6 +49,8 @@ export function Notices(props: { children?: JSX.Element }) {
 export interface CardProps {
   /** Layout classes only: padding, gaps, `flex-1`. */
   class?: string;
+  /** With it the card takes presses and shows it under the pointer. */
+  onPress?: () => void;
   testID?: string;
   children?: JSX.Element;
 }
@@ -53,7 +58,12 @@ export interface CardProps {
 export function Card(props: CardProps) {
   return (
     <View
-      class={cx("rounded-(--radius) border border-border bg-card", props.class)}
+      class={cx(
+        "rounded-(--radius) border border-border bg-card",
+        props.onPress === undefined ? undefined : "hover:border-input",
+        props.class,
+      )}
+      onPress={props.onPress === undefined ? undefined : () => props.onPress?.()}
       testID={props.testID}
     >
       {props.children}

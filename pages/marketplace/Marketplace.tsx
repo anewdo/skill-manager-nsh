@@ -18,6 +18,7 @@ import {
 import type { MessageKey } from "../../i18n";
 import { formatCount } from "../../lib/format";
 import type { LeaderboardKind, MarketplaceSkill } from "../../lib/types";
+import { gridColumnsFor } from "../../lib/window";
 import type { AppStore } from "../../store";
 import { MarketCard } from "./components/MarketCard";
 import { LocalImportPanel } from "./components/LocalImportPanel";
@@ -25,7 +26,7 @@ import { PreviewModal } from "./components/PreviewModal";
 import { UrlImportPanel } from "./components/UrlImportPanel";
 import { createImportController, type MarketplaceTab } from "./import-controller";
 import { createMarketplaceController } from "./controller";
-import { gridColumnsFor, sourceFilters, type SourceFilter } from "./model";
+import { sourceFilters, type SourceFilter } from "./model";
 
 const kinds: LeaderboardKind[] = ["all_time", "trending", "hot"];
 

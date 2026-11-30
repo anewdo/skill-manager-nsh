@@ -90,12 +90,17 @@ export function Tip(props: { text: string }): JSX.Element {
 }
 
 export type IconButtonTone = "default" | "danger";
+export type IconButtonSize = "sm" | "md";
 
-const iconButtonClass: Record<IconButtonTone, string> = {
-  default:
-    "h-7 w-7 items-center justify-center rounded-(--radius) hover:bg-accent active:bg-accent disabled:opacity-40",
-  danger:
-    "h-7 w-7 items-center justify-center rounded-(--radius) hover:bg-destructive/10 active:bg-destructive/20 disabled:opacity-40",
+const iconButtonClass: Record<IconButtonTone, Record<IconButtonSize, string>> = {
+  default: {
+    md: "h-7 w-7 items-center justify-center rounded-(--radius) hover:bg-accent active:bg-accent disabled:opacity-40",
+    sm: "h-5 w-5 items-center justify-center rounded-(--radius) hover:bg-accent active:bg-accent disabled:opacity-40",
+  },
+  danger: {
+    md: "h-7 w-7 items-center justify-center rounded-(--radius) hover:bg-destructive/10 active:bg-destructive/20 disabled:opacity-40",
+    sm: "h-5 w-5 items-center justify-center rounded-(--radius) hover:bg-destructive/10 active:bg-destructive/20 disabled:opacity-40",
+  },
 };
 
 export interface IconButtonProps {
@@ -104,22 +109,27 @@ export interface IconButtonProps {
   label: string;
   onPress: () => void;
   tone?: IconButtonTone;
+  /** Its height, default `md`; `sm` fits a compact row. */
+  size?: IconButtonSize;
   disabled?: boolean;
   testID?: string;
 }
 
 export function IconButton(props: IconButtonProps) {
+  const size = props.size ?? "md";
   return (
     <BaseButton
-      class={iconButtonClass[props.tone ?? "default"]}
+      class={iconButtonClass[props.tone ?? "default"][size]}
       disabled={props.disabled === true}
       onPress={props.onPress}
       accessibilityLabel={props.label}
       tooltip={<Tip text={props.label} />}
+      hitSlop={size === "sm" ? 4 : undefined}
       testID={props.testID}
     >
       <Icon
         name={props.icon}
+        size={size === "sm" ? 14 : 16}
         color={props.tone === "danger" ? "destructive" : "muted-foreground"}
       />
     </BaseButton>

@@ -4,6 +4,7 @@ import { Application, displays, Window } from "nsh/desktop";
 import { shutdownLocalImport } from "./lib/api";
 import { Banner, Notices, ToastHost, type ToastPlacement } from "./components/ui";
 import { primaryWorkArea, startingWindowBounds } from "./lib/window";
+import { AgentsPage } from "./pages/agents/Agents";
 import { LibraryPage } from "./pages/library/Library";
 import { MarketplacePage } from "./pages/marketplace/Marketplace";
 import { SettingsPage } from "./pages/settings/Settings";
@@ -114,6 +115,9 @@ function App() {
         </PageSlot>
         <PageSlot page="marketplace" current={page()} visited={visited()}>
           {() => <MarketplacePage store={store} onOpenLibrary={(id) => { libraryFocusId.set(id); openPage("library"); }} />}
+        </PageSlot>
+        <PageSlot page="agents" current={page()} visited={visited()}>
+          {() => <AgentsPage store={store} />}
         </PageSlot>
         <PageSlot page="settings" current={page()} visited={visited()}>
           {() => <SettingsPage store={store} />}

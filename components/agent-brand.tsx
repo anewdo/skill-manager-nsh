@@ -1,0 +1,53 @@
+import { Image, View } from "nsh";
+import type { ImageAsset } from "nsh";
+
+import antigravity from "../public/agents/antigravity.svg";
+import claudeCode from "../public/agents/claude-code.svg";
+import codex from "../public/agents/codex.svg";
+import cursor from "../public/agents/cursor.svg";
+import deepseekHarness from "../public/agents/deepseek-harness.svg";
+import geminiCli from "../public/agents/gemini-cli.svg";
+import pi from "../public/agents/pi.svg";
+import qoder from "../public/agents/qoder.svg";
+import trae from "../public/agents/trae.svg";
+import { Icon } from "./icon";
+
+const BRANDS: Record<string, ImageAsset> = {
+  antigravity,
+  claude_code: claudeCode,
+  codex,
+  cursor,
+  deepseek_harness: deepseekHarness,
+  gemini_cli: geminiCli,
+  pi,
+  qoder,
+  trae,
+};
+
+/** One shared presentation for built-in Agent logos and the fallback mark. */
+export function AgentBrand(props: { agentKey: string; size?: number; class?: string }) {
+  const size = props.size ?? 28;
+  return (
+    <View
+      class={`items-center justify-center rounded-md border border-border bg-brand-tile ${props.class ?? ""}`}
+      style={{ width: size, height: size }}
+      testID={`agent-brand-${props.agentKey}`}
+    >
+      <If
+        when={BRANDS[props.agentKey]}
+        else={<Icon name="bot" size={Math.round(size * 0.6)} color="muted-foreground" />}
+      >
+        {(asset) => (
+          <Image
+            src={asset()}
+            style={{
+              width: Math.round(size * 0.7),
+              height: Math.round(size * 0.7),
+              objectFit: "contain",
+            }}
+          />
+        )}
+      </If>
+    </View>
+  );
+}

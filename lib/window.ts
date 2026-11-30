@@ -40,3 +40,17 @@ export function startingWindowBounds(area: WorkArea | null | undefined): {
     },
   };
 }
+
+/** The column count of a page's card grid for the window's width in points. */
+export function gridColumnsFor(width: number): number {
+  if (width >= 1400) {
+    return 4;
+  }
+  if (width >= 1024) {
+    return 3;
+  }
+  if (width >= 700) {
+    return 2;
+  }
+  return 1;
+}
