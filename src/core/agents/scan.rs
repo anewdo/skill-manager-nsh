@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use super::super::central_repo::CentralRepo;
 use super::super::error::{AppError, ErrorCode, Result};
+use super::super::metadata::parse_skill_md_content;
 use super::super::model::AgentDeploymentRecord;
 use super::super::store::Store;
 use super::common::{is_link, skill_manifest};
@@ -41,6 +42,9 @@ pub struct AgentDirectoryEntry {
     pub skill_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// The manifest's description, read while scanning so a card can show it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// Set for a Skill found one level below a wrapper folder: `wrapper/child`.
@@ -231,6 +235,7 @@ fn classify_directory(
         let mut entry = base_entry(name, path);
         entry.kind = AgentEntryKind::Skill;
         entry.previewable = true;
+        entry.description = manifest_description(path);
         return vec![entry];
     }
 
@@ -278,6 +283,7 @@ fn classify_directory(
         entry.kind = AgentEntryKind::Skill;
         entry.previewable = true;
         entry.relative_path = Some(format!("{name}/{child_name}"));
+        entry.description = manifest_description(&child_path);
         found.push(entry);
     }
     found
@@ -292,9 +298,21 @@ fn base_entry(name: &str, path: &Path) -> AgentDirectoryEntry {
         previewable: false,
         skill_id: None,
         display_name: None,
+        description: None,
         detail: None,
         relative_path: None,
     }
+}
+
+/// The description an entry shows under its name: its manifest's frontmatter,
+/// read through a link exactly like its preview would be. A manifest that fails
+/// validation leaves the entry without a description instead of failing a scan.
+fn manifest_description(directory: &Path) -> Option<String> {
+    let manifest = skill_manifest(directory)?;
+    let content = fs::read_to_string(&manifest).ok()?;
+    parse_skill_md_content(&content, &paths::display(&manifest))
+        .ok()
+        .map(|metadata| metadata.description)
 }
 
 fn error_entry(name: &str, path: &Path, detail: impl Into<String>) -> AgentDirectoryEntry {
@@ -347,4 +365,7 @@ fn classify_link(
         entry.kind,
         AgentEntryKind::LibraryLink | AgentEntryKind::ExternalLink
     );
+    if entry.previewable {
+        entry.description = manifest_description(path);
+    }
 }

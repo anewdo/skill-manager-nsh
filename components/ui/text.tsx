@@ -33,12 +33,6 @@ const toneClass: Record<LabelTone, string> = {
   onPrimary: "text-primary-foreground",
 };
 
-const clampClass: Record<number, string> = {
-  1: "truncate",
-  2: "line-clamp-2",
-  3: "line-clamp-3",
-};
-
 export interface LabelProps {
   variant?: LabelVariant;
   tone?: LabelTone;
@@ -53,27 +47,26 @@ export interface LabelProps {
 }
 
 function labelClass(props: LabelProps): string {
-  return cx(
-    variantClass[props.variant ?? "body"],
-    toneClass[props.tone ?? "default"],
-    props.lines !== undefined && clampClass[props.lines],
-  );
+  return cx(variantClass[props.variant ?? "body"], toneClass[props.tone ?? "default"]);
 }
 
 export function Label(props: LabelProps) {
+  // nsh clamps a text by its lines and cuts it with an ellipsis, so `lines`
+  // goes to the style rather than to a class.
+  const style = props.lines === undefined ? undefined : { numberOfLines: props.lines };
   // Selection belongs to views, so a selectable label is a view around its
   // text; whether it is one is decided once, when the label is made.
   if (props.selectable === true) {
     return (
       <View selectable class={props.class}>
-        <Text class={labelClass(props)} testID={props.testID}>
+        <Text class={labelClass(props)} style={style} testID={props.testID}>
           {props.children}
         </Text>
       </View>
     );
   }
   return (
-    <Text class={cx(labelClass(props), props.class)} testID={props.testID}>
+    <Text class={cx(labelClass(props), props.class)} style={style} testID={props.testID}>
       {props.children}
     </Text>
   );

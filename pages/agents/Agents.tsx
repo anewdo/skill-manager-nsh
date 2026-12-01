@@ -14,24 +14,12 @@ import {
   PageHeader,
   TextField,
   Toolbar,
-  type Tone,
 } from "../../components/ui";
-import type { MessageKey } from "../../i18n";
 import type { AgentDirectoryEntry, AgentEntryKind } from "../../lib/types";
 import { gridColumnsFor } from "../../lib/window";
 import type { AppStore, TextFn } from "../../store";
 import { createAgentsController } from "./controller";
 import { AgentPreviewModal } from "./components/AgentPreviewModal";
-
-const kindKeys: Record<AgentEntryKind, MessageKey> = {
-  skill: "agents.type.skill",
-  library_link: "agents.type.library_link",
-  external_link: "agents.type.external_link",
-  dangling_link: "agents.type.dangling_link",
-  folder: "agents.type.folder",
-  file: "agents.type.file",
-  error: "agents.type.error",
-};
 
 const kindIcons: Record<AgentEntryKind, IconName> = {
   skill: "package",
@@ -41,16 +29,6 @@ const kindIcons: Record<AgentEntryKind, IconName> = {
   folder: "folder",
   file: "file",
   error: "warning",
-};
-
-const kindTones: Record<AgentEntryKind, Tone> = {
-  skill: "neutral",
-  library_link: "info",
-  external_link: "neutral",
-  dangling_link: "warning",
-  folder: "neutral",
-  file: "neutral",
-  error: "danger",
 };
 
 function kindIconColor(kind: AgentEntryKind): "muted-foreground" | "warning" | "destructive" {
@@ -71,29 +49,38 @@ function EntryCard(props: {
 }) {
   return (
     <Card
-      class="flex-1 flex-row items-center gap-3 px-4 py-2.5"
+      class="min-h-[110px] flex-1 gap-1 px-4 py-2.5"
       onPress={props.entry.previewable ? () => props.onOpen(props.entry) : undefined}
       testID={`agent-entry-${props.entry.name}`}
     >
-      <Icon name={kindIcons[props.entry.kind]} color={kindIconColor(props.entry.kind)} />
-      <View class="flex-1 gap-0.5">
-        <Label lines={1}>{props.entry.display_name ?? props.entry.name}</Label>
-        {/* Every card keeps the second line, so nested and top-level Skills align. */}
-        <Label variant="caption" tone="muted" lines={1}>
-          {props.entry.relative_path ?? "\u00A0"}
-        </Label>
+      <Label lines={1}>{props.entry.display_name ?? props.entry.name}</Label>
+      {/* The description takes two lines and is cut with an ellipsis past them. */}
+      <Label variant="caption" tone="muted" lines={2}>
+        {props.entry.description ?? "\u00A0"}
+      </Label>
+      <View class="flex-1" />
+      {/* What the entry is, and whether the app deployed it, at the lower corner. */}
+      <View class="flex-row items-center gap-1.5">
+        {/* A nested Skill's place in its wrapper folder, on the same line. */}
+        <View class="flex-1">
+          <If when={props.entry.relative_path}>
+            {(relativePath) => (
+              <Label variant="caption" tone="muted" lines={1}>
+                {relativePath()}
+              </Label>
+            )}
+          </If>
+        </View>
+        <Icon
+          name={kindIcons[props.entry.kind]}
+          size={12}
+          color={kindIconColor(props.entry.kind)}
+        />
+        <Badge
+          label={props.entry.managed ? props.text("agents.managed") : props.text("agents.local")}
+          tone={props.entry.managed ? "success" : "neutral"}
+        />
       </View>
-      <Badge label={props.text(kindKeys[props.entry.kind])} tone={kindTones[props.entry.kind]} />
-      <If when={props.entry.managed}>
-        {() => (
-          <View class="flex-row items-center gap-1">
-            <Icon name="circleCheck" size={14} color="success" />
-            <Label variant="caption" tone="success">
-              {props.text("agents.synced")}
-            </Label>
-          </View>
-        )}
-      </If>
     </Card>
   );
 }
@@ -245,7 +232,7 @@ export function AgentsPage(props: { store: AppStore }) {
                 <List<AgentDirectoryEntry>
                   each={c.filtered()}
                   numColumns={columns()}
-                  estimatedItemSize={52}
+                  estimatedItemSize={110}
                   class="flex-1"
                   contentClass="gap-3 px-6 pb-6"
                   testID="agents-list"

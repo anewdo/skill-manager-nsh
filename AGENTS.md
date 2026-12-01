@@ -6,7 +6,7 @@
 
 ## 技术栈
 
-- nsh / nsh-core `0.5.0`，TSX 原生 UI，不使用 React、Web DOM 或 Tauri API。
+- nsh / nsh-core `0.7.2`，TSX 原生 UI，不使用 React、Web DOM 或 Tauri API。
 - Rust 2024；`src/api/` 负责 nsh 接口边界，`src/core/` 负责可测试的领域与基础设施逻辑。
 - SQLite（rusqlite）、serde / serde\_json、reqwest、Git CLI、SHA-256、ZIP、tokio broadcast。
 - TypeScript 通过 `nativeModule("skills-manager-nsh/native")` 调用 Rust。
@@ -38,8 +38,8 @@ docs/todo/                 # 后续工作安排
 ## nsh 开发注意事项
 
 - Rust 的 `mod.rs` 只声明模块；共享类型、常量和函数放在 `common.rs` 或 `shared.rs`，调用方直接引用具体职责模块。
-- 以本机安装的 nsh 版本为准（当前 `0.5.0`）
-- 桌面窗口使用 `0.5.0` 的 `WindowRef` 模型：`Window.get("main")` / `currentWindow()` 取窗口，再用 `setBounds` 调整位置与尺寸；
+- 以本机安装的 nsh 版本为准（当前 `0.7.2`），`nsh.json` 的 `"nsh"` 声明项目要求的最低版本
+- 桌面窗口使用 `WindowRef` 模型：纯 TSX 入口由 `mount` 给出隐式首窗口 `"main"`，`Window.get("main")` / `currentWindow()` 取窗口，再用 `setBounds` 调整位置与尺寸；
 - 查询 nsh API 或行为时，先读 `docs/NSH-DOCS-LOOKUP.md`；优先 Context7 `/longbridge/nsh`，每项最多 4 次查询，不臆造 API 或文档地址
 - 原生服务通过 `#[module]` 注册；Rust snake\_case 方法会生成 TypeScript camelCase 名称
 - 修改原生接口后同步更新 `lib/api.ts` 和 `lib/types.ts`，运行 `nsh check` 并核对生成声明；`.nsh/types/` 不手工编辑

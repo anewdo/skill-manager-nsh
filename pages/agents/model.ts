@@ -29,6 +29,7 @@ function matchesQuery(entry: AgentDirectoryEntry, term: string): boolean {
   const values = [
     entry.name,
     entry.display_name,
+    entry.description,
     entry.skill_id,
     entry.detail,
     entry.path,

@@ -87,6 +87,10 @@ export function Sidebar(props: SidebarProps) {
               >
                 {text("nav.agents")}
               </Label>
+              <Icon
+                name={collapsed() ? "chevronRight" : "chevronDown"}
+                size={14}
+              />
             </BaseButton>
             <IconButton
               icon="settings2"
@@ -94,11 +98,6 @@ export function Sidebar(props: SidebarProps) {
               label={text("agents.manage")}
               onPress={props.store.openAgentManager}
               testID="agents-manage"
-            />
-            <Icon
-              name={collapsed() ? "chevronRight" : "chevronDown"}
-              size={14}
-              class="mr-3"
             />
           </View>
         </Tabs>

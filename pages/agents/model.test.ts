@@ -53,7 +53,10 @@ function snapshot(agentKey: string, entries: AgentDirectoryEntry[]): AgentDirect
 
 test("filters directory entries by name, display name, target and path", () => {
   const entries = [
-    entry("alpha", { display_name: "Alpha Skill", skill_id: "skill-1" }),
+    entry("alpha", {
+      display_name: "Alpha Skill",
+      skill_id: "skill-1",
+    }),
     entry("beta", {
       kind: "external_link" as AgentEntryKind,
       detail: "/external/gamma",

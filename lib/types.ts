@@ -322,6 +322,8 @@ export interface AgentDirectoryEntry {
   previewable: boolean;
   skill_id?: string;
   display_name?: string;
+  /** The manifest's description, read during the scan. */
+  description?: string;
   detail?: string;
   /** `wrapper/child` for a Skill found one level below a folder. */
   relative_path?: string;
