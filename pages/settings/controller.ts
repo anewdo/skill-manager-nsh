@@ -4,6 +4,7 @@ import { toAppError } from "../../lib/errors";
 import type {
   AppError,
   ConnectivityCheck,
+  DeployMode,
   Language,
   ProxyMode,
   SettingsPatch,
@@ -19,6 +20,7 @@ export function createSettingsController(store: AppStore) {
 
   const language = signal<Language>("zh_cn");
   const theme = signal<Theme>("system");
+  const deployMode = signal<DeployMode>("link");
   const proxyMode = signal<ProxyMode>("system");
   const customUrl = signal("");
   const showMarketAvatars = signal(true);
@@ -39,6 +41,7 @@ export function createSettingsController(store: AppStore) {
     }
     language.set(current.language);
     theme.set(current.theme);
+    deployMode.set(current.deploy_mode);
     proxyMode.set(current.proxy.mode);
     customUrl.set(current.proxy.custom_url ?? "");
     showMarketAvatars.set(current.show_market_avatars);
@@ -76,6 +79,14 @@ export function createSettingsController(store: AppStore) {
     showMarketAvatars.set(value);
     if (!(await persist({ show_market_avatars: value }))) {
       showMarketAvatars.set(previous);
+    }
+  }
+
+  async function setDeployMode(value: DeployMode): Promise<void> {
+    const previous = deployMode();
+    deployMode.set(value);
+    if (!(await persist({ deploy_mode: value }))) {
+      deployMode.set(previous);
     }
   }
 
@@ -147,6 +158,7 @@ export function createSettingsController(store: AppStore) {
   return {
     language,
     theme,
+    deployMode,
     proxyMode,
     customUrl,
     showMarketAvatars,
@@ -154,6 +166,7 @@ export function createSettingsController(store: AppStore) {
     dismissSaveError: () => saveError.set(null),
     setLanguage,
     setTheme,
+    setDeployMode,
     setShowMarketAvatars,
     setProxyMode,
     editCustomUrl,

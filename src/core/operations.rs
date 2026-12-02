@@ -27,6 +27,13 @@ struct QueuedOperation {
     job: PendingJob,
 }
 
+/// What a lane worker takes: a recorded operation, or a plain local write that
+/// shares the lane's order without becoming a user-facing task.
+enum LaneJob {
+    Operation(QueuedOperation),
+    Task(Box<dyn FnOnce() -> Result<()> + Send + 'static>),
+}
+
 #[derive(Default)]
 struct State {
     snapshots: HashMap<String, OperationSnapshot>,
@@ -43,8 +50,8 @@ struct Shared {
 
 #[derive(Clone)]
 pub struct OperationQueue {
-    transfer_sender: mpsc::Sender<QueuedOperation>,
-    maintenance_sender: mpsc::Sender<QueuedOperation>,
+    transfer_sender: mpsc::Sender<LaneJob>,
+    maintenance_sender: mpsc::Sender<LaneJob>,
     shared: Arc<Shared>,
 }
 
@@ -57,8 +64,8 @@ pub struct OperationContext {
 
 impl OperationQueue {
     pub fn new() -> Self {
-        let (transfer_sender, transfer_receiver) = mpsc::channel::<QueuedOperation>();
-        let (maintenance_sender, maintenance_receiver) = mpsc::channel::<QueuedOperation>();
+        let (transfer_sender, transfer_receiver) = mpsc::channel::<LaneJob>();
+        let (maintenance_sender, maintenance_receiver) = mpsc::channel::<LaneJob>();
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
@@ -158,7 +165,7 @@ impl OperationQueue {
         } else {
             &self.transfer_sender
         };
-        if sender.send(operation).is_err() {
+        if sender.send(LaneJob::Operation(operation)).is_err() {
             state.snapshots.remove(&id);
             state.controls.remove(&id);
             state.queued.retain(|queued| queued != &id);
@@ -167,6 +174,30 @@ impl OperationQueue {
         }
         drop(state);
         Ok(id)
+    }
+
+    /// Runs a local write on the maintenance lane and waits for its outcome.
+    ///
+    /// The lane keeps the write behind any delete or rename already queued, and
+    /// ahead of the ones after it, without showing it as a user-facing task.
+    pub fn run_in_maintenance<T: Send + 'static>(
+        &self,
+        job: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (result_sender, result_receiver) = mpsc::channel();
+        let task: LaneJob = LaneJob::Task(Box::new(move || {
+            let result = job();
+            if result_sender.send(result).is_err() {
+                return Err(AppError::internal("maintenance caller stopped waiting"));
+            }
+            Ok(())
+        }));
+        self.maintenance_sender
+            .send(task)
+            .map_err(|_| AppError::internal("operation worker is unavailable"))?;
+        result_receiver
+            .recv()
+            .map_err(|_| AppError::internal("operation worker is unavailable"))?
     }
 
     pub fn snapshot(&self, id: &str) -> Option<OperationSnapshot> {
@@ -295,15 +326,20 @@ impl OperationEvent {
 
 fn spawn_worker(
     name: &'static str,
-    receiver: mpsc::Receiver<QueuedOperation>,
+    receiver: mpsc::Receiver<LaneJob>,
     shared: Arc<Shared>,
     lane: usize,
 ) {
     thread::Builder::new()
         .name(name.to_string())
         .spawn(move || {
-            while let Ok(operation) = receiver.recv() {
-                run_operation(&shared, operation, lane);
+            while let Ok(job) = receiver.recv() {
+                match job {
+                    LaneJob::Operation(operation) => run_operation(&shared, operation, lane),
+                    LaneJob::Task(task) => {
+                        let _ = catch_unwind(AssertUnwindSafe(task));
+                    }
+                }
             }
         })
         .expect("the operation worker thread must be creatable");

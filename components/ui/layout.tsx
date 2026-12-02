@@ -1,4 +1,4 @@
-import { View, type JSX } from "nsh";
+import { View, type Bounds, type JSX } from "nsh";
 import { Icon, type IconName } from "../icon";
 import { cx } from "./cx";
 import { Label } from "./text";
@@ -51,6 +51,8 @@ export interface CardProps {
   class?: string;
   /** With it the card takes presses and shows it under the pointer. */
   onPress?: () => void;
+  /** Its frame changed: its size in the cell it is laid out in. */
+  onLayout?: (event: { bounds: Bounds }) => void;
   testID?: string;
   children?: JSX.Element;
 }
@@ -64,6 +66,7 @@ export function Card(props: CardProps) {
         props.class,
       )}
       onPress={props.onPress === undefined ? undefined : () => props.onPress?.()}
+      onLayout={props.onLayout}
       testID={props.testID}
     >
       {props.children}
@@ -119,6 +122,8 @@ export function Section(props: SectionProps) {
 
 export interface SettingRowProps {
   label: string;
+  /** A small note under the label explaining what the setting does. */
+  hint?: string;
   /** Puts its content under the label instead of at the row's end. */
   stacked?: boolean;
   /** Content at the row's end, after its main content. */
@@ -135,8 +140,20 @@ export function SettingRow(props: SettingRowProps) {
         props.stacked === true ? "gap-2" : "flex-row items-center gap-4",
       )}
     >
-      <View class={props.stacked !== true && props.end === undefined ? "flex-1" : undefined}>
+      <View
+        class={cx(
+          "gap-0.5",
+          props.stacked !== true && props.end === undefined ? "flex-1" : undefined,
+        )}
+      >
         <Label>{props.label}</Label>
+        <If when={props.hint}>
+          {(hint) => (
+            <Label variant="caption" tone="muted">
+              {hint()}
+            </Label>
+          )}
+        </If>
       </View>
       {props.children}
       {props.end}

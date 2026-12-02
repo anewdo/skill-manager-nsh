@@ -52,6 +52,8 @@ test("offers the settings that exist and the proxy address only for a custom pro
     "settings-theme-system",
     "settings-theme-light",
     "settings-theme-dark",
+    "settings-deploy-mode-link",
+    "settings-deploy-mode-copy",
     "settings-proxy-system",
     "settings-proxy-none",
     "settings-proxy-custom",

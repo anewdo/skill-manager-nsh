@@ -7,14 +7,12 @@ function agent(key: string, visible = true): AgentSummary {
     key,
     display_name: key,
     is_custom: false,
-    enabled: true,
     detected: true,
-    configured: false,
     visible,
     main_path: `/home/${key}`,
     skills_path: `/home/${key}/skills`,
+    project_skills_path: `.${key}/skills`,
     path_exists: true,
-    mode: null,
   };
 }
 

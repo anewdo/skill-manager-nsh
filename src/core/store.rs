@@ -9,8 +9,8 @@ use super::central_repo::CentralRepo;
 use super::error::{AppError, ErrorCode, Result};
 use super::migrations;
 use super::model::{
-    AgentDeploymentRecord, AgentRecord, DeployMode, InstalledSkill, LocalState, Settings,
-    SkillSource, UpdateState,
+    AgentDeploymentRecord, AgentRecord, DeployMode, DeployScope, DeployTargetRecord,
+    InstalledSkill, LocalState, Settings, SkillSource, UpdateState,
 };
 use super::sources::github::common::GitVerification;
 
@@ -279,42 +279,154 @@ impl Store {
     pub fn agent_records(&self) -> Result<Vec<AgentRecord>> {
         let conn = self.conn()?;
         let mut statement = conn.prepare(
-            "SELECT key, enabled, custom_path, mode, is_custom, display_name
+            "SELECT key, display_name, global_skills_path, project_skills_path
              FROM agents
-             ORDER BY is_custom, key",
+             ORDER BY key",
         )?;
         let records = statement
             .query_map([], map_agent)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        records
-            .into_iter()
-            .map(|(record, mode)| {
-                Ok(AgentRecord {
-                    mode: mode.map(|mode| DeployMode::parse(&mode)).transpose()?,
-                    ..record
-                })
-            })
-            .collect()
+        Ok(records)
     }
 
     pub fn agent_record(&self, key: &str) -> Result<Option<AgentRecord>> {
         let conn = self.conn()?;
         let record = conn
             .query_row(
-                "SELECT key, enabled, custom_path, mode, is_custom, display_name
+                "SELECT key, display_name, global_skills_path, project_skills_path
                  FROM agents WHERE key = ?1",
                 [key],
                 map_agent,
             )
             .optional()?;
-        record
-            .map(|(record, mode)| {
-                Ok(AgentRecord {
-                    mode: mode.map(|mode| DeployMode::parse(&mode)).transpose()?,
-                    ..record
-                })
-            })
-            .transpose()
+        Ok(record)
+    }
+
+    /// Saves a custom Agent, its global Target and their association at once.
+    pub fn insert_agent(&self, record: &AgentRecord) -> Result<()> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT INTO agents
+                (key, display_name, global_skills_path, project_skills_path, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                record.key,
+                record.display_name,
+                record.global_skills_path,
+                record.project_skills_path,
+                now_millis(),
+            ],
+        )?;
+        attach_global_target(&transaction, record)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Saves one custom Agent; a moved global directory gets a new Target
+    /// association, and the Target it leaves is dropped when nothing uses it.
+    pub fn update_agent(&self, record: &AgentRecord, previous_global_path: &str) -> Result<()> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        let affected = transaction.execute(
+            "UPDATE agents
+             SET display_name = ?2, global_skills_path = ?3, project_skills_path = ?4,
+                 updated_at = ?5
+             WHERE key = ?1",
+            params![
+                record.key,
+                record.display_name,
+                record.global_skills_path,
+                record.project_skills_path,
+                now_millis(),
+            ],
+        )?;
+        if affected == 0 {
+            return Err(agent_not_found());
+        }
+        if previous_global_path != record.global_skills_path {
+            transaction.execute(
+                "DELETE FROM target_agents WHERE agent_key = ?1",
+                [&record.key],
+            )?;
+            attach_global_target(&transaction, record)?;
+            delete_orphan_targets(&transaction)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Removes a custom Agent with its Target associations and orphan Targets.
+    pub fn delete_agent(&self, key: &str) -> Result<()> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        let affected = transaction.execute("DELETE FROM agents WHERE key = ?1", [key])?;
+        if affected == 0 {
+            return Err(agent_not_found());
+        }
+        transaction.execute("DELETE FROM target_agents WHERE agent_key = ?1", [key])?;
+        delete_orphan_targets(&transaction)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn deploy_targets(&self) -> Result<Vec<DeployTargetRecord>> {
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT id, scope, root_path, root_key, project_path FROM deploy_targets ORDER BY id",
+        )?;
+        let targets = statement
+            .query_map([], map_target)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(targets)
+    }
+
+    pub fn deploy_target(&self, id: &str) -> Result<Option<DeployTargetRecord>> {
+        let conn = self.conn()?;
+        let target = conn
+            .query_row(
+                "SELECT id, scope, root_path, root_key, project_path
+                 FROM deploy_targets WHERE id = ?1",
+                [id],
+                map_target,
+            )
+            .optional()?;
+        Ok(target)
+    }
+
+    pub fn insert_deploy_target(&self, target: &DeployTargetRecord) -> Result<()> {
+        self.conn()?.execute(
+            "INSERT INTO deploy_targets (id, scope, root_path, root_key, project_path, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                target.id,
+                target.scope.as_str(),
+                target.root_path,
+                target.root_key,
+                target.project_path,
+                now_millis(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn target_agents(&self, target_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT agent_key FROM target_agents WHERE target_id = ?1 ORDER BY agent_key",
+        )?;
+        let agents = statement
+            .query_map([target_id], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(agents)
+    }
+
+    pub fn link_target_agent(&self, target_id: &str, agent_key: &str) -> Result<()> {
+        self.conn()?.execute(
+            "INSERT OR IGNORE INTO target_agents (target_id, agent_key) VALUES (?1, ?2)",
+            params![target_id, agent_key],
+        )?;
+        Ok(())
     }
 
     /// Deployments whose target is the given directory. Reading only.
@@ -407,18 +519,75 @@ fn source_columns(
     })
 }
 
-fn map_agent(row: &Row<'_>) -> rusqlite::Result<(AgentRecord, Option<String>)> {
-    Ok((
-        AgentRecord {
-            key: row.get(0)?,
-            enabled: row.get::<_, i64>(1)? != 0,
-            custom_path: row.get(2)?,
-            mode: None,
-            is_custom: row.get::<_, i64>(4)? != 0,
-            display_name: row.get(5)?,
-        },
-        row.get(3)?,
-    ))
+fn map_agent(row: &Row<'_>) -> rusqlite::Result<AgentRecord> {
+    Ok(AgentRecord {
+        key: row.get(0)?,
+        display_name: row.get(1)?,
+        global_skills_path: row.get(2)?,
+        project_skills_path: row.get(3)?,
+    })
+}
+
+fn map_target(row: &Row<'_>) -> rusqlite::Result<DeployTargetRecord> {
+    let scope: String = row.get(1)?;
+    Ok(DeployTargetRecord {
+        id: row.get(0)?,
+        scope: DeployScope::parse(&scope).map_err(|error| invalid_text_column(1, error))?,
+        root_path: row.get(2)?,
+        root_key: row.get(3)?,
+        project_path: row.get(4)?,
+    })
+}
+
+/// Finds or creates the global Target of a custom Agent and links it.
+fn attach_global_target(conn: &Connection, record: &AgentRecord) -> Result<()> {
+    let path = Path::new(&record.global_skills_path);
+    let root_key = super::agents::paths::path_key(path);
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT id FROM deploy_targets WHERE root_key = ?1",
+            [&root_key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let target_id = match existing {
+        Some(id) => id,
+        None => {
+            let id = uuid::Uuid::new_v4().to_string();
+            conn.execute(
+                "INSERT INTO deploy_targets
+                    (id, scope, root_path, root_key, project_path, created_at)
+                 VALUES (?1, 'global', ?2, ?3, NULL, ?4)",
+                params![
+                    id,
+                    super::agents::paths::display(path),
+                    root_key,
+                    now_millis()
+                ],
+            )?;
+            id
+        }
+    };
+    conn.execute(
+        "INSERT OR IGNORE INTO target_agents (target_id, agent_key) VALUES (?1, ?2)",
+        params![target_id, record.key],
+    )?;
+    Ok(())
+}
+
+/// Drops Targets that no Agent uses and no Deployment refers to.
+fn delete_orphan_targets(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "DELETE FROM deploy_targets
+         WHERE id NOT IN (SELECT target_id FROM target_agents)
+           AND id NOT IN (SELECT target_id FROM deployments)",
+        [],
+    )?;
+    Ok(())
+}
+
+fn agent_not_found() -> AppError {
+    AppError::new(ErrorCode::NotFound, "agent was not found")
 }
 
 fn map_skill(row: &Row<'_>) -> rusqlite::Result<InstalledSkill> {

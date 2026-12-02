@@ -14,12 +14,13 @@ import {
   TextField,
 } from "../../components/ui";
 import type { MessageKey } from "../../i18n";
-import type { ConnectivityTarget, Language, ProxyMode, Theme } from "../../lib/types";
+import type { ConnectivityTarget, DeployMode, Language, ProxyMode, Theme } from "../../lib/types";
 import type { AppStore } from "../../store";
 import { createSettingsController } from "./controller";
 
 const languages: Language[] = ["zh_cn", "en"];
 const themes: Theme[] = ["system", "light", "dark"];
+const deployModes: DeployMode[] = ["link", "copy"];
 const proxyModes: ProxyMode[] = ["system", "none", "custom"];
 
 const languageKeys: Record<Language, MessageKey> = {
@@ -31,6 +32,11 @@ const themeKeys: Record<Theme, MessageKey> = {
   system: "settings.theme.system",
   light: "settings.theme.light",
   dark: "settings.theme.dark",
+};
+
+const syncModeKeys: Record<DeployMode, MessageKey> = {
+  link: "settings.sync.link",
+  copy: "settings.sync.copy",
 };
 
 const proxyModeKeys: Record<ProxyMode, MessageKey> = {
@@ -180,6 +186,18 @@ export function SettingsPage(props: { store: AppStore }) {
             </Section>
 
             <Section icon="folder" title={text("settings.data.title")}>
+              <SettingRow
+                label={text("settings.sync.mode")}
+                hint={text("settings.sync.hint")}
+              >
+                <Segmented
+                  options={deployModes}
+                  value={c.deployMode()}
+                  label={(option) => text(syncModeKeys[option])}
+                  onChange={(option) => void c.setDeployMode(option)}
+                  testID="settings-deploy-mode"
+                />
+              </SettingRow>
               <SettingRow label={text("settings.data.directory")} stacked>
                 <If when={c.dataDir()}>
                   {(path) => (

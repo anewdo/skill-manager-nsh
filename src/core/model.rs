@@ -70,11 +70,36 @@ string_enum!(DeployMode, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentRecord {
     pub key: String,
-    pub enabled: bool,
-    pub custom_path: Option<String>,
-    pub mode: Option<DeployMode>,
-    pub is_custom: bool,
-    pub display_name: Option<String>,
+    pub display_name: String,
+    /// User-level absolute Skills directory.
+    pub global_skills_path: String,
+    /// Skills directory relative to a project root, if the Agent deploys into projects.
+    pub project_skills_path: Option<String>,
+}
+
+/// Whether a Target belongs to the user's workspace or to one project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeployScope {
+    Global,
+    Project,
+}
+
+string_enum!(DeployScope, {
+    Global => "global",
+    Project => "project"
+});
+
+/// One real Skills directory that Agents share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeployTargetRecord {
+    pub id: String,
+    pub scope: DeployScope,
+    /// The directory itself, absolute.
+    pub root_path: String,
+    pub root_key: String,
+    /// The project root, absolute, for a project Target only.
+    pub project_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -333,10 +358,20 @@ pub struct Settings {
     /// Agents the user hid from the navigation; display only.
     #[serde(default)]
     pub hidden_agents: Vec<String>,
+    /// The order the user dragged the Agents into; keys left out keep their default place after it.
+    #[serde(default)]
+    pub agent_order: Vec<String>,
+    /// How new deployments are made; existing ones keep the mode they used.
+    #[serde(default = "deploy_mode_default")]
+    pub deploy_mode: DeployMode,
 }
 
 fn show_market_avatars_default() -> bool {
     true
+}
+
+fn deploy_mode_default() -> DeployMode {
+    DeployMode::Link
 }
 
 impl Default for Settings {
@@ -347,6 +382,8 @@ impl Default for Settings {
             proxy: ProxySettings::default(),
             show_market_avatars: show_market_avatars_default(),
             hidden_agents: Vec::new(),
+            agent_order: Vec::new(),
+            deploy_mode: deploy_mode_default(),
         }
     }
 }
@@ -369,6 +406,8 @@ pub struct SettingsPatch {
     pub proxy: Option<ProxyPatch>,
     #[serde(default)]
     pub show_market_avatars: Option<bool>,
+    #[serde(default)]
+    pub deploy_mode: Option<DeployMode>,
 }
 
 impl SettingsPatch {
@@ -390,6 +429,8 @@ impl SettingsPatch {
                 .show_market_avatars
                 .unwrap_or(current.show_market_avatars),
             hidden_agents: current.hidden_agents.clone(),
+            agent_order: current.agent_order.clone(),
+            deploy_mode: self.deploy_mode.unwrap_or(current.deploy_mode),
         }
     }
 }
@@ -480,6 +521,27 @@ mod tests {
         .unwrap();
 
         assert!(saved.hidden_agents.is_empty());
+    }
+
+    #[test]
+    fn deployments_link_unless_the_patch_changes_the_mode() {
+        assert_eq!(Settings::default().deploy_mode, DeployMode::Link);
+        assert_eq!(
+            patch(serde_json::json!({ "deploy_mode": "copy" }))
+                .apply_to(&Settings::default())
+                .deploy_mode,
+            DeployMode::Copy
+        );
+
+        let saved = serde_json::from_value::<Settings>(serde_json::json!({
+            "language": "en",
+            "theme": "dark",
+            "proxy": { "mode": "system", "custom_url": null },
+            "show_market_avatars": true,
+            "hidden_agents": []
+        }))
+        .unwrap();
+        assert_eq!(saved.deploy_mode, DeployMode::Link);
     }
 
     #[test]

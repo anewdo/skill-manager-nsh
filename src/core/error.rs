@@ -18,6 +18,10 @@ pub enum ErrorCode {
     InvalidSkill,
     AmbiguousSkill,
     LocalModified,
+    /// A path cannot be used as an Agent's Skills directory.
+    InvalidPath,
+    /// A path collides with another Agent's or the library's Skills directory.
+    PathConflict,
     Cancelled,
     Unsupported,
     Internal,
@@ -46,6 +50,8 @@ impl ErrorCode {
             Self::InvalidSkill => "INVALID_SKILL",
             Self::AmbiguousSkill => "AMBIGUOUS_SKILL",
             Self::LocalModified => "LOCAL_MODIFIED",
+            Self::InvalidPath => "INVALID_PATH",
+            Self::PathConflict => "PATH_CONFLICT",
             Self::Cancelled => "CANCELLED",
             Self::Unsupported => "UNSUPPORTED",
             Self::Internal => "INTERNAL",
@@ -79,6 +85,14 @@ impl AppError {
 
     pub fn unsafe_path(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::UnsafePath, message)
+    }
+
+    pub fn invalid_path(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidPath, message)
+    }
+
+    pub fn path_conflict(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::PathConflict, message)
     }
 
     pub fn database(error: impl fmt::Display) -> Self {

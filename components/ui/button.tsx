@@ -92,7 +92,7 @@ export function Tip(props: { text: string }): JSX.Element {
   );
 }
 
-export type IconButtonTone = "default" | "danger";
+export type IconButtonTone = "default" | "danger" | "primary";
 export type IconButtonSize = "sm" | "md";
 
 const iconButtonClass: Record<IconButtonTone, Record<IconButtonSize, string>> = {
@@ -103,6 +103,10 @@ const iconButtonClass: Record<IconButtonTone, Record<IconButtonSize, string>> = 
   danger: {
     md: "h-7 w-7 items-center justify-center rounded-(--radius) hover:bg-destructive/10 active:bg-destructive/20 disabled:opacity-40",
     sm: "h-5 w-5 items-center justify-center rounded-(--radius) hover:bg-destructive/10 active:bg-destructive/20 disabled:opacity-40",
+  },
+  primary: {
+    md: "h-7 w-7 items-center justify-center rounded-(--radius) bg-primary hover:bg-primary/90 active:bg-primary/80 disabled:opacity-40",
+    sm: "h-5 w-5 items-center justify-center rounded-(--radius) bg-primary hover:bg-primary/90 active:bg-primary/80 disabled:opacity-40",
   },
 };
 
@@ -115,26 +119,37 @@ export interface IconButtonProps {
   /** Its height, default `md`; `sm` fits a compact row. */
   size?: IconButtonSize;
   disabled?: boolean;
+  /** Shows a rotating indicator in place of the icon and blocks presses. */
+  busy?: boolean;
   testID?: string;
 }
 
+const iconButtonColor: Record<IconButtonTone, IconColor> = {
+  default: "muted-foreground",
+  danger: "destructive",
+  primary: "primary-foreground",
+};
+
 export function IconButton(props: IconButtonProps) {
   const size = props.size ?? "md";
+  const tone = props.tone ?? "default";
+  const color = iconButtonColor[tone];
   return (
     <BaseButton
-      class={iconButtonClass[props.tone ?? "default"][size]}
-      disabled={props.disabled === true}
+      class={iconButtonClass[tone][size]}
+      disabled={props.disabled === true || props.busy === true}
       onPress={props.onPress}
       accessibilityLabel={props.label}
       tooltip={<Tip text={props.label} />}
       hitSlop={size === "sm" ? 4 : undefined}
       testID={props.testID}
     >
-      <Icon
-        name={props.icon}
-        size={size === "sm" ? 14 : 16}
-        color={props.tone === "danger" ? "destructive" : "muted-foreground"}
-      />
+      <If
+        when={props.busy === true}
+        else={<Icon name={props.icon} size={size === "sm" ? 14 : 16} color={color} />}
+      >
+        {() => <Spinner size={size === "sm" ? 12 : 14} color={color} />}
+      </If>
     </BaseButton>
   );
 }

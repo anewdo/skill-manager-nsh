@@ -13,30 +13,39 @@ use crate::core::store::Store;
 
 pub fn list(store: &Store, home: &Path) -> Result<Vec<AgentSummary>> {
     let records = store.agent_records()?;
-    let hidden = store.settings()?.hidden_agents;
+    let settings = store.settings()?;
+    let hidden = settings.hidden_agents;
+    let order = settings.agent_order;
     let mut summaries = Vec::new();
 
     for adapter in registry::FIRST_BATCH.iter() {
-        let record = records.iter().find(|record| record.key == adapter.key);
-        let agent = detect::resolve_builtin(adapter, record, home);
-        summaries.push(summary(&agent, &hidden));
+        summaries.push(summary(&detect::resolve_builtin(adapter, home), &hidden));
     }
 
     let mut custom: Vec<&AgentRecord> = records
         .iter()
-        .filter(|record| record.is_custom && registry::adapter(&record.key).is_none())
+        .filter(|record| registry::adapter(&record.key).is_none())
         .collect();
     custom.sort_by(|left, right| {
-        custom_name(left)
+        left.display_name
             .to_lowercase()
-            .cmp(&custom_name(right).to_lowercase())
+            .cmp(&right.display_name.to_lowercase())
             .then_with(|| left.key.cmp(&right.key))
     });
     for record in custom {
         summaries.push(summary(&detect::resolve_custom(record), &hidden));
     }
 
+    summaries.sort_by_key(|agent| rank(&order, &agent.key));
     Ok(summaries)
+}
+
+/// Where an Agent goes in the user's own order; one left out follows all of them.
+fn rank(order: &[String], key: &str) -> usize {
+    order
+        .iter()
+        .position(|item| item == key)
+        .unwrap_or(usize::MAX)
 }
 
 pub fn directory_snapshot(
@@ -78,14 +87,39 @@ pub fn set_visible(store: &Store, agent_key: &str, visible: bool) -> Result<()> 
     store.save_settings(&settings)
 }
 
+/// Saves the order the user dragged the Agents into.
+///
+/// Only keys the app knows are kept; a repeat keeps the first place. Agents
+/// left out of `keys` follow the order it names, in their default order.
+pub fn set_order(store: &Store, keys: Vec<String>) -> Result<()> {
+    let records = store.agent_records()?;
+    let mut order: Vec<String> = Vec::with_capacity(keys.len());
+    for key in keys {
+        let known =
+            registry::adapter(&key).is_some() || records.iter().any(|record| record.key == key);
+        if !known {
+            return Err(AppError::new(
+                ErrorCode::NotFound,
+                format!("unknown agent: {key}"),
+            ));
+        }
+        if !order.contains(&key) {
+            order.push(key);
+        }
+    }
+
+    let mut settings = store.settings()?;
+    settings.agent_order = order;
+    store.save_settings(&settings)
+}
+
 fn resolve(store: &Store, agent_key: &str, home: &Path) -> Result<ResolvedAgent> {
     if let Some(adapter) = registry::adapter(agent_key) {
-        let record = store.agent_record(agent_key)?;
-        return Ok(detect::resolve_builtin(adapter, record.as_ref(), home));
+        return Ok(detect::resolve_builtin(adapter, home));
     }
     match store.agent_record(agent_key)? {
-        Some(record) if record.is_custom => Ok(detect::resolve_custom(&record)),
-        _ => Err(AppError::new(
+        Some(record) => Ok(detect::resolve_custom(&record)),
+        None => Err(AppError::new(
             ErrorCode::NotFound,
             format!("unknown agent: {agent_key}"),
         )),
@@ -97,21 +131,11 @@ fn summary(agent: &ResolvedAgent, hidden: &[String]) -> AgentSummary {
         key: agent.key.clone(),
         display_name: agent.display_name.clone(),
         is_custom: agent.is_custom,
-        enabled: agent.enabled,
         detected: agent.detected,
-        configured: agent.configured,
         visible: !hidden.iter().any(|key| key == &agent.key),
         main_path: paths::display(&agent.main_path),
         skills_path: paths::display(&agent.skills_path),
+        project_skills_path: agent.project_skills_path.clone(),
         path_exists: detect::directory_exists(&agent.skills_path),
-        mode: agent.mode,
     }
-}
-
-fn custom_name(record: &AgentRecord) -> &str {
-    record
-        .display_name
-        .as_deref()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or(&record.key)
 }

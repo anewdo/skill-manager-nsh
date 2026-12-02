@@ -4,10 +4,13 @@ use std::path::Path;
 use super::paths::display;
 use super::registry::{self, FIRST_BATCH};
 use super::scan::AgentEntryKind;
-use super::{paths, service};
+use super::{config, paths, service};
 use crate::core::central_repo::CentralRepo;
-use crate::core::error::ErrorCode;
-use crate::core::model::{InstalledSkill, LocalState, SkillSource, SourceType, UpdateState};
+use crate::core::error::{ErrorCode, Result};
+use crate::core::model::{
+    AgentRecord, DeployScope, DeployTargetRecord, InstalledSkill, LocalState, SkillSource,
+    SourceType, UpdateState,
+};
 use crate::core::store::Store;
 
 fn context() -> (tempfile::TempDir, CentralRepo, Store, std::path::PathBuf) {
@@ -151,9 +154,7 @@ fn detection_reads_the_home_and_creates_nothing() {
     let codex = agents.iter().find(|agent| agent.key == "codex").unwrap();
 
     assert!(claude.detected);
-    assert!(!claude.configured);
     assert!(claude.visible);
-    assert!(claude.enabled);
     assert!(!codex.detected);
     assert!(!codex.path_exists);
     assert_eq!(codex.main_path, display(&home.join(".codex")));
@@ -164,12 +165,12 @@ fn detection_reads_the_home_and_creates_nothing() {
 
     assert!(!home.join(".claude").join("skills").exists());
     assert!(!home.join(".codex").exists());
-    assert!(agents.iter().all(|agent| agent.enabled && agent.visible));
+    assert!(agents.iter().all(|agent| agent.visible));
     assert!(store.agent_records().unwrap().is_empty());
 }
 
 #[test]
-fn visibility_persists_without_touching_enablement_or_agent_records() {
+fn visibility_persists_without_touching_agent_records() {
     let temp = tempfile::tempdir().unwrap();
     let database = temp.path().join("app.db");
     let home = temp.path().join("home");
@@ -185,7 +186,6 @@ fn visibility_persists_without_touching_enablement_or_agent_records() {
     let agents = service::list(&store, &home).unwrap();
     let codex = agents.iter().find(|agent| agent.key == "codex").unwrap();
     assert!(!codex.visible);
-    assert!(codex.enabled);
     assert!(!codex.detected);
     assert!(store.agent_records().unwrap().is_empty());
 
@@ -196,27 +196,28 @@ fn visibility_persists_without_touching_enablement_or_agent_records() {
 #[test]
 fn custom_agents_are_visible_and_manageable_by_default() {
     let (temp, _repo, store, home) = context();
-    let custom_path = temp.path().join("custom-skills");
-    fs::create_dir_all(&custom_path).unwrap();
+    let global_skills = temp.path().join("custom-skills");
+    fs::create_dir_all(&global_skills).unwrap();
     store
         .execute_batch_for_test(&format!(
-            "INSERT INTO agents (key, enabled, custom_path, mode, is_custom, display_name, updated_at)
-             VALUES ('my_agent', 1, '{}', NULL, 1, 'My Agent', 1)",
-            sql_path(&custom_path)
+            "INSERT INTO agents (key, display_name, global_skills_path, updated_at)
+             VALUES ('my_agent', 'My Agent', '{}', 1)",
+            sql_path(&global_skills)
         ))
         .unwrap();
 
+    let record = store.agent_record("my_agent").unwrap().unwrap();
+    assert_eq!(record.global_skills_path, display(&global_skills));
+    assert_eq!(record.project_skills_path, None);
+
     let agents = service::list(&store, &home).unwrap();
     let custom = agents.iter().find(|agent| agent.key == "my_agent").unwrap();
-    assert!(custom.is_custom);
     assert!(custom.visible);
     assert!(custom.detected);
-    assert!(custom.configured);
-    assert!(custom.enabled);
     assert!(custom.path_exists);
     assert_eq!(custom.display_name, "My Agent");
-    assert_eq!(custom.main_path, display(&custom_path));
-    assert_eq!(custom.skills_path, display(&custom_path));
+    assert_eq!(custom.main_path, display(&global_skills));
+    assert_eq!(custom.skills_path, display(&global_skills));
 }
 
 #[test]
@@ -365,4 +366,509 @@ fn missing_main_directory_is_an_empty_snapshot_without_creation() {
     );
     assert!(!home.join(".cursor").exists());
     assert!(!paths::normalize(&home.join(".cursor").join("skills")).exists());
+}
+
+fn draft(name: &str, global: &Path, project: Option<&str>) -> config::AgentDraft {
+    config::AgentDraft {
+        display_name: name.to_owned(),
+        global_skills_path: global.to_string_lossy().into_owned(),
+        project_skills_path: project.map(str::to_owned),
+    }
+}
+
+fn draft_at(name: &str, global: &str) -> config::AgentDraft {
+    config::AgentDraft {
+        display_name: name.to_owned(),
+        global_skills_path: global.to_owned(),
+        project_skills_path: None,
+    }
+}
+
+fn directory(temp: &Path, name: &str) -> std::path::PathBuf {
+    let path = temp.join(name);
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn details(error: &crate::core::error::AppError) -> serde_json::Value {
+    error
+        .details
+        .clone()
+        .unwrap_or_else(|| panic!("missing details: {}", error.message))
+}
+
+fn assert_conflict(result: Result<AgentRecord>, reason: &str, agent: &str) {
+    let error = result.expect_err("the write should be refused");
+    assert_eq!(error.code, ErrorCode::PathConflict, "{}", error.message);
+    let details = details(&error);
+    assert_eq!(details["reason"], reason, "{}", error.message);
+    assert_eq!(details["agent"], agent, "{}", error.message);
+}
+
+#[test]
+fn built_in_agents_expose_their_project_workspace() {
+    let (_temp, _repo, store, home) = context();
+    let agents = service::list(&store, &home).unwrap();
+    let claude = agents
+        .iter()
+        .find(|agent| agent.key == "claude_code")
+        .unwrap();
+    assert!(!claude.is_custom);
+    assert_eq!(
+        claude.project_skills_path.as_deref(),
+        Some(".claude/skills")
+    );
+    let antigravity = agents
+        .iter()
+        .find(|agent| agent.key == "antigravity")
+        .unwrap();
+    assert_eq!(
+        antigravity.project_skills_path.as_deref(),
+        Some(".agents/skills")
+    );
+}
+
+#[test]
+fn global_path_input_expands_home_and_normalizes_separators() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let expected = home.join("skills");
+
+    for input in ["~/skills", "~\\skills", "~/skills/", "~\\skills\\"] {
+        assert_eq!(
+            paths::parse_global_path(input, &home).unwrap(),
+            expected,
+            "{input}"
+        );
+    }
+    assert_eq!(paths::parse_global_path("~", &home).unwrap(), home);
+    assert_eq!(
+        paths::parse_global_path("  ~/skills  ", &home).unwrap(),
+        expected
+    );
+    assert_eq!(
+        paths::parse_global_path(&format!("{}/skills/", home.display()), &home).unwrap(),
+        expected
+    );
+    assert_eq!(
+        paths::parse_global_path(&format!("{}//skills", home.display()), &home).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn global_path_input_rejects_what_it_cannot_pin_down() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+
+    for input in [
+        "",
+        "   ",
+        "skills",
+        "./skills",
+        "~other/skills",
+        "~/skills/../escape",
+        "~/a/./b",
+        "../skills",
+    ] {
+        let error = paths::parse_global_path(input, &home).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidPath, "{input}");
+        let details = details(&error);
+        assert_eq!(details["field"], "global", "{input}");
+        assert_eq!(details["reason"], "format", "{input}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn unc_paths_keep_both_leading_backslashes() {
+    let temp = tempfile::tempdir().unwrap();
+    let parsed = paths::parse_global_path(r"\\server\share\skills\", temp.path()).unwrap();
+
+    assert_eq!(display(&parsed), r"\\server\share\skills");
+    assert!(display(&parsed).starts_with(r"\\"));
+    let upper = paths::parse_global_path(r"\\SERVER\Share\Skills", temp.path()).unwrap();
+    assert_eq!(paths::path_key(&parsed), paths::path_key(&upper));
+}
+
+#[test]
+fn project_path_input_is_relative_and_normalized() {
+    assert_eq!(paths::parse_project_path("").unwrap(), None);
+    assert_eq!(paths::parse_project_path("   ").unwrap(), None);
+    assert_eq!(paths::parse_project_path("./").unwrap(), None);
+    assert_eq!(
+        paths::parse_project_path("./.claude/skills/").unwrap(),
+        Some(".claude/skills".to_owned())
+    );
+    assert_eq!(
+        paths::parse_project_path(".claude\\skills").unwrap(),
+        Some(".claude/skills".to_owned())
+    );
+    assert_eq!(
+        paths::parse_project_path("a//b/").unwrap(),
+        Some("a/b".to_owned())
+    );
+
+    for input in [
+        "/absolute",
+        "\\absolute",
+        "C:/skills",
+        "c:skills",
+        "~/.claude",
+        "a/../b",
+        "a/./b",
+        "..",
+    ] {
+        let error = paths::parse_project_path(input).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidPath, "{input}");
+        let details = details(&error);
+        assert_eq!(details["field"], "project", "{input}");
+        assert_eq!(details["reason"], "format", "{input}");
+    }
+}
+
+#[test]
+fn create_saves_a_custom_agent_with_its_global_target() {
+    let (temp, repo, store, home) = context();
+    let directory = directory(temp.path(), "custom-skills");
+
+    let record = config::create(
+        &store,
+        &repo,
+        &home,
+        draft("My Agent", &directory, Some("./my/skills/")),
+    )
+    .unwrap();
+
+    assert!(registry::adapter(&record.key).is_none());
+    assert_eq!(
+        store.agent_record(&record.key).unwrap().unwrap(),
+        AgentRecord {
+            key: record.key.clone(),
+            display_name: "My Agent".to_owned(),
+            global_skills_path: display(&directory),
+            project_skills_path: Some("my/skills".to_owned()),
+        }
+    );
+
+    let agent = service::list(&store, &home)
+        .unwrap()
+        .into_iter()
+        .find(|agent| agent.key == record.key)
+        .unwrap();
+    assert!(agent.is_custom);
+    assert!(agent.visible);
+    assert!(agent.detected);
+    assert_eq!(agent.display_name, "My Agent");
+    assert_eq!(agent.skills_path, display(&directory));
+    assert_eq!(agent.project_skills_path.as_deref(), Some("my/skills"));
+
+    let targets = store.deploy_targets().unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].scope, DeployScope::Global);
+    assert_eq!(targets[0].root_path, display(&directory));
+    assert_eq!(targets[0].project_path, None);
+    assert_eq!(
+        store.target_agents(&targets[0].id).unwrap(),
+        std::slice::from_ref(&record.key)
+    );
+}
+
+#[test]
+fn a_built_in_directory_is_refused_in_every_spelling() {
+    let (_temp, repo, store, home) = context();
+    let mut inputs = vec![
+        format!("{}/.claude/skills/", home.display()),
+        "~/.claude/skills".to_owned(),
+        "~\\.claude\\skills\\".to_owned(),
+        home.join(".claude")
+            .join("skills")
+            .join("nested")
+            .display()
+            .to_string(),
+        home.join(".claude").display().to_string(),
+    ];
+    #[cfg(windows)]
+    {
+        inputs.push(format!("{}/.CLAUDE/Skills", home.display()));
+        inputs.push(format!("{}/.claude//skills", home.display()));
+    }
+
+    for input in inputs {
+        let global = paths::parse_global_path(&input, &home).unwrap();
+        let is_nested =
+            paths::path_key(&global) != paths::path_key(&home.join(".claude").join("skills"));
+        assert_conflict(
+            config::create(&store, &repo, &home, draft_at("X", &input)),
+            if is_nested {
+                "builtin_nested"
+            } else {
+                "builtin"
+            },
+            "Claude Code",
+        );
+    }
+
+    assert!(store.agent_records().unwrap().is_empty());
+    assert!(store.deploy_targets().unwrap().is_empty());
+}
+
+#[test]
+fn custom_directories_must_not_overlap_each_other_or_the_library() {
+    let (temp, repo, store, home) = context();
+    let family = directory(temp.path(), "agents-root");
+    let first = directory(&family, "first");
+    let saved = config::create(&store, &repo, &home, draft("First", &first, None)).unwrap();
+
+    assert_conflict(
+        config::create(&store, &repo, &home, draft("Same", &first, None)),
+        "custom",
+        "First",
+    );
+    assert_conflict(
+        config::create(
+            &store,
+            &repo,
+            &home,
+            draft("Nested", &first.join("nested"), None),
+        ),
+        "custom_nested",
+        "First",
+    );
+    assert_conflict(
+        config::create(&store, &repo, &home, draft("Parent", &family, None)),
+        "custom_nested",
+        "First",
+    );
+    assert_conflict(
+        config::create(
+            &store,
+            &repo,
+            &home,
+            draft("Library", &repo.skills_root(), None),
+        ),
+        "central_repo",
+        "skills",
+    );
+    assert_conflict(
+        config::create(
+            &store,
+            &repo,
+            &home,
+            draft("Library child", &repo.skills_root().join("child"), None),
+        ),
+        "central_repo_nested",
+        "skills",
+    );
+
+    assert_eq!(store.agent_records().unwrap(), [saved]);
+}
+
+#[test]
+fn a_missing_directory_is_allowed_without_creating_it() {
+    let (temp, repo, store, home) = context();
+    let missing = temp.path().join("not-yet").join("skills");
+
+    let record = config::create(&store, &repo, &home, draft("Later", &missing, None)).unwrap();
+
+    assert!(!missing.exists());
+    assert!(!temp.path().join("not-yet").exists());
+    assert_eq!(
+        store
+            .agent_record(&record.key)
+            .unwrap()
+            .unwrap()
+            .global_skills_path,
+        display(&missing)
+    );
+
+    let file = temp.path().join("a-file");
+    fs::write(&file, b"x").unwrap();
+    let error = config::create(&store, &repo, &home, draft("File", &file, None)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidPath);
+    assert_eq!(details(&error)["reason"], "not_directory");
+
+    let error = config::create(
+        &store,
+        &repo,
+        &home,
+        draft("Under file", &file.join("skills"), None),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidPath);
+}
+
+#[test]
+fn a_linked_skills_directory_is_accepted() {
+    let (temp, repo, store, home) = context();
+    let real = directory(temp.path(), "real-skills");
+    let link = temp.path().join("linked-skills");
+    if directory_link(&real, &link).is_err() || fs::metadata(&link).is_err() {
+        return;
+    }
+
+    let record = config::create(&store, &repo, &home, draft("Linked", &link, None)).unwrap();
+
+    assert_eq!(record.global_skills_path, display(&link));
+    let agent = service::list(&store, &home)
+        .unwrap()
+        .into_iter()
+        .find(|agent| agent.key == record.key)
+        .unwrap();
+    assert!(agent.path_exists);
+}
+
+#[test]
+fn editing_a_custom_agent_keeps_one_global_target_association() {
+    let (temp, repo, store, home) = context();
+    let first = directory(temp.path(), "first");
+    let second = directory(temp.path(), "second");
+    let record = config::create(&store, &repo, &home, draft("First", &first, None)).unwrap();
+    let target_id = store.deploy_targets().unwrap()[0].id.clone();
+
+    let renamed = config::update(
+        &store,
+        &repo,
+        &home,
+        &record.key,
+        config::AgentPatch {
+            display_name: Some("  Renamed  ".to_owned()),
+            ..config::AgentPatch::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(renamed.display_name, "Renamed");
+    assert_eq!(store.deploy_targets().unwrap()[0].id, target_id);
+
+    let moved = config::update(
+        &store,
+        &repo,
+        &home,
+        &record.key,
+        config::AgentPatch {
+            global_skills_path: Some(second.display().to_string()),
+            ..config::AgentPatch::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(moved.global_skills_path, display(&second));
+    let targets = store.deploy_targets().unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].root_path, display(&second));
+    assert_eq!(
+        store.target_agents(&targets[0].id).unwrap(),
+        std::slice::from_ref(&record.key)
+    );
+
+    let with_project = config::update(
+        &store,
+        &repo,
+        &home,
+        &record.key,
+        config::AgentPatch {
+            project_skills_path: Some(Some("./proj/skills".to_owned())),
+            ..config::AgentPatch::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        with_project.project_skills_path.as_deref(),
+        Some("proj/skills")
+    );
+
+    let cleared = config::update(
+        &store,
+        &repo,
+        &home,
+        &record.key,
+        config::AgentPatch {
+            project_skills_path: Some(None),
+            ..config::AgentPatch::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(cleared.project_skills_path, None);
+
+    config::delete(&store, &record.key).unwrap();
+    assert!(store.agent_record(&record.key).unwrap().is_none());
+    assert!(store.deploy_targets().unwrap().is_empty());
+}
+
+#[test]
+fn unknown_and_built_in_agents_cannot_be_edited_or_removed() {
+    let (temp, repo, store, home) = context();
+
+    assert_eq!(
+        config::update(
+            &store,
+            &repo,
+            &home,
+            "missing",
+            config::AgentPatch::default()
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        config::delete(&store, "missing").unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        config::delete(&store, "claude_code").unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+
+    let named = directory(temp.path(), "named");
+    let error = config::create(&store, &repo, &home, draft("   ", &named, None)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(details(&error)["reason"], "required");
+}
+
+#[test]
+fn targets_keep_global_and_project_scopes_and_many_agent_links() {
+    let (_temp, _repo, store, _home) = context();
+    let global = DeployTargetRecord {
+        id: "target-global".to_owned(),
+        scope: DeployScope::Global,
+        root_path: "/home/me/.claude/skills".to_owned(),
+        root_key: "/home/me/.claude/skills".to_owned(),
+        project_path: None,
+    };
+    let project = DeployTargetRecord {
+        id: "target-project".to_owned(),
+        scope: DeployScope::Project,
+        root_path: "/work/app/.claude/skills".to_owned(),
+        root_key: "/work/app/.claude/skills".to_owned(),
+        project_path: Some("/work/app".to_owned()),
+    };
+    store.insert_deploy_target(&global).unwrap();
+    store.insert_deploy_target(&project).unwrap();
+
+    assert_eq!(
+        store.deploy_targets().unwrap(),
+        [global.clone(), project.clone()]
+    );
+    assert_eq!(
+        store.deploy_target("target-project").unwrap(),
+        Some(project.clone())
+    );
+
+    store
+        .link_target_agent("target-global", "claude_code")
+        .unwrap();
+    store
+        .link_target_agent("target-global", "custom_a")
+        .unwrap();
+    store
+        .link_target_agent("target-project", "claude_code")
+        .unwrap();
+    assert_eq!(
+        store.target_agents("target-global").unwrap(),
+        ["claude_code", "custom_a"]
+    );
+    assert_eq!(
+        store.target_agents("target-project").unwrap(),
+        ["claude_code"]
+    );
 }

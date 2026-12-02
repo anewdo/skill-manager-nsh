@@ -115,6 +115,14 @@ const iconSources = {
       `<rect width="7" height="7" x="3" y="14" rx="1"/>`,
   ),
   check: svg(`<path d="M20 6 9 17l-5-5"/>`),
+  grip: svg(
+    `<circle cx="9" cy="5" r="1.5" fill="#000000" stroke="none"/>` +
+      `<circle cx="9" cy="12" r="1.5" fill="#000000" stroke="none"/>` +
+      `<circle cx="9" cy="19" r="1.5" fill="#000000" stroke="none"/>` +
+      `<circle cx="15" cy="5" r="1.5" fill="#000000" stroke="none"/>` +
+      `<circle cx="15" cy="12" r="1.5" fill="#000000" stroke="none"/>` +
+      `<circle cx="15" cy="19" r="1.5" fill="#000000" stroke="none"/>`,
+  ),
   warning: svg(
     `<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>` +
       `<path d="M12 9v4"/>` +

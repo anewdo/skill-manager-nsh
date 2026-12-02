@@ -1,6 +1,8 @@
 import { nativeModule } from "nsh";
 import type {
   AgentDirectorySnapshot,
+  AgentDraft,
+  AgentPatch,
   AgentSkillPreview,
   AgentSummary,
   CacheClearReport,
@@ -48,6 +50,11 @@ interface NativeModules {
     agentDirectory(agentKey: string): Promise<unknown>;
     agentSkillPreview(agentKey: string, entryPath: string): Promise<unknown>;
     setAgentVisible(agentKey: string, visible: boolean): Promise<unknown>;
+    setAgentOrder(agentKeys: string[]): Promise<unknown>;
+    chooseAgentDirectory(): Promise<unknown>;
+    createAgent(draft: unknown): Promise<unknown>;
+    updateAgent(agentKey: string, patch: unknown): Promise<unknown>;
+    deleteAgent(agentKey: string): Promise<unknown>;
     clearCache(): Promise<unknown>;
     testConnectivity(): Promise<unknown>;
     dataDirectory(): Promise<unknown>;
@@ -180,6 +187,31 @@ export async function agentSkillPreview(
 
 export async function setAgentVisible(agentKey: string, visible: boolean): Promise<AgentSummary[]> {
   return await AppNative.setAgentVisible(agentKey, visible) as AgentSummary[];
+}
+
+/** Saves the order the Agents were dragged into and returns the reordered list. */
+export async function setAgentOrder(agentKeys: string[]): Promise<AgentSummary[]> {
+  return await AppNative.setAgentOrder(agentKeys) as AgentSummary[];
+}
+
+/** Opens the platform directory picker; null means the user cancelled. */
+export async function chooseAgentDirectory(): Promise<string | null> {
+  return await AppNative.chooseAgentDirectory() as string | null;
+}
+
+export async function createAgent(draft: AgentDraft): Promise<AgentSummary[]> {
+  return await AppNative.createAgent(draft) as AgentSummary[];
+}
+
+export async function updateAgent(
+  agentKey: string,
+  patch: AgentPatch,
+): Promise<AgentSummary[]> {
+  return await AppNative.updateAgent(agentKey, patch) as AgentSummary[];
+}
+
+export async function deleteAgent(agentKey: string): Promise<AgentSummary[]> {
+  return await AppNative.deleteAgent(agentKey) as AgentSummary[];
 }
 
 export async function clearCache(): Promise<CacheClearReport> {

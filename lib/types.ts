@@ -28,6 +28,8 @@ export type ErrorCode =
   | "INVALID_SKILL"
   | "AMBIGUOUS_SKILL"
   | "LOCAL_MODIFIED"
+  | "INVALID_PATH"
+  | "PATH_CONFLICT"
   | "CANCELLED"
   | "UNSUPPORTED"
   | "INTERNAL";
@@ -179,6 +181,8 @@ export interface Settings {
   proxy: ProxySettings;
   show_market_avatars: boolean;
   hidden_agents: string[];
+  /** How new deployments are made; existing ones keep the mode they used. */
+  deploy_mode: DeployMode;
 }
 
 export interface SettingsPatch {
@@ -186,6 +190,7 @@ export interface SettingsPatch {
   theme?: Theme;
   proxy?: ProxyPatch;
   show_market_avatars?: boolean;
+  deploy_mode?: DeployMode;
 }
 
 export interface CacheClearReport {
@@ -291,17 +296,31 @@ export type DeployMode = "link" | "copy";
 export interface AgentSummary {
   key: string;
   display_name: string;
+  /** A user-configured Agent, with editable name and directories. */
   is_custom: boolean;
-  enabled: boolean;
   detected: boolean;
-  configured: boolean;
   visible: boolean;
   /** The Agent's own directory, where its installation is detected. */
   main_path: string;
-  /** The Skills directory this app scans. */
+  /** The user-level Skills directory this app scans and deploys to. */
   skills_path: string;
+  /** The Skills directory relative to a project root; null: global only. */
+  project_skills_path: string | null;
   path_exists: boolean;
-  mode: DeployMode | null;
+}
+
+/** A custom Agent as the form creates it. */
+export interface AgentDraft {
+  display_name: string;
+  global_skills_path: string;
+  project_skills_path: string | null;
+}
+
+/** A custom Agent's changes; an omitted field stays, null clears the project path. */
+export interface AgentPatch {
+  display_name?: string;
+  global_skills_path?: string;
+  project_skills_path?: string | null;
 }
 
 export type AgentEntryKind =

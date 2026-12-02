@@ -5,6 +5,8 @@ import { conflictSkillId, describeError, toAppError } from "../lib/errors";
 import { translate, type MessageKey, type MessageParams } from "../i18n";
 import { reconcileSelection } from "./agents";
 import type {
+  AgentDraft,
+  AgentPatch,
   AgentSummary,
   AppError,
   InstalledSkill,
@@ -55,8 +57,14 @@ export interface AppStore {
   refreshSkills(): Promise<void>;
   refreshAgents(): Promise<void>;
   setAgentVisible(key: string, visible: boolean): Promise<void>;
+  /** Saves the order the Agents were dragged into; the sidebar follows it. */
+  setAgentOrder(keys: string[]): Promise<void>;
   /** Shows or hides every Agent that is not already in that state. */
   setAllAgentsVisible(visible: boolean): Promise<void>;
+  /** Creates a custom Agent; a rejected write leaves the list as it was. */
+  createAgent(draft: AgentDraft): Promise<void>;
+  updateAgent(key: string, patch: AgentPatch): Promise<void>;
+  deleteAgent(key: string): Promise<void>;
   selectAgent(key: string): void;
   setAgentsCollapsed(collapsed: boolean): void;
   saveSettings(patch: SettingsPatch): Promise<Settings>;
@@ -208,6 +216,12 @@ export function createAppStore(): AppStore {
     selectedAgentKey.set(reconcileSelection(list, selectedAgentKey()));
   }
 
+  function applyAgents(list: AgentSummary[]): void {
+    agents.set(list);
+    agentsError.set(null);
+    reconcileAgentSelection(list);
+  }
+
   async function setAgentVisible(key: string, visible: boolean): Promise<void> {
     const pending = new Set(agentVisibilityPending());
     pending.add(key);
@@ -215,10 +229,7 @@ export function createAppStore(): AppStore {
     const request = agentVisibilityQueue.then(() => api.setAgentVisible(key, visible));
     agentVisibilityQueue = request.catch(() => undefined);
     try {
-      const list = await request;
-      agents.set(list);
-      agentsError.set(null);
-      reconcileAgentSelection(list);
+      applyAgents(await request);
     } catch (error) {
       notifyFailure("agents.visibilityFailed", error);
     } finally {
@@ -226,6 +237,36 @@ export function createAppStore(): AppStore {
       next.delete(key);
       agentVisibilityPending.set(next);
     }
+  }
+
+  /** Applies the order at once, then persists it; a rejected write refreshes the list. */
+  async function setAgentOrder(keys: string[]): Promise<void> {
+    const rank = new Map(keys.map((key, index) => [key, index]));
+    applyAgents(
+      [...agents()].sort(
+        (left, right) =>
+          (rank.get(left.key) ?? Number.MAX_SAFE_INTEGER) -
+          (rank.get(right.key) ?? Number.MAX_SAFE_INTEGER),
+      ),
+    );
+    try {
+      applyAgents(await api.setAgentOrder(keys));
+    } catch (error) {
+      notifyFailure("agents.orderFailed", error);
+      await refreshAgents();
+    }
+  }
+
+  async function createAgent(draft: AgentDraft): Promise<void> {
+    applyAgents(await api.createAgent(draft));
+  }
+
+  async function updateAgent(key: string, patch: AgentPatch): Promise<void> {
+    applyAgents(await api.updateAgent(key, patch));
+  }
+
+  async function deleteAgent(key: string): Promise<void> {
+    applyAgents(await api.deleteAgent(key));
   }
 
   async function setAllAgentsVisible(visible: boolean): Promise<void> {
@@ -390,7 +431,11 @@ export function createAppStore(): AppStore {
     refreshSkills,
     refreshAgents,
     setAgentVisible,
+    setAgentOrder,
     setAllAgentsVisible,
+    createAgent,
+    updateAgent,
+    deleteAgent,
     selectAgent,
     setAgentsCollapsed,
     saveSettings,

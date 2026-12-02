@@ -13,6 +13,8 @@ const errorCodes: ErrorCode[] = [
   "INVALID_SKILL",
   "AMBIGUOUS_SKILL",
   "LOCAL_MODIFIED",
+  "INVALID_PATH",
+  "PATH_CONFLICT",
   "CANCELLED",
   "UNSUPPORTED",
   "INTERNAL",

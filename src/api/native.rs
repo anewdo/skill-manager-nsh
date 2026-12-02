@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 
-use crate::core::agents::{paths, service};
+use crate::core::agents::{config, paths, service};
 use crate::core::central_repo::CentralRepo;
 use crate::core::error::{AppError, Result};
 use crate::core::http;
@@ -385,6 +385,93 @@ impl AppNative {
             let state = app_state()?;
             service::set_visible(&state.store, &agent_key, visible)?;
             service::list(&state.store, &paths::home_directory()?)
+        })
+        .await
+    }
+
+    /// Persists the order the Agents were dragged into and returns the refreshed list.
+    pub async fn set_agent_order(
+        agent_keys: Vec<String>,
+    ) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || {
+            let state = app_state()?;
+            service::set_order(&state.store, agent_keys)?;
+            service::list(&state.store, &paths::home_directory()?)
+        })
+        .await
+    }
+
+    /// Opens the platform directory picker for a custom Agent's Skills directory.
+    /// The picker only reaches existing directories; an empty answer means the
+    /// user cancelled, and the field keeps what it showed.
+    pub async fn choose_agent_directory() -> std::result::Result<JsonValue, JsError> {
+        run_json(|| {
+            Ok(rfd::FileDialog::new()
+                .pick_folder()
+                .map(|path| paths::display(&path)))
+        })
+        .await
+    }
+
+    /// Creates a custom Agent on the maintenance lane and returns the refreshed list.
+    pub async fn create_agent(draft: JsonValue) -> std::result::Result<JsonValue, JsError> {
+        let draft: config::AgentDraft = serde_json::from_value(draft).map_err(|error| {
+            js_error(AppError::invalid_input(format!(
+                "invalid agent draft: {error}"
+            )))
+        })?;
+        run_json(move || {
+            let state = app_state()?;
+            let home = paths::home_directory()?;
+            let job_state = state.clone();
+            let job_home = home.clone();
+            operations().run_in_maintenance(move || {
+                config::create(&job_state.store, &job_state.repo, &job_home, draft)
+            })?;
+            service::list(&state.store, &home)
+        })
+        .await
+    }
+
+    /// Applies a patch to a custom Agent and returns the refreshed list.
+    pub async fn update_agent(
+        agent_key: String,
+        patch: JsonValue,
+    ) -> std::result::Result<JsonValue, JsError> {
+        let patch: config::AgentPatch = serde_json::from_value(patch).map_err(|error| {
+            js_error(AppError::invalid_input(format!(
+                "invalid agent patch: {error}"
+            )))
+        })?;
+        run_json(move || {
+            let state = app_state()?;
+            let home = paths::home_directory()?;
+            let job_state = state.clone();
+            let job_home = home.clone();
+            let job_key = agent_key.clone();
+            operations().run_in_maintenance(move || {
+                config::update(
+                    &job_state.store,
+                    &job_state.repo,
+                    &job_home,
+                    &job_key,
+                    patch,
+                )
+            })?;
+            service::list(&state.store, &home)
+        })
+        .await
+    }
+
+    /// Removes a custom Agent and returns the refreshed list.
+    pub async fn delete_agent(agent_key: String) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || {
+            let state = app_state()?;
+            let home = paths::home_directory()?;
+            let job_state = state.clone();
+            let job_key = agent_key.clone();
+            operations().run_in_maintenance(move || config::delete(&job_state.store, &job_key))?;
+            service::list(&state.store, &home)
         })
         .await
     }

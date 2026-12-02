@@ -197,21 +197,40 @@ export function Checkbox(props: CheckboxProps) {
 export interface SwitchProps {
   checked: boolean;
   disabled?: boolean;
+  /** Its size, default `md`; `sm` fits a compact row. */
+  size?: "sm" | "md";
   /** What it turns on, for screen readers. */
   label: string;
   onChange: (checked: boolean) => void;
   testID?: string;
 }
 
+const switchTrackClass: Record<"sm" | "md", string> = {
+  md: "h-6 w-11 px-0.5",
+  sm: "h-5 w-9 px-0.5",
+};
+
+const switchThumbClass: Record<"sm" | "md", string> = {
+  md: "h-5 w-5 checked:translate-x-4.5",
+  sm: "h-4 w-4 checked:translate-x-4",
+};
+
 export function Switch(props: SwitchProps) {
+  const size = props.size ?? "md";
   return (
     <BaseSwitch
       checked={props.checked}
       disabled={props.disabled === true}
       onChange={(event) => props.onChange(event.checked)}
       hitSlop={6}
-      trackClass="h-6 w-11 justify-center rounded-full border border-input bg-secondary px-0.5 checked:border-primary checked:bg-primary disabled:opacity-50"
-      thumbClass="h-5 w-5 rounded-full border border-input bg-card transition-transform duration-150 checked:translate-x-4.5"
+      trackClass={cx(
+        "justify-center rounded-full border border-input bg-secondary checked:border-primary checked:bg-primary disabled:opacity-50",
+        switchTrackClass[size],
+      )}
+      thumbClass={cx(
+        "rounded-full border border-input bg-card transition-transform duration-150",
+        switchThumbClass[size],
+      )}
       accessibilityLabel={props.label}
       testID={props.testID}
     />

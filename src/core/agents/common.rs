@@ -3,8 +3,6 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::super::model::DeployMode;
-
 /// Manifest names treated as a Skill, in priority order.
 pub const SKILL_MD_NAMES: [&str; 2] = ["SKILL.md", "skill.md"];
 
@@ -45,18 +43,18 @@ pub fn is_link(metadata: &fs::Metadata) -> bool {
 pub struct AgentSummary {
     pub key: String,
     pub display_name: String,
+    /// A user-configured Agent, with a row of its own.
     pub is_custom: bool,
-    pub enabled: bool,
-    /// The Agent's configuration directory exists, or a path was configured.
+    /// The Agent's configuration directory exists.
     pub detected: bool,
-    pub configured: bool,
     pub visible: bool,
     /// The Agent's own directory, where its installation is detected.
     pub main_path: String,
     /// The Skills directory this app scans.
     pub skills_path: String,
+    /// The Skills directory relative to a project root; null: global only.
+    pub project_skills_path: Option<String>,
     pub path_exists: bool,
-    pub mode: Option<DeployMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,10 +62,8 @@ pub struct ResolvedAgent {
     pub key: String,
     pub display_name: String,
     pub is_custom: bool,
-    pub enabled: bool,
     pub detected: bool,
-    pub configured: bool,
     pub main_path: PathBuf,
     pub skills_path: PathBuf,
-    pub mode: Option<DeployMode>,
+    pub project_skills_path: Option<String>,
 }
