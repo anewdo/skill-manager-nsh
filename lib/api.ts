@@ -51,6 +51,7 @@ interface NativeModules {
     clearCache(): Promise<unknown>;
     testConnectivity(): Promise<unknown>;
     dataDirectory(): Promise<unknown>;
+    homeDirectory(): Promise<unknown>;
     listSkills(): Promise<unknown>;
     skillDetail(id: string): Promise<unknown>;
     renameSkill(id: string, newName: string): unknown;
@@ -191,6 +192,11 @@ export async function testConnectivity(): Promise<ConnectivityCheck[]> {
 
 export async function dataDirectory(): Promise<string> {
   return await AppNative.dataDirectory() as string;
+}
+
+/** The user's home directory, the one `~` stands for. */
+export async function homeDirectory(): Promise<string> {
+  return await AppNative.homeDirectory() as string;
 }
 
 export async function listSkills(): Promise<InstalledSkill[]> {

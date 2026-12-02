@@ -66,3 +66,14 @@ test("offers the settings that exist and the proxy address only for a custom pro
   await app.press("id:settings-proxy-custom");
   await app.waitFor("id:settings-proxy-url");
 });
+
+test("lists every agent, with its display switch, on the management page", async () => {
+  const app = await open("./App.tsx", windowOptions);
+  await app.waitFor("id:nav-agent-management");
+  await app.press("id:nav-agent-management");
+  await app.waitFor("id:agent-management-list");
+
+  expect(app.count("id:agent-management-select-all")).toBe(1);
+  expect(app.count("id:agent-management-select-none")).toBe(1);
+  // Read only: pressing a switch would change the saved display preference.
+});

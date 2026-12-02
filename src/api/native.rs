@@ -414,6 +414,14 @@ impl AppNative {
         run_json(|| Ok(app_state()?.repo.root().display().to_string())).await
     }
 
+    /// Returns the user's home directory, the one `~` stands for.
+    ///
+    /// It comes from the platform rather than the data directory, so moving the
+    /// data directory never changes what a path is abbreviated against.
+    pub async fn home_directory() -> std::result::Result<JsonValue, JsError> {
+        run_json(|| Ok(paths::display(&paths::home_directory()?))).await
+    }
+
     /// Lists every Skill in the library.
     pub async fn list_skills() -> std::result::Result<JsonValue, JsError> {
         run_json(move || {

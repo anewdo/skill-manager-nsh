@@ -5,7 +5,7 @@ import { cx } from "./cx";
 import { Spinner } from "./feedback";
 import { Label, type LabelTone } from "./text";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonVariant = "primary" | "secondary" | "soft" | "ghost" | "danger";
 export type ButtonSize = "sm" | "md";
 
 const buttonBase =
@@ -14,6 +14,7 @@ const buttonBase =
 const buttonVariantClass: Record<ButtonVariant, string> = {
   primary: "bg-primary hover:bg-primary/90 active:bg-primary/80",
   secondary: "border border-border bg-card hover:bg-accent active:bg-accent",
+  soft: "border border-border bg-secondary hover:bg-accent active:bg-accent",
   ghost: "hover:bg-accent active:bg-accent",
   danger:
     "border border-destructive/40 bg-destructive/10 hover:bg-destructive/20 active:bg-destructive/20",
@@ -27,6 +28,7 @@ const buttonSizeClass: Record<ButtonSize, string> = {
 const buttonTone: Record<ButtonVariant, LabelTone> = {
   primary: "onPrimary",
   secondary: "default",
+  soft: "default",
   ghost: "muted",
   danger: "danger",
 };
@@ -34,6 +36,7 @@ const buttonTone: Record<ButtonVariant, LabelTone> = {
 const buttonIconColor: Record<ButtonVariant, IconColor> = {
   primary: "primary-foreground",
   secondary: "foreground",
+  soft: "foreground",
   ghost: "muted-foreground",
   danger: "destructive",
 };

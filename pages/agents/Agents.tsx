@@ -86,7 +86,7 @@ function EntryCard(props: {
 }
 
 /** The read-only view of the Agent chosen in the sidebar. */
-export function AgentsPage(props: { store: AppStore }) {
+export function AgentsPage(props: { store: AppStore; onManageAgents: () => void }) {
   const text = props.store.text;
   const c = createAgentsController(props.store);
   const columns = () => gridColumnsFor(windowSize().width);
@@ -102,9 +102,9 @@ export function AgentsPage(props: { store: AppStore }) {
           >
             <Button
               label={text("agents.manage")}
-              icon="settings"
+              icon="bot"
               variant="primary"
-              onPress={props.store.openAgentManager}
+              onPress={props.onManageAgents}
               testID="agents-empty-manage"
             />
           </EmptyState>

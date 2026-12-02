@@ -40,7 +40,6 @@ export interface AppStore {
   /** The Agent shown by the Agents page; null when every Agent is hidden. */
   readonly selectedAgentKey: Signal<string | null>;
   readonly agentsCollapsed: Signal<boolean>;
-  readonly agentManagerOpen: Signal<boolean>;
   readonly agentVisibilityPending: Signal<ReadonlySet<string>>;
   /** The operation running or queued most recently, of any kind. */
   readonly activeOperation: Signal<OperationSnapshot | null>;
@@ -60,8 +59,6 @@ export interface AppStore {
   setAllAgentsVisible(visible: boolean): Promise<void>;
   selectAgent(key: string): void;
   setAgentsCollapsed(collapsed: boolean): void;
-  openAgentManager(): void;
-  closeAgentManager(): void;
   saveSettings(patch: SettingsPatch): Promise<Settings>;
   /** The latest snapshot of an operation the app has seen. */
   operation(id: string): OperationSnapshot | null;
@@ -89,7 +86,6 @@ export function createAppStore(): AppStore {
   const agentsError = signal<AppError | null>(null);
   const selectedAgentKey = signal<string | null>(null);
   const agentsCollapsed = signal(false);
-  const agentManagerOpen = signal(false);
   const agentVisibilityPending = signal<ReadonlySet<string>>(new Set());
   const activeOperation = signal<OperationSnapshot | null>(null);
   const operations = signal<Record<string, OperationSnapshot>>({});
@@ -252,14 +248,6 @@ export function createAppStore(): AppStore {
     agentsCollapsed.set(collapsed);
   }
 
-  function openAgentManager(): void {
-    agentManagerOpen.set(true);
-  }
-
-  function closeAgentManager(): void {
-    agentManagerOpen.set(false);
-  }
-
   async function loadSettings(): Promise<void> {
     try {
       const value = await api.getSettings();
@@ -390,7 +378,6 @@ export function createAppStore(): AppStore {
     agentsError,
     selectedAgentKey,
     agentsCollapsed,
-    agentManagerOpen,
     agentVisibilityPending,
     activeOperation,
     installs,
@@ -406,8 +393,6 @@ export function createAppStore(): AppStore {
     setAllAgentsVisible,
     selectAgent,
     setAgentsCollapsed,
-    openAgentManager,
-    closeAgentManager,
     saveSettings,
     operation,
     startInstall,
