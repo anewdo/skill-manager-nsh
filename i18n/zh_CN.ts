@@ -213,6 +213,7 @@ export const zhCN = {
   "agents.delete": "删除",
   "agents.deleteTitle": "删除自定义 Agent",
   "agents.deleteMessage": "删除「{name}」这份 Agent 配置与关联记录。该目录下的文件不会被改动。",
+  "agents.deleteBlocked": "该 Agent 的全局工作区仍有本应用部署的 Skill，需先移除这些部署才能删除。",
   "agents.created": "已新增 Agent「{name}」",
   "agents.updated": "已保存 Agent「{name}」",
   "agents.deleted": "已删除 Agent「{name}」",

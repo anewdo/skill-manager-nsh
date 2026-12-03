@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import { translate } from "../../i18n";
 import type { AppError } from "../../lib/types";
-import { abbreviateHome, agentFieldError } from "./model";
+import { abbreviateHome, agentDeleteError, agentFieldError } from "./model";
 
 const text = translate("zh_cn");
 
@@ -29,4 +29,12 @@ test("a home directory under the platform home is written with ~", () => {
   expect(abbreviateHome("/home/me", "/home/me")).toBe("~");
   expect(abbreviateHome("/home/meadow/skills", "/home/me")).toBe("/home/meadow/skills");
   expect(abbreviateHome("/home/me/skills", null)).toBe("/home/me/skills");
+});
+
+test("a refused deletion explains remaining deployments", () => {
+  expect(agentDeleteError(error("CONFLICT", { reason: "deployments_exist" }), text)).toBe(
+    "该 Agent 的全局工作区仍有本应用部署的 Skill，需先移除这些部署才能删除。",
+  );
+  expect(agentDeleteError(error("CONFLICT", { reason: "other" }), text)).toBeNull();
+  expect(agentDeleteError(error("DATABASE", undefined, "disk full"), text)).toBeNull();
 });

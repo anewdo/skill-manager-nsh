@@ -826,6 +826,29 @@ fn unknown_and_built_in_agents_cannot_be_edited_or_removed() {
 }
 
 #[test]
+fn deleting_a_custom_agent_with_deployments_keeps_its_configuration() {
+    let (temp, repo, store, home) = context();
+    let root = directory(temp.path(), "deployed");
+    let record = config::create(&store, &repo, &home, draft("Deployed", &root, None)).unwrap();
+    let target_id = store.deploy_targets().unwrap()[0].id.clone();
+    store
+        .insert_skill(&local_skill("deployed-id", "deployed"))
+        .unwrap();
+    store
+        .execute_batch_for_test(&format!(
+            "INSERT INTO deployments (target_id, skill_id, dir_name, dir_key, mode, created_at, updated_at)
+             VALUES ('{target_id}', 'deployed-id', 'deployed', 'deployed', 'link', 1, 1);"
+        ))
+        .unwrap();
+
+    let error = config::delete(&store, &record.key).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(details(&error)["reason"], "deployments_exist");
+    assert!(store.agent_record(&record.key).unwrap().is_some());
+    assert_eq!(store.deploy_targets().unwrap().len(), 1);
+}
+
+#[test]
 fn targets_keep_global_and_project_scopes_and_many_agent_links() {
     let (_temp, _repo, store, _home) = context();
     let global = DeployTargetRecord {

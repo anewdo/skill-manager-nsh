@@ -91,3 +91,18 @@ export function agentFieldError(error: AppError, t: Translate): AgentFieldError 
 
   return { field: "form", message: error.message };
 }
+
+/**
+ * The sentence for a refused Agent deletion: an Agent that still has recorded
+ * deployments cannot be removed until they are retracted.
+ */
+export function agentDeleteError(error: AppError, t: Translate): string | null {
+  const details =
+    typeof error.details === "object" && error.details !== null
+      ? (error.details as Record<string, unknown>)
+      : {};
+  if (error.code === "CONFLICT" && details.reason === "deployments_exist") {
+    return t("agents.deleteBlocked");
+  }
+  return null;
+}

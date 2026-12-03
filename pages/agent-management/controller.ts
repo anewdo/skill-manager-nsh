@@ -3,7 +3,12 @@ import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import type { AgentDraft, AgentPatch, AgentSummary } from "../../lib/types";
 import type { AppStore } from "../../store";
-import { abbreviateHome, agentFieldError, type AgentErrorField } from "./model";
+import {
+  abbreviateHome,
+  agentDeleteError,
+  agentFieldError,
+  type AgentErrorField,
+} from "./model";
 
 export type AgentEditField = "name" | "global" | "project";
 
@@ -314,7 +319,9 @@ export function createAgentManagementController(store: AppStore) {
       deleteTarget.set(null);
       store.notify("success", text("agents.deleted", { name: target.display_name }));
     } catch (error) {
-      deleteError.set(`${text("agents.deleteFailed")}: ${store.errorText(toAppError(error))}`);
+      const failure = toAppError(error);
+      const reason = agentDeleteError(failure, text) ?? store.errorText(failure);
+      deleteError.set(`${text("agents.deleteFailed")}: ${reason}`);
     } finally {
       deleting.set(false);
     }

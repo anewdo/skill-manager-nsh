@@ -215,6 +215,7 @@ export const en: Record<MessageKey, string> = {
   "agents.delete": "Delete",
   "agents.deleteTitle": "Delete custom agent",
   "agents.deleteMessage": "This removes {name}'s agent configuration and its associations. Files in its directory stay as they are.",
+  "agents.deleteBlocked": "This agent still has Skills deployed by the app in its global workspace. Remove those deployments before deleting it.",
   "agents.created": "Added the agent {name}",
   "agents.updated": "Saved the agent {name}",
   "agents.deleted": "Removed the agent {name}",

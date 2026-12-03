@@ -95,12 +95,28 @@ pub fn update(
 }
 
 /// Removes a custom Agent with its Target associations.
+///
+/// Retracting deployments is not available yet, so an Agent that still has one
+/// keeps its configuration and records.
 pub fn delete(store: &Store, key: &str) -> Result<()> {
     if registry::adapter(key).is_some() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
             format!("a built-in agent cannot be removed: {key}"),
         ));
+    }
+    let record = store
+        .agent_record(key)?
+        .ok_or_else(|| AppError::new(ErrorCode::NotFound, "agent was not found"))?;
+    if !store
+        .deployments_for_root(Path::new(&record.global_skills_path))?
+        .is_empty()
+    {
+        return Err(AppError::new(
+            ErrorCode::Conflict,
+            "the agent still has deployments in its global skills directory",
+        )
+        .with_details(json!({ "reason": "deployments_exist" })));
     }
     store.delete_agent(key)
 }
