@@ -60,6 +60,10 @@ pub struct OperationContext {
     id: String,
     control: Arc<AtomicBool>,
     shared: Arc<Shared>,
+    /// Where a transfer job submits its formal local commit.
+    local_sender: mpsc::Sender<LaneJob>,
+    /// True while the job runs on the local commit lane.
+    local_lane: bool,
 }
 
 impl OperationQueue {
@@ -76,12 +80,14 @@ impl OperationQueue {
             transfer_receiver,
             shared.clone(),
             0,
+            maintenance_sender.clone(),
         );
         spawn_worker(
             "skills-manager-maintenance",
             maintenance_receiver,
             shared.clone(),
             1,
+            maintenance_sender.clone(),
         );
         Self {
             transfer_sender,
@@ -160,7 +166,10 @@ impl OperationQueue {
         state.queued.push_back(id.clone());
         state.queued_jobs.insert(id.clone(), job);
         emit(&self.shared, OperationEventKind::OperationState, snapshot);
-        let sender = if matches!(kind, OperationKind::Delete | OperationKind::Rename) {
+        let sender = if matches!(
+            kind,
+            OperationKind::Delete | OperationKind::Rename | OperationKind::Deploy
+        ) {
             &self.maintenance_sender
         } else {
             &self.transfer_sender
@@ -198,6 +207,24 @@ impl OperationQueue {
         result_receiver
             .recv()
             .map_err(|_| AppError::internal("operation worker is unavailable"))?
+    }
+
+    /// Runs a formal local commit on the maintenance lane and waits for it.
+    ///
+    /// Used for writes the app starts outside an operation, such as Agent
+    /// configuration changes, so they share the order of delete and rename.
+    pub fn run_local<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let context = OperationContext {
+            id: Uuid::new_v4().to_string(),
+            control: Arc::new(AtomicBool::new(false)),
+            shared: self.shared.clone(),
+            local_sender: self.maintenance_sender.clone(),
+            local_lane: true,
+        };
+        submit_local(&self.maintenance_sender, context, job)
     }
 
     pub fn snapshot(&self, id: &str) -> Option<OperationSnapshot> {
@@ -313,6 +340,58 @@ impl OperationContext {
         };
         emit(&self.shared, OperationEventKind::LibraryChanged, snapshot);
     }
+
+    /// Runs part of a transfer job on the local commit lane and waits for it.
+    ///
+    /// The network preparation stays where it is; only the formal file and
+    /// database commit moves. A job already on the local lane runs inline,
+    /// which keeps the FIFO order without waiting on itself.
+    pub fn run_local<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let context = OperationContext {
+            id: self.id.clone(),
+            control: self.control.clone(),
+            shared: self.shared.clone(),
+            local_sender: self.local_sender.clone(),
+            local_lane: true,
+        };
+        if self.local_lane {
+            return job(context);
+        }
+        submit_local(&self.local_sender, context, job)
+    }
+
+    /// Tells the app that what is deployed changed.
+    ///
+    /// It carries no operation because Agent configuration writes also use it;
+    /// deployment operations additionally publish their own state changes.
+    pub fn deployment_changed(&self) {
+        let _ = self.shared.events.send(OperationEvent {
+            kind: OperationEventKind::DeploymentChanged,
+            operation: None,
+        });
+    }
+}
+
+fn submit_local<T: Send + 'static>(
+    sender: &mpsc::Sender<LaneJob>,
+    context: OperationContext,
+    job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (result_sender, result_receiver) = mpsc::channel();
+    let task: LaneJob = LaneJob::Task(Box::new(move || {
+        let result = job(context);
+        let _ = result_sender.send(result);
+        Ok(())
+    }));
+    sender
+        .send(task)
+        .map_err(|_| AppError::internal("local commit lane is unavailable"))?;
+    result_receiver
+        .recv()
+        .map_err(|_| AppError::internal("local commit lane stopped"))?
 }
 
 impl OperationEvent {
@@ -329,13 +408,16 @@ fn spawn_worker(
     receiver: mpsc::Receiver<LaneJob>,
     shared: Arc<Shared>,
     lane: usize,
+    local_sender: mpsc::Sender<LaneJob>,
 ) {
     thread::Builder::new()
         .name(name.to_string())
         .spawn(move || {
             while let Ok(job) = receiver.recv() {
                 match job {
-                    LaneJob::Operation(operation) => run_operation(&shared, operation, lane),
+                    LaneJob::Operation(operation) => {
+                        run_operation(&shared, &local_sender, operation, lane)
+                    }
                     LaneJob::Task(task) => {
                         let _ = catch_unwind(AssertUnwindSafe(task));
                     }
@@ -345,7 +427,12 @@ fn spawn_worker(
         .expect("the operation worker thread must be creatable");
 }
 
-fn run_operation(shared: &Arc<Shared>, operation: QueuedOperation, lane: usize) {
+fn run_operation(
+    shared: &Arc<Shared>,
+    local_sender: &mpsc::Sender<LaneJob>,
+    operation: QueuedOperation,
+    lane: usize,
+) {
     {
         let mut state = lock_state(shared);
         state.queued.retain(|id| id != &operation.id);
@@ -375,6 +462,8 @@ fn run_operation(shared: &Arc<Shared>, operation: QueuedOperation, lane: usize) 
         id: operation.id.clone(),
         control: operation.control.clone(),
         shared: shared.clone(),
+        local_sender: local_sender.clone(),
+        local_lane: lane == 1,
     };
     let job = operation
         .job
@@ -451,6 +540,7 @@ pub(crate) fn test_context(cancelled: bool) -> OperationContext {
     state.snapshots.insert(id.clone(), snapshot);
     state.controls.insert(id.clone(), control.clone());
     state.running[0] = Some(id.clone());
+    let (local_sender, _local_receiver) = mpsc::channel();
     OperationContext {
         id,
         control,
@@ -458,6 +548,9 @@ pub(crate) fn test_context(cancelled: bool) -> OperationContext {
             state: Mutex::new(state),
             events,
         }),
+        local_sender,
+        // A test context stands in for a job already holding the commit lane.
+        local_lane: true,
     }
 }
 
@@ -640,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn local_deletes_run_while_a_transfer_is_waiting() {
+    fn local_writes_run_while_a_transfer_is_waiting() {
         let queue = OperationQueue::new();
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -653,13 +746,19 @@ mod tests {
             .unwrap();
         started_rx.recv().unwrap();
 
-        let deleted = queue
-            .enqueue_value(OperationKind::Delete, |_| Ok(Value::Bool(true)))
-            .unwrap();
-        assert_eq!(
-            wait_terminal(&queue, &deleted).result,
-            Some(Value::Bool(true))
-        );
+        for kind in [
+            OperationKind::Delete,
+            OperationKind::Rename,
+            OperationKind::Deploy,
+        ] {
+            let write = queue
+                .enqueue_value(kind, |_| Ok(Value::Bool(true)))
+                .unwrap();
+            assert_eq!(
+                wait_terminal(&queue, &write).result,
+                Some(Value::Bool(true))
+            );
+        }
 
         release_tx.send(()).unwrap();
         wait_terminal(&queue, &transfer);

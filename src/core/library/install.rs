@@ -7,8 +7,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::common::{
-    cleanup_parent_directories, create_parent_directories, ensure_target_missing, progress,
-    target_conflict,
+    cleanup_parent_directories, create_parent_directories, deployed_error, ensure_target_missing,
+    progress, target_conflict,
 };
 use crate::core::central_repo::CentralRepo;
 use crate::core::content_identity::{content_hash, files_identical};
@@ -66,7 +66,7 @@ pub(super) fn install_with_download(
     context: &OperationContext,
 ) -> Result<(InstalledSkill, Option<String>)> {
     if source.subpath.is_some() {
-        clear_missing_lineage(repo, store, &source, context)?;
+        clear_missing_lineage_on_local(repo, store, &source, context)?;
     }
     context.progress(progress("downloading", true))?;
     let downloaded = download()?;
@@ -87,16 +87,22 @@ pub(super) fn install_with_download(
     } else {
         source
     };
-    clear_missing_lineage(repo, store, &source, context)?;
+    clear_missing_lineage_on_local(repo, store, &source, context)?;
     context.progress(progress("validating", true))?;
-    let outcome = commit_prepared(
-        repo,
-        store,
-        &downloaded,
-        Some(source),
-        context,
-        progress("installing", false),
-    )?;
+    // The download stayed on the transfer lane; placing the files and writing
+    // the library record happen on the local commit lane.
+    let job_repo = repo.clone();
+    let job_store = store.clone();
+    let outcome = context.run_local(move |lane| {
+        commit_prepared(
+            &job_repo,
+            &job_store,
+            &downloaded,
+            Some(source),
+            &lane,
+            progress("installing", false),
+        )
+    })?;
     Ok((outcome.skill, outcome.unmanaged_copy))
 }
 
@@ -318,6 +324,18 @@ fn is_skill_name_variant(candidate: &str, skill_name: &str) -> bool {
 /// A recorded lineage whose files disappeared is reinstalled from scratch: the
 /// stale record is dropped first, otherwise installing it again would be
 /// rejected as a duplicate source.
+fn clear_missing_lineage_on_local(
+    repo: &CentralRepo,
+    store: &Store,
+    source: &SkillSource,
+    context: &OperationContext,
+) -> Result<()> {
+    let repo = repo.clone();
+    let store = store.clone();
+    let source = source.clone();
+    context.run_local(move |lane| clear_missing_lineage(&repo, &store, &source, &lane))
+}
+
 fn clear_missing_lineage(
     repo: &CentralRepo,
     store: &Store,
@@ -338,6 +356,9 @@ fn clear_missing_lineage(
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
+    }
+    if store.skill_is_deployed(&skill.id)? {
+        return Err(deployed_error(&skill.id, &skill.display_name));
     }
     store.delete_skill_record(&skill.id)?;
     context.library_changed();

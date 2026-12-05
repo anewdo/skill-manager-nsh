@@ -16,6 +16,19 @@ pub(super) fn progress(phase: &str, cancellable: bool) -> OperationProgress {
     }
 }
 
+/// Rename, and replacing the lineage of a Skill whose files disappeared, stay
+/// closed while the Skill is deployed anywhere.
+pub(super) fn deployed_error(skill_id: &str, display_name: &str) -> AppError {
+    AppError::new(
+        ErrorCode::Conflict,
+        format!("{display_name} is deployed to an Agent; retract it first"),
+    )
+    .with_details(serde_json::json!({
+        "reason": "deployed",
+        "skill": skill_id,
+    }))
+}
+
 pub(super) fn target_conflict(relative_root: &str) -> AppError {
     AppError::new(
         ErrorCode::Conflict,

@@ -26,5 +26,5 @@ uuid = { version = "1", features = ["v4"] }
 walkdir = "2.5"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
-[target.'cfg(windows)'.dev-dependencies]
+[target.'cfg(windows)'.dependencies]
 junction = "2.1"

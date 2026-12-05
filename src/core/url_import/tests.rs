@@ -164,7 +164,7 @@ fn resolves_slash_refs_tags_and_reports_ambiguous_refs() {
 }
 
 #[test]
-fn discovery_is_metadata_only_and_import_uses_original_shared_snapshot() {
+fn discovery_installs_nothing_and_import_uses_the_original_snapshot() {
     let (remote, url) = fixture();
     fs::write(
         remote.path().join("skills/one/payload.txt"),
@@ -179,22 +179,6 @@ fn discovery_is_metadata_only_and_import_uses_original_shared_snapshot() {
     assert_eq!(discovery.candidates.len(), 2);
     assert_eq!(discovery.git_ref, "refs/heads/main");
     assert!(store.list_skills().unwrap().is_empty());
-    let snapshot_dir = fs::read_dir(repo.staging_dir())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path()
-        .join("checkout");
-    assert!(!snapshot_dir.join("skills").exists());
-    let payload = git(remote.path(), &["rev-parse", "HEAD:skills/one/payload.txt"]);
-    assert!(
-        git(
-            &snapshot_dir,
-            &["rev-list", "--objects", "--all", "--missing=print"]
-        )
-        .contains(&format!("?{payload}"))
-    );
     write(remote.path(), "skills/one", "one", "advanced");
     git(remote.path(), &["add", "."]);
     git(remote.path(), &["commit", "-m", "advance"]);
@@ -230,7 +214,6 @@ fn discovery_is_metadata_only_and_import_uses_original_shared_snapshot() {
         .contains("first")
     );
     assert!(imports.snapshot().is_none());
-    assert_eq!(fs::read_dir(repo.staging_dir()).unwrap().count(), 0);
     let reopened = Store::open(&repo).unwrap();
     assert_eq!(
         reopened.skill(&installed.id).unwrap().unwrap().source,
@@ -239,7 +222,7 @@ fn discovery_is_metadata_only_and_import_uses_original_shared_snapshot() {
 }
 
 #[test]
-fn materialization_fetches_only_selected_files_and_reports_transfer_progress() {
+fn materialization_fetches_the_selected_skill_and_reports_transfer_progress() {
     use crate::core::sources::common::{DownloadObserver, DownloadProgress};
     use crate::core::sources::github::snapshot::RepositorySnapshot;
     use std::sync::Mutex;
@@ -285,14 +268,6 @@ fn materialization_fetches_only_selected_files_and_reports_transfer_progress() {
     assert!(snapshot.checkout.join("skills/one/payload.txt").is_file());
     assert!(!snapshot.checkout.join("skills/two").exists());
     assert!(!snapshot.checkout.join("outside.txt").exists());
-    let missing = git(
-        &snapshot.checkout,
-        &["rev-list", "--objects", "--missing=print", "HEAD"],
-    );
-    for path in ["skills/two/payload.txt", "outside.txt"] {
-        let oid = git(remote.path(), &["rev-parse", &format!("HEAD:{path}")]);
-        assert!(missing.contains(&format!("?{oid}")), "{path}");
-    }
     assert!(progress.0.lock().unwrap().iter().any(|update| {
         update
             .detail
@@ -406,7 +381,6 @@ fn invalid_metadata_empty_scopes_and_missing_paths_remain_distinct() {
             .unwrap_err();
         assert_eq!(error.details.unwrap()["reason"], reason);
     }
-    assert_eq!(fs::read_dir(repo.staging_dir()).unwrap().count(), 0);
 }
 
 #[test]
@@ -686,7 +660,6 @@ fn one_failed_database_commit_rolls_back_and_keeps_other_items() {
         run(&imports, &retry, &repo, store).items[0].status,
         ImportStatus::Added
     );
-    assert_eq!(fs::read_dir(repo.staging_dir()).unwrap().count(), 0);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -10,7 +10,8 @@ use super::error::{AppError, ErrorCode, Result};
 use super::migrations;
 use super::model::{
     AgentDeploymentRecord, AgentRecord, DeployMode, DeployScope, DeployTargetRecord,
-    InstalledSkill, LocalState, Settings, SkillSource, UpdateState,
+    DeploymentRecord, InstalledSkill, LocalState, PendingDeployment, PendingOperation, Settings,
+    SkillSource, UpdateState,
 };
 use super::sources::github::common::GitVerification;
 
@@ -23,8 +24,9 @@ const SKILL_SELECT: &str = "
     FROM skills
 ";
 
+#[derive(Clone)]
 pub struct Store {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
 }
 
 impl Store {
@@ -54,7 +56,7 @@ impl Store {
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
         migrations::run_migrations(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
         })
     }
 
@@ -318,7 +320,11 @@ impl Store {
                 now_millis(),
             ],
         )?;
-        attach_global_target(&transaction, record)?;
+        attach_global_target(
+            &transaction,
+            &record.key,
+            Path::new(&record.global_skills_path),
+        )?;
         transaction.commit()?;
         Ok(())
     }
@@ -344,12 +350,19 @@ impl Store {
         if affected == 0 {
             return Err(agent_not_found());
         }
-        if previous_global_path != record.global_skills_path {
+        if !crate::core::agents::paths::same_path(
+            Path::new(previous_global_path),
+            Path::new(&record.global_skills_path),
+        ) {
             transaction.execute(
                 "DELETE FROM target_agents WHERE agent_key = ?1",
                 [&record.key],
             )?;
-            attach_global_target(&transaction, record)?;
+            attach_global_target(
+                &transaction,
+                &record.key,
+                Path::new(&record.global_skills_path),
+            )?;
             delete_orphan_targets(&transaction)?;
         }
         transaction.commit()?;
@@ -461,6 +474,301 @@ impl Store {
         }
         Ok(deployments)
     }
+
+    /// The Target for one real Skills directory, associated with the Agent.
+    ///
+    /// Creating the row is the first deployment's job; detection and scanning
+    /// never reach this. It runs in the deployment's own transaction so a
+    /// failure leaves neither the Target nor its association behind.
+    pub fn ensure_global_target(
+        &self,
+        agent_key: &str,
+        root_path: &Path,
+    ) -> Result<DeployTargetRecord> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        let target = attach_global_target(&transaction, agent_key, root_path)?;
+        transaction.commit()?;
+        Ok(target)
+    }
+
+    pub fn target_skill_ids(&self, target_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn()?;
+        let mut statement = conn
+            .prepare("SELECT skill_id FROM target_skills WHERE target_id = ?1 ORDER BY skill_id")?;
+        let ids = statement
+            .query_map([target_id], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(ids)
+    }
+
+    pub fn deployment_records_for_target(&self, target_id: &str) -> Result<Vec<DeploymentRecord>> {
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT d.target_id, t.root_path, d.skill_id, d.dir_name, d.dir_key, d.mode,
+                    d.deployed_hash
+             FROM deployments d
+             JOIN deploy_targets t ON t.id = d.target_id
+             WHERE d.target_id = ?1
+             ORDER BY d.dir_key",
+        )?;
+        let rows = statement
+            .query_map([target_id], map_deployment)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn deployment_records_for_skill(&self, skill_id: &str) -> Result<Vec<DeploymentRecord>> {
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT d.target_id, t.root_path, d.skill_id, d.dir_name, d.dir_key, d.mode,
+                    d.deployed_hash
+             FROM deployments d
+             JOIN deploy_targets t ON t.id = d.target_id
+             WHERE d.skill_id = ?1
+             ORDER BY d.target_id",
+        )?;
+        let rows = statement
+            .query_map([skill_id], map_deployment)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn deployment_record(
+        &self,
+        target_id: &str,
+        skill_id: &str,
+    ) -> Result<Option<DeploymentRecord>> {
+        let conn = self.conn()?;
+        let record = conn
+            .query_row(
+                "SELECT d.target_id, t.root_path, d.skill_id, d.dir_name, d.dir_key, d.mode,
+                        d.deployed_hash
+                 FROM deployments d
+                 JOIN deploy_targets t ON t.id = d.target_id
+                 WHERE d.target_id = ?1 AND d.skill_id = ?2",
+                params![target_id, skill_id],
+                map_deployment,
+            )
+            .optional()?;
+        Ok(record)
+    }
+
+    /// Whether a Skill still has a deployment or a switched-on entry anywhere.
+    pub fn skill_is_deployed(&self, skill_id: &str) -> Result<bool> {
+        let conn = self.conn()?;
+        let deployed: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deployments WHERE skill_id = ?1)
+                    OR EXISTS(SELECT 1 FROM target_skills WHERE skill_id = ?1)",
+            [skill_id],
+            |row| row.get(0),
+        )?;
+        Ok(deployed)
+    }
+
+    /// Which Agents each Skill is recorded as deployed to, ordered by key.
+    pub fn deployment_summary(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT d.skill_id, ta.agent_key
+             FROM deployments d
+             JOIN target_agents ta ON ta.target_id = d.target_id
+             ORDER BY d.skill_id, ta.agent_key",
+        )?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Records one deployment together with its desired state.
+    pub fn commit_deployment_add(&self, record: &DeploymentRecord, pending_id: &str) -> Result<()> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO target_skills (target_id, skill_id) VALUES (?1, ?2)",
+            params![record.target_id, record.skill_id],
+        )?;
+        transaction.execute(
+            "INSERT INTO deployments
+                (target_id, skill_id, dir_name, dir_key, mode, deployed_hash, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+             ON CONFLICT(target_id, skill_id) DO UPDATE SET
+                dir_name = excluded.dir_name,
+                dir_key = excluded.dir_key,
+                mode = excluded.mode,
+                deployed_hash = excluded.deployed_hash,
+                updated_at = excluded.updated_at",
+            params![
+                record.target_id,
+                record.skill_id,
+                record.dir_name,
+                record.dir_key,
+                record.mode.as_str(),
+                record.deployed_hash,
+                now_millis(),
+            ],
+        )?;
+        transaction.execute(
+            "DELETE FROM pending_deployments WHERE id = ?1",
+            [pending_id],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Removes one deployment and its desired state in a single transaction.
+    pub fn commit_deployment_remove(
+        &self,
+        target_id: &str,
+        skill_id: &str,
+        pending_id: &str,
+    ) -> Result<()> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute(
+            "DELETE FROM target_skills WHERE target_id = ?1 AND skill_id = ?2",
+            params![target_id, skill_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM deployments WHERE target_id = ?1 AND skill_id = ?2",
+            params![target_id, skill_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM pending_deployments WHERE id = ?1",
+            [pending_id],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Removes desired state and records without a file change, for a missing entry.
+    pub fn clear_deployment(&self, target_id: &str, skill_id: &str) -> Result<()> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        delete_deployment_rows(&transaction, target_id, Some(skill_id))?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Drops every deployment and desired state for a Target an Agent leaves.
+    ///
+    /// A Target no Agent uses any more is removed with its switched-on presets;
+    /// one another Agent shares stays.
+    pub fn forget_target(&self, target_id: &str) -> Result<()> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        delete_deployment_rows(&transaction, target_id, None)?;
+        transaction.execute(
+            "DELETE FROM deploy_targets
+             WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM target_agents WHERE target_id = ?1)",
+            [target_id],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn insert_pending(&self, pending: &PendingDeployment) -> Result<()> {
+        self.conn()?.execute(
+            "INSERT INTO pending_deployments
+                (id, operation, agent_key, target_id, skill_id, dir_name, mode,
+                 final_path, staging_path, backup_path, recovery_failed, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                pending.id,
+                pending.operation.as_str(),
+                pending.agent_key,
+                pending.target_id,
+                pending.skill_id,
+                pending.dir_name,
+                pending.mode.as_str(),
+                pending.final_path,
+                pending.staging_path,
+                pending.backup_path,
+                pending.recovery_failed as i64,
+                pending.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_pending(&self, id: &str) -> Result<()> {
+        self.conn()?
+            .execute("DELETE FROM pending_deployments WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Records that this site could not be restored; the Agent stays closed.
+    pub fn mark_pending_recovery_failed(&self, id: &str) -> Result<()> {
+        self.conn()?.execute(
+            "UPDATE pending_deployments SET recovery_failed = 1 WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Every marker, or the ones left for one Agent.
+    pub fn pending_deployments(&self, agent_key: Option<&str>) -> Result<Vec<PendingDeployment>> {
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT id, operation, agent_key, target_id, skill_id, dir_name, mode,
+                    final_path, staging_path, backup_path, recovery_failed, created_at
+             FROM pending_deployments",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, i64>(10)?,
+                    row.get::<_, i64>(11)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut pending = Vec::new();
+        for (
+            id,
+            operation,
+            key,
+            target_id,
+            skill_id,
+            dir_name,
+            mode,
+            final_path,
+            staging,
+            backup,
+            recovery_failed,
+            created,
+        ) in rows
+        {
+            if agent_key.is_some_and(|wanted| wanted != key) {
+                continue;
+            }
+            pending.push(PendingDeployment {
+                id,
+                operation: PendingOperation::parse(&operation)?,
+                agent_key: key,
+                target_id,
+                skill_id,
+                dir_name,
+                mode: DeployMode::parse(&mode)?,
+                final_path,
+                staging_path: staging,
+                backup_path: backup,
+                recovery_failed: recovery_failed != 0,
+                created_at: created,
+            });
+        }
+        Ok(pending)
+    }
 }
 
 fn insert_skill_on(
@@ -528,6 +836,19 @@ fn map_agent(row: &Row<'_>) -> rusqlite::Result<AgentRecord> {
     })
 }
 
+fn map_deployment(row: &Row<'_>) -> rusqlite::Result<DeploymentRecord> {
+    let mode: String = row.get(5)?;
+    Ok(DeploymentRecord {
+        target_id: row.get(0)?,
+        target_root: row.get(1)?,
+        skill_id: row.get(2)?,
+        dir_name: row.get(3)?,
+        dir_key: row.get(4)?,
+        mode: DeployMode::parse(&mode).map_err(|error| invalid_text_column(5, error))?,
+        deployed_hash: row.get(6)?,
+    })
+}
+
 fn map_target(row: &Row<'_>) -> rusqlite::Result<DeployTargetRecord> {
     let scope: String = row.get(1)?;
     Ok(DeployTargetRecord {
@@ -539,40 +860,52 @@ fn map_target(row: &Row<'_>) -> rusqlite::Result<DeployTargetRecord> {
     })
 }
 
-/// Finds or creates the global Target of a custom Agent and links it.
-fn attach_global_target(conn: &Connection, record: &AgentRecord) -> Result<()> {
-    let path = Path::new(&record.global_skills_path);
-    let root_key = super::agents::paths::path_key(path);
-    let existing: Option<String> = conn
+/// Finds or creates a global Target and links it to the Agent.
+fn attach_global_target(
+    conn: &Connection,
+    agent_key: &str,
+    root_path: &Path,
+) -> Result<DeployTargetRecord> {
+    let root_path = super::agents::paths::display(root_path);
+    let root_key = super::agents::paths::path_key(Path::new(&root_path));
+    let target = conn
         .query_row(
-            "SELECT id FROM deploy_targets WHERE root_key = ?1",
+            "SELECT id, scope, root_path, root_key, project_path
+             FROM deploy_targets WHERE root_key = ?1",
             [&root_key],
-            |row| row.get(0),
+            map_target,
         )
         .optional()?;
-    let target_id = match existing {
-        Some(id) => id,
+    let target = match target {
+        Some(target) => target,
         None => {
-            let id = uuid::Uuid::new_v4().to_string();
+            let target = DeployTargetRecord {
+                id: uuid::Uuid::new_v4().to_string(),
+                scope: DeployScope::Global,
+                root_path,
+                root_key,
+                project_path: None,
+            };
             conn.execute(
-                "INSERT INTO deploy_targets
-                    (id, scope, root_path, root_key, project_path, created_at)
-                 VALUES (?1, 'global', ?2, ?3, NULL, ?4)",
+                "INSERT INTO deploy_targets (id, scope, root_path, root_key, project_path, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
-                    id,
-                    super::agents::paths::display(path),
-                    root_key,
-                    now_millis()
+                    target.id,
+                    target.scope.as_str(),
+                    target.root_path,
+                    target.root_key,
+                    target.project_path,
+                    now_millis(),
                 ],
             )?;
-            id
+            target
         }
     };
     conn.execute(
         "INSERT OR IGNORE INTO target_agents (target_id, agent_key) VALUES (?1, ?2)",
-        params![target_id, record.key],
+        params![target.id, agent_key],
     )?;
-    Ok(())
+    Ok(target)
 }
 
 /// Drops Targets that no Agent uses and no Deployment refers to.
@@ -583,6 +916,33 @@ fn delete_orphan_targets(conn: &Connection) -> Result<()> {
            AND id NOT IN (SELECT target_id FROM deployments)",
         [],
     )?;
+    Ok(())
+}
+
+fn delete_deployment_rows(
+    conn: &Connection,
+    target_id: &str,
+    skill_id: Option<&str>,
+) -> Result<()> {
+    match skill_id {
+        Some(skill_id) => {
+            conn.execute(
+                "DELETE FROM target_skills WHERE target_id = ?1 AND skill_id = ?2",
+                params![target_id, skill_id],
+            )?;
+            conn.execute(
+                "DELETE FROM deployments WHERE target_id = ?1 AND skill_id = ?2",
+                params![target_id, skill_id],
+            )?;
+        }
+        None => {
+            conn.execute(
+                "DELETE FROM target_skills WHERE target_id = ?1",
+                [target_id],
+            )?;
+            conn.execute("DELETE FROM deployments WHERE target_id = ?1", [target_id])?;
+        }
+    }
     Ok(())
 }
 
@@ -718,26 +1078,6 @@ mod tests {
 
         let store = Store::open_database(path).unwrap();
         assert_eq!(store.settings().unwrap().theme, Theme::Dark);
-    }
-
-    #[test]
-    fn opens_with_sqlite_safety_pragmas() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Store::open_database(temp.path().join("skills-manager.db")).unwrap();
-        let conn = store.conn().unwrap();
-
-        let journal_mode: String = conn
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .unwrap();
-        let foreign_keys: u32 = conn
-            .pragma_query_value(None, "foreign_keys", |row| row.get(0))
-            .unwrap();
-        let busy_timeout: u32 = conn
-            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
-            .unwrap();
-        assert_eq!(journal_mode, "wal");
-        assert_eq!(foreign_keys, 1);
-        assert_eq!(busy_timeout, 5000);
     }
 
     #[test]

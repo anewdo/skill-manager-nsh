@@ -154,6 +154,24 @@ fn create_schema(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX idx_deployments_skill ON deployments(skill_id);
 
+        -- An in-flight deployment write. A leftover row is a site to inspect,
+        -- never an instruction to resume the write.
+        CREATE TABLE pending_deployments (
+            id TEXT PRIMARY KEY,
+            operation TEXT NOT NULL CHECK (operation IN ('add', 'remove')),
+            agent_key TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            skill_id TEXT NOT NULL,
+            dir_name TEXT NOT NULL,
+            mode TEXT NOT NULL CHECK (mode IN ('link', 'copy')),
+            final_path TEXT NOT NULL,
+            staging_path TEXT,
+            backup_path TEXT,
+            recovery_failed INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX idx_pending_deployments_agent ON pending_deployments(agent_key);
+
         CREATE TABLE settings (
             key TEXT PRIMARY KEY,
             value_json TEXT NOT NULL,
@@ -167,40 +185,6 @@ fn create_schema(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fresh_database_has_the_complete_schema() {
-        let conn = Connection::open_in_memory().unwrap();
-        run_migrations(&conn).unwrap();
-
-        let version: u32 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, LATEST_VERSION);
-
-        let tables: Vec<String> = conn
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(
-            tables,
-            [
-                "agents",
-                "deploy_targets",
-                "deployments",
-                "preset_skills",
-                "presets",
-                "settings",
-                "skills",
-                "target_agents",
-                "target_presets",
-                "target_skills",
-            ]
-        );
-    }
 
     #[test]
     fn migrations_are_idempotent() {

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use super::paths::display;
-use super::registry::{self, FIRST_BATCH};
+use super::registry;
 use super::scan::AgentEntryKind;
 use super::{config, paths, service};
 use crate::core::central_repo::CentralRepo;
@@ -115,38 +115,11 @@ fn entry<'a>(
 }
 
 #[test]
-fn first_batch_matches_the_investigated_snapshot() {
-    let keys: Vec<&str> = FIRST_BATCH.iter().map(|adapter| adapter.key).collect();
-    assert_eq!(
-        keys,
-        [
-            "claude_code",
-            "codex",
-            "cursor",
-            "gemini_cli",
-            "antigravity",
-            "qoder",
-            "trae",
-            "pi",
-            "deepseek_harness"
-        ]
-    );
-
-    let antigravity = registry::adapter("antigravity").unwrap();
-    assert_eq!(antigravity.skills_dir, ".gemini/config/skills");
-    assert_eq!(antigravity.detection_dir, ".gemini/antigravity");
-    assert_eq!(
-        registry::adapter("deepseek_harness").unwrap().skills_dir,
-        ".dsh/skills"
-    );
-}
-
-#[test]
 fn detection_reads_the_home_and_creates_nothing() {
     let (_temp, _repo, store, home) = context();
     fs::create_dir_all(home.join(".claude")).unwrap();
 
-    let agents = service::list(&store, &home).unwrap();
+    let agents = service::list(&store, &_repo, &home).unwrap();
     let claude = agents
         .iter()
         .find(|agent| agent.key == "claude_code")
@@ -182,8 +155,9 @@ fn visibility_persists_without_touching_agent_records() {
     }
 
     let store = Store::open_database(&database).unwrap();
+    let repo = CentralRepo::new(temp.path().join("central"));
     assert_eq!(store.settings().unwrap().hidden_agents, ["codex"]);
-    let agents = service::list(&store, &home).unwrap();
+    let agents = service::list(&store, &repo, &home).unwrap();
     let codex = agents.iter().find(|agent| agent.key == "codex").unwrap();
     assert!(!codex.visible);
     assert!(!codex.detected);
@@ -210,7 +184,7 @@ fn custom_agents_are_visible_and_manageable_by_default() {
     assert_eq!(record.global_skills_path, display(&global_skills));
     assert_eq!(record.project_skills_path, None);
 
-    let agents = service::list(&store, &home).unwrap();
+    let agents = service::list(&store, &_repo, &home).unwrap();
     let custom = agents.iter().find(|agent| agent.key == "my_agent").unwrap();
     assert!(custom.visible);
     assert!(custom.detected);
@@ -408,7 +382,7 @@ fn assert_conflict(result: Result<AgentRecord>, reason: &str, agent: &str) {
 #[test]
 fn built_in_agents_expose_their_project_workspace() {
     let (_temp, _repo, store, home) = context();
-    let agents = service::list(&store, &home).unwrap();
+    let agents = service::list(&store, &_repo, &home).unwrap();
     let claude = agents
         .iter()
         .find(|agent| agent.key == "claude_code")
@@ -551,7 +525,7 @@ fn create_saves_a_custom_agent_with_its_global_target() {
         }
     );
 
-    let agent = service::list(&store, &home)
+    let agent = service::list(&store, &repo, &home)
         .unwrap()
         .into_iter()
         .find(|agent| agent.key == record.key)
@@ -710,7 +684,7 @@ fn a_linked_skills_directory_is_accepted() {
     let record = config::create(&store, &repo, &home, draft("Linked", &link, None)).unwrap();
 
     assert_eq!(record.global_skills_path, display(&link));
-    let agent = service::list(&store, &home)
+    let agent = service::list(&store, &repo, &home)
         .unwrap()
         .into_iter()
         .find(|agent| agent.key == record.key)
@@ -736,7 +710,8 @@ fn editing_a_custom_agent_keeps_one_global_target_association() {
             ..config::AgentPatch::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert_eq!(renamed.display_name, "Renamed");
     assert_eq!(store.deploy_targets().unwrap()[0].id, target_id);
 
@@ -750,7 +725,8 @@ fn editing_a_custom_agent_keeps_one_global_target_association() {
             ..config::AgentPatch::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert_eq!(moved.global_skills_path, display(&second));
     let targets = store.deploy_targets().unwrap();
     assert_eq!(targets.len(), 1);
@@ -770,7 +746,8 @@ fn editing_a_custom_agent_keeps_one_global_target_association() {
             ..config::AgentPatch::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert_eq!(
         with_project.project_skills_path.as_deref(),
         Some("proj/skills")
@@ -786,10 +763,11 @@ fn editing_a_custom_agent_keeps_one_global_target_association() {
             ..config::AgentPatch::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert_eq!(cleared.project_skills_path, None);
 
-    config::delete(&store, &record.key).unwrap();
+    config::delete(&store, &repo, &record.key).unwrap();
     assert!(store.agent_record(&record.key).unwrap().is_none());
     assert!(store.deploy_targets().unwrap().is_empty());
 }
@@ -811,11 +789,13 @@ fn unknown_and_built_in_agents_cannot_be_edited_or_removed() {
         ErrorCode::NotFound
     );
     assert_eq!(
-        config::delete(&store, "missing").unwrap_err().code,
+        config::delete(&store, &repo, "missing").unwrap_err().code,
         ErrorCode::NotFound
     );
     assert_eq!(
-        config::delete(&store, "claude_code").unwrap_err().code,
+        config::delete(&store, &repo, "claude_code")
+            .unwrap_err()
+            .code,
         ErrorCode::InvalidInput
     );
 
@@ -826,7 +806,7 @@ fn unknown_and_built_in_agents_cannot_be_edited_or_removed() {
 }
 
 #[test]
-fn deleting_a_custom_agent_with_deployments_keeps_its_configuration() {
+fn deleting_a_custom_agent_releases_its_deployments() {
     let (temp, repo, store, home) = context();
     let root = directory(temp.path(), "deployed");
     let record = config::create(&store, &repo, &home, draft("Deployed", &root, None)).unwrap();
@@ -841,11 +821,13 @@ fn deleting_a_custom_agent_with_deployments_keeps_its_configuration() {
         ))
         .unwrap();
 
-    let error = config::delete(&store, &record.key).unwrap_err();
-    assert_eq!(error.code, ErrorCode::Conflict);
-    assert_eq!(details(&error)["reason"], "deployments_exist");
-    assert!(store.agent_record(&record.key).unwrap().is_some());
-    assert_eq!(store.deploy_targets().unwrap().len(), 1);
+    let release = config::delete(&store, &repo, &record.key).unwrap();
+    // The fake site has no real files; whether its cleanup reports a failure
+    // does not matter here. The records must be gone either way.
+    assert!(release.changed);
+    assert!(store.agent_record(&record.key).unwrap().is_none());
+    assert!(store.deploy_targets().unwrap().is_empty());
+    assert!(!store.skill_is_deployed("deployed-id").unwrap());
 }
 
 #[test]

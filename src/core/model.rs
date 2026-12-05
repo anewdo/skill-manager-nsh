@@ -110,6 +110,49 @@ pub struct AgentDeploymentRecord {
     pub mode: DeployMode,
 }
 
+/// One recorded deployment, with the Target it belongs to and the copy baseline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeploymentRecord {
+    pub target_id: String,
+    pub target_root: String,
+    pub skill_id: String,
+    pub dir_name: String,
+    pub dir_key: String,
+    pub mode: DeployMode,
+    /// The full-tree digest of a copy deployment; null for a link.
+    pub deployed_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingOperation {
+    Add,
+    Remove,
+}
+
+string_enum!(PendingOperation, {
+    Add => "add",
+    Remove => "remove"
+});
+
+/// The smallest record of a formal file change that has not committed yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingDeployment {
+    pub id: String,
+    pub operation: PendingOperation,
+    pub agent_key: String,
+    pub target_id: String,
+    pub skill_id: String,
+    pub dir_name: String,
+    pub mode: DeployMode,
+    pub final_path: String,
+    pub staging_path: Option<String>,
+    pub backup_path: Option<String>,
+    /// Set when a rollback could not put the filesystem back; writes stay closed.
+    pub recovery_failed: bool,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateState {
@@ -146,6 +189,7 @@ pub enum OperationKind {
     ApplyUpdate,
     Delete,
     Rename,
+    Deploy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +239,7 @@ pub enum OperationEventKind {
     OperationState,
     OperationProgress,
     LibraryChanged,
+    DeploymentChanged,
     OperationsResync,
 }
 
@@ -498,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_saved_before_avatars_existed_keep_them_on() {
+    fn older_saved_settings_take_defaults_and_deploy_mode_applies() {
         let saved = serde_json::from_value::<Settings>(serde_json::json!({
             "language": "en",
             "theme": "dark",
@@ -508,40 +553,15 @@ mod tests {
 
         assert_eq!(saved.language, Language::En);
         assert!(saved.show_market_avatars);
-    }
-
-    #[test]
-    fn settings_saved_before_agent_visibility_hid_no_agents() {
-        let saved = serde_json::from_value::<Settings>(serde_json::json!({
-            "language": "zh_cn",
-            "theme": "system",
-            "proxy": { "mode": "system", "custom_url": null },
-            "show_market_avatars": true
-        }))
-        .unwrap();
-
         assert!(saved.hidden_agents.is_empty());
-    }
+        assert_eq!(saved.deploy_mode, DeployMode::Link);
 
-    #[test]
-    fn deployments_link_unless_the_patch_changes_the_mode() {
-        assert_eq!(Settings::default().deploy_mode, DeployMode::Link);
         assert_eq!(
             patch(serde_json::json!({ "deploy_mode": "copy" }))
-                .apply_to(&Settings::default())
+                .apply_to(&saved)
                 .deploy_mode,
             DeployMode::Copy
         );
-
-        let saved = serde_json::from_value::<Settings>(serde_json::json!({
-            "language": "en",
-            "theme": "dark",
-            "proxy": { "mode": "system", "custom_url": null },
-            "show_market_avatars": true,
-            "hidden_agents": []
-        }))
-        .unwrap();
-        assert_eq!(saved.deploy_mode, DeployMode::Link);
     }
 
     #[test]

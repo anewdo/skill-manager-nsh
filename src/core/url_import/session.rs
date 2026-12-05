@@ -325,14 +325,20 @@ impl UrlImportBatch {
                 prepared.revision = Some(self.snapshot.revision.clone());
                 prepared.git_identity =
                     Some(self.snapshot.identity(&candidate.path, proxy, context)?);
-                let outcome = commit_prepared(
-                    repo,
-                    store,
-                    &prepared,
-                    Some(candidate.source.clone()),
-                    context,
-                    progress("installing", true),
-                )?;
+                let job_repo = repo.clone();
+                let job_store = store.clone();
+                let source = candidate.source.clone();
+                let installing = progress("installing", false);
+                let outcome = context.run_local(move |lane| {
+                    commit_prepared(
+                        &job_repo,
+                        &job_store,
+                        &prepared,
+                        Some(source),
+                        &lane,
+                        installing,
+                    )
+                })?;
                 Ok((outcome.skill, outcome.reused))
             })();
             let (status, skill, error) = match result {

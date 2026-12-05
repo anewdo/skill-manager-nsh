@@ -55,6 +55,10 @@ pub struct AgentSummary {
     /// The Skills directory relative to a project root; null: global only.
     pub project_skills_path: Option<String>,
     pub path_exists: bool,
+    /// An unfinished deployment left a site this app cannot judge.
+    pub deploy_paused: bool,
+    /// What those unfinished deployments left, for the Agent's page.
+    pub deploy_notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

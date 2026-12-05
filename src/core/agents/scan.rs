@@ -150,6 +150,11 @@ pub fn scan(
             }
         };
         let name = item.file_name().to_string_lossy().into_owned();
+        if name.starts_with(crate::core::deploy::common::BACKUP_PREFIX)
+            || name.starts_with(crate::core::deploy::common::STAGING_PREFIX)
+        {
+            continue;
+        }
         let path = item.path();
         let mut found = classify_entry(
             &name,

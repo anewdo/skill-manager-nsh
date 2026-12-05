@@ -194,14 +194,12 @@ impl LocalImportBatch {
             let result = context.progress(progress("copying", true)).and_then(|_| {
                 let prepared = stage_candidate(repo, &candidate, context)?;
                 context.progress(progress("validating", true))?;
-                commit_prepared(
-                    repo,
-                    store,
-                    &prepared,
-                    None,
-                    context,
-                    progress("installing", true),
-                )
+                let job_repo = repo.clone();
+                let job_store = store.clone();
+                let installing = progress("installing", false);
+                context.run_local(move |lane| {
+                    commit_prepared(&job_repo, &job_store, &prepared, None, &lane, installing)
+                })
             });
             let (status, skill, error) = match result {
                 Ok(outcome) => {

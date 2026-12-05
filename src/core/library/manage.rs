@@ -5,11 +5,12 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::common::{
-    batch_progress, ensure_target_missing, last_component, local_modified_error, progress,
-    skill_not_found,
+    batch_progress, deployed_error, ensure_target_missing, last_component, local_modified_error,
+    progress, skill_not_found,
 };
 use super::inspect::inspect_local;
 use crate::core::central_repo::CentralRepo;
+use crate::core::deploy::service::retract_skill;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{BatchItemFailure, DeleteReport, DeletedItem, InstalledSkill, LocalState};
 use crate::core::naming::{RenameKind, classify_rename, root_key};
@@ -25,6 +26,9 @@ pub fn rename_skill(
 ) -> Result<InstalledSkill> {
     context.progress(progress("renaming", true))?;
     let skill = store.skill(id)?.ok_or_else(skill_not_found)?;
+    if store.skill_is_deployed(id)? {
+        return Err(deployed_error(&skill.id, &skill.display_name));
+    }
     let kind = classify_rename(last_component(&skill.root_relpath), new_name)?;
     if kind == RenameKind::Same {
         return Ok(skill);
@@ -102,7 +106,7 @@ pub fn delete_skills(
             }
             Err(error) => return Err(error),
         }
-        match delete_one(repo, store, id, confirm_modified) {
+        match delete_one(repo, store, id, confirm_modified, context) {
             Ok(item) => {
                 context.library_changed();
                 report.deleted.push(item);
@@ -121,6 +125,7 @@ fn delete_one(
     store: &Store,
     id: &str,
     confirm_modified: bool,
+    context: &OperationContext,
 ) -> Result<DeletedItem> {
     let skill = store.skill(id)?.ok_or_else(skill_not_found)?;
     let inspection = inspect_local(repo, &skill)?;
@@ -140,6 +145,10 @@ fn delete_one(
             "local changes must be confirmed before deleting this skill",
         ));
     }
+
+    // Deployments are retracted before the library directory goes away: a link
+    // points into it, and a copy's record would lose its Skill.
+    retract_skill(store, repo, &skill, context)?;
 
     let item = DeletedItem {
         id: skill.id.clone(),

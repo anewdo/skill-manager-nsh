@@ -413,3 +413,107 @@ fn apply_update_is_cancelled_before_downloading() {
         Some("b".repeat(40))
     );
 }
+
+#[test]
+fn updating_a_deployed_skill_refreshes_its_copy() {
+    let (temp, repo, store) = setup();
+    add_existing(
+        &repo,
+        &store,
+        "one",
+        source("owner/repo"),
+        "demo",
+        "content",
+    );
+    let mut settings = store.settings().unwrap();
+    settings.deploy_mode = crate::core::model::DeployMode::Copy;
+    store.save_settings(&settings).unwrap();
+    let home = temp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let agent_root = temp.path().join("agent-skills");
+    store
+        .execute_batch_for_test(&format!(
+            "INSERT INTO agents (key, display_name, global_skills_path, project_skills_path, updated_at)
+             VALUES ('test_agent', 'Test Agent', '{}', NULL, 1)",
+            crate::core::agents::paths::display(&agent_root).replace('\'', "''")
+        ))
+        .unwrap();
+    let context = crate::core::operations::test_context(false);
+    crate::core::deploy::service::set(&store, &repo, &home, "test_agent", "one", true, &context)
+        .unwrap();
+    let copy = agent_root.join("demo");
+    assert!(
+        fs::read_to_string(copy.join("SKILL.md"))
+            .unwrap()
+            .contains("content")
+    );
+
+    apply_update_with_download(
+        &repo,
+        &store,
+        "one",
+        UpdateConflictPolicy::Reject,
+        || Ok(downloaded(&repo, "demo", "updated")),
+        &context,
+    )
+    .unwrap();
+
+    assert!(
+        fs::read_to_string(copy.join("SKILL.md"))
+            .unwrap()
+            .contains("updated")
+    );
+    let target = store
+        .deploy_targets()
+        .unwrap()
+        .into_iter()
+        .find(|target| {
+            crate::core::agents::paths::same_path(
+                std::path::Path::new(&target.root_path),
+                &agent_root,
+            )
+        })
+        .unwrap();
+    let record = store.deployment_record(&target.id, "one").unwrap().unwrap();
+    assert_eq!(
+        record.deployed_hash.as_deref(),
+        Some(
+            crate::core::deploy::baseline::compute(&copy)
+                .unwrap()
+                .as_str()
+        )
+    );
+
+    // The library commit can succeed while refreshing its copy fails. Retrying
+    // the same content must still repair that copy.
+    fs::write(
+        repo.skill_path("demo").unwrap().join("SKILL.md"),
+        "---\nname: demo\ndescription: Demo\n---\ncommitted\n",
+    )
+    .unwrap();
+    let committed_hash =
+        crate::core::content_identity::content_hash(&repo.skill_path("demo").unwrap()).unwrap();
+    store
+        .update_skill_after_update("one", None, None, &committed_hash, 2, None)
+        .unwrap();
+    assert!(
+        fs::read_to_string(copy.join("SKILL.md"))
+            .unwrap()
+            .contains("updated")
+    );
+
+    apply_update_with_download(
+        &repo,
+        &store,
+        "one",
+        UpdateConflictPolicy::Reject,
+        || Ok(downloaded(&repo, "demo", "committed")),
+        &context,
+    )
+    .unwrap();
+    assert!(
+        fs::read_to_string(copy.join("SKILL.md"))
+            .unwrap()
+            .contains("committed")
+    );
+}

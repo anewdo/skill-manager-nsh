@@ -2,6 +2,7 @@ pub mod agents;
 pub(crate) mod archive;
 pub mod central_repo;
 pub mod content_identity;
+pub mod deploy;
 pub mod error;
 pub mod http;
 pub mod library;

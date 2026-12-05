@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::{paths, registry};
 use crate::core::central_repo::CentralRepo;
+use crate::core::deploy;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::AgentRecord;
 use crate::core::store::Store;
@@ -61,13 +62,16 @@ pub fn create(
 }
 
 /// Applies a patch to one custom Agent.
+///
+/// The record moves first and the old directory is released afterwards: a
+/// failed release leaves the Agent usable and reports what to tidy up.
 pub fn update(
     store: &Store,
     repo: &CentralRepo,
     home: &Path,
     key: &str,
     patch: AgentPatch,
-) -> Result<AgentRecord> {
+) -> Result<(AgentRecord, deploy::service::ReleaseReport)> {
     let mut record = store
         .agent_record(key)?
         .ok_or_else(|| AppError::new(ErrorCode::NotFound, format!("unknown agent: {key}")))?;
@@ -90,15 +94,27 @@ pub fn update(
         };
     }
 
+    // The old directory stops being this Agent's Target here; what the app put
+    // there is released, so nothing is left unaccounted. The new record is
+    // already saved: a cleanup that fails is reported, not rolled back.
     store.update_agent(&record, &previous_global_path)?;
-    Ok(record)
+    let release = if paths::same_path(
+        Path::new(&previous_global_path),
+        Path::new(&record.global_skills_path),
+    ) {
+        deploy::service::ReleaseReport::default()
+    } else {
+        deploy::service::release_root(store, repo, Path::new(&previous_global_path), key)?
+    };
+    Ok((record, release))
 }
 
-/// Removes a custom Agent with its Target associations.
-///
-/// Retracting deployments is not available yet, so an Agent that still has one
-/// keeps its configuration and records.
-pub fn delete(store: &Store, key: &str) -> Result<()> {
+/// Removes a custom Agent, giving up what it deployed in its old directory.
+pub fn delete(
+    store: &Store,
+    repo: &CentralRepo,
+    key: &str,
+) -> Result<deploy::service::ReleaseReport> {
     if registry::adapter(key).is_some() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
@@ -108,17 +124,8 @@ pub fn delete(store: &Store, key: &str) -> Result<()> {
     let record = store
         .agent_record(key)?
         .ok_or_else(|| AppError::new(ErrorCode::NotFound, "agent was not found"))?;
-    if !store
-        .deployments_for_root(Path::new(&record.global_skills_path))?
-        .is_empty()
-    {
-        return Err(AppError::new(
-            ErrorCode::Conflict,
-            "the agent still has deployments in its global skills directory",
-        )
-        .with_details(json!({ "reason": "deployments_exist" })));
-    }
-    store.delete_agent(key)
+    store.delete_agent(key)?;
+    deploy::service::release_root(store, repo, Path::new(&record.global_skills_path), key)
 }
 
 fn validated_name(name: &str) -> Result<String> {

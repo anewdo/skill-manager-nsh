@@ -11,7 +11,7 @@ use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::AgentRecord;
 use crate::core::store::Store;
 
-pub fn list(store: &Store, home: &Path) -> Result<Vec<AgentSummary>> {
+pub fn list(store: &Store, repo: &CentralRepo, home: &Path) -> Result<Vec<AgentSummary>> {
     let records = store.agent_records()?;
     let settings = store.settings()?;
     let hidden = settings.hidden_agents;
@@ -19,7 +19,8 @@ pub fn list(store: &Store, home: &Path) -> Result<Vec<AgentSummary>> {
     let mut summaries = Vec::new();
 
     for adapter in registry::FIRST_BATCH.iter() {
-        summaries.push(summary(&detect::resolve_builtin(adapter, home), &hidden));
+        let agent = detect::resolve_builtin(adapter, home);
+        summaries.push(summary(&agent, &hidden, store, repo)?);
     }
 
     let mut custom: Vec<&AgentRecord> = records
@@ -33,7 +34,8 @@ pub fn list(store: &Store, home: &Path) -> Result<Vec<AgentSummary>> {
             .then_with(|| left.key.cmp(&right.key))
     });
     for record in custom {
-        summaries.push(summary(&detect::resolve_custom(record), &hidden));
+        let agent = detect::resolve_custom(record);
+        summaries.push(summary(&agent, &hidden, store, repo)?);
     }
 
     summaries.sort_by_key(|agent| rank(&order, &agent.key));
@@ -113,7 +115,7 @@ pub fn set_order(store: &Store, keys: Vec<String>) -> Result<()> {
     store.save_settings(&settings)
 }
 
-fn resolve(store: &Store, agent_key: &str, home: &Path) -> Result<ResolvedAgent> {
+pub(crate) fn resolve(store: &Store, agent_key: &str, home: &Path) -> Result<ResolvedAgent> {
     if let Some(adapter) = registry::adapter(agent_key) {
         return Ok(detect::resolve_builtin(adapter, home));
     }
@@ -126,8 +128,14 @@ fn resolve(store: &Store, agent_key: &str, home: &Path) -> Result<ResolvedAgent>
     }
 }
 
-fn summary(agent: &ResolvedAgent, hidden: &[String]) -> AgentSummary {
-    AgentSummary {
+fn summary(
+    agent: &ResolvedAgent,
+    hidden: &[String],
+    store: &Store,
+    repo: &CentralRepo,
+) -> Result<AgentSummary> {
+    let inspection = crate::core::deploy::service::inspect_pending(store, repo, &agent.key)?;
+    Ok(AgentSummary {
         key: agent.key.clone(),
         display_name: agent.display_name.clone(),
         is_custom: agent.is_custom,
@@ -137,5 +145,7 @@ fn summary(agent: &ResolvedAgent, hidden: &[String]) -> AgentSummary {
         skills_path: paths::display(&agent.skills_path),
         project_skills_path: agent.project_skills_path.clone(),
         path_exists: detect::directory_exists(&agent.skills_path),
-    }
+        deploy_paused: inspection.paused,
+        deploy_notes: inspection.notes,
+    })
 }
