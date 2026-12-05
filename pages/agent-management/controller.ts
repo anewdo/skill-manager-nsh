@@ -1,8 +1,9 @@
-import { LayoutAnimation, signal } from "nsh";
+import { signal } from "nsh";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import type { AgentDraft, AgentPatch, AgentSummary } from "../../lib/types";
 import type { AppStore } from "../../store";
+import { createCardDrag, type DragStart } from "./drag";
 import {
   abbreviateHome,
   agentDeleteError,
@@ -18,12 +19,6 @@ interface FormError {
   field: AgentErrorField;
   message: string;
 }
-
-/** The gap between the grid's cards, as the list's `gap-3` draws it. */
-const CARD_GAP = 12;
-
-/** How long a card takes to slide into the slot a drag puts it in. */
-const DRAG_MOVE_MS = 150;
 
 /**
  * The Agent management page's state: which row is being edited, the new-Agent
@@ -50,10 +45,10 @@ export function createAgentManagementController(store: AppStore) {
   const deleteError = signal<string | null>(null);
   const deleting = signal(false);
 
-  /** The card being dragged, and the order its moves preview. */
-  const dragging = signal<{ key: string; index: number; columns: number } | null>(null);
-  const dragOrder = signal<string[] | null>(null);
-  const cardSize = signal<{ width: number; height: number }>({ width: 0, height: 0 });
+  const cardDrag = createCardDrag({
+    agents: () => store.agents(),
+    saveOrder: (keys) => store.setAgentOrder(keys),
+  });
 
   void api
     .homeDirectory()
@@ -232,64 +227,12 @@ export function createAgentManagementController(store: AppStore) {
     }
   }
 
-  /** A card's frame, so a drag knows how far one card is. */
-  function reportCardSize(width: number, height: number): void {
-    const current = cardSize();
-    if (width > 0 && height > 0 && (current.width !== width || current.height !== height)) {
-      cardSize.set({ width, height });
-    }
-  }
-
-  function draggingKey(): string | null {
-    return dragging()?.key ?? null;
-  }
-
-  /** Starts a drag from `index` in the order on screen. */
-  function beginDrag(key: string, index: number, columns: number): void {
-    if (dragging() !== null) {
+  /** Starts a drag on a card whose page is not being edited. */
+  async function beginDrag(start: DragStart): Promise<void> {
+    if (editing() !== null) {
       return;
     }
-    dragging.set({ key, index, columns });
-    dragOrder.set(store.agents().map((agent) => agent.key));
-  }
-
-  /** Moves the dragged card by the pointer's travel, one card at a time. */
-  function dragBy(dx: number, dy: number): void {
-    const state = dragging();
-    const order = dragOrder();
-    if (state === null || order === null) {
-      return;
-    }
-    const size = cardSize();
-    const across = Math.round(dx / Math.max(1, size.width + CARD_GAP));
-    const down = Math.round(dy / Math.max(1, size.height + CARD_GAP));
-    const last = order.length - 1;
-    const target = Math.min(Math.max(state.index + down * state.columns + across, 0), last);
-    if (target === order.indexOf(state.key)) {
-      return;
-    }
-    const next = order.filter((key) => key !== state.key);
-    next.splice(target, 0, state.key);
-    // The cells keep their identity, so the reorder can slide instead of jumping.
-    LayoutAnimation.configureNext(LayoutAnimation.create(DRAG_MOVE_MS, "easeInEaseOut"));
-    dragOrder.set(next);
-  }
-
-  /** Drops the card: the order it previewed is saved, and the sidebar follows. */
-  async function endDrag(): Promise<void> {
-    const state = dragging();
-    const order = dragOrder();
-    dragging.set(null);
-    LayoutAnimation.configureNext(LayoutAnimation.create(DRAG_MOVE_MS, "easeInEaseOut"));
-    dragOrder.set(null);
-    if (state === null || order === null) {
-      return;
-    }
-    const before = store.agents().map((agent) => agent.key);
-    if (before.length === order.length && before.every((key, index) => order[index] === key)) {
-      return;
-    }
-    await store.setAgentOrder(order);
+    await cardDrag.beginDrag(start);
   }
 
   function requestDelete(agent: AgentSummary): void {
@@ -337,12 +280,6 @@ export function createAgentManagementController(store: AppStore) {
     editDraft,
     cancelEdit,
     saveEdit,
-    reportCardSize,
-    draggingKey,
-    dragOrder,
-    beginDrag,
-    dragBy,
-    endDrag,
     chooseDirectory,
     createOpen,
     createName,
@@ -362,5 +299,18 @@ export function createAgentManagementController(store: AppStore) {
     requestDelete,
     closeDelete,
     confirmDelete,
+    attachList: cardDrag.attachList,
+    reportScroll: cardDrag.reportScroll,
+    draggingKey: cardDrag.draggingKey,
+    dragActive: cardDrag.dragActive,
+    draggedAgent: cardDrag.draggedAgent,
+    ghost: cardDrag.ghost,
+    ghostX: cardDrag.ghostX,
+    ghostY: cardDrag.ghostY,
+    dragOrder: cardDrag.dragOrder,
+    beginDrag,
+    dragTo: cardDrag.dragTo,
+    finishDrag: cardDrag.finishDrag,
+    cancelDrag: cardDrag.cancelDrag,
   };
 }

@@ -3,7 +3,7 @@
   "id": "com.example.skillsmanagernsh",
   "version": "1.0.0",
   "build": 1,
-  "nsh": ">=0.8.0",
+  "nsh": ">=0.8.1",
   "rust": ".",
   "theme": "theme.json",
   "window": {

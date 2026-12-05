@@ -1,4 +1,14 @@
-import { computed, keymap, List, PanResponder, View, windowSize } from "nsh";
+import {
+  computed,
+  keymap,
+  List,
+  Overlay,
+  PanResponder,
+  View,
+  windowSize,
+  type PanResponderGestureState,
+  type ViewRef,
+} from "nsh";
 import { AgentBrand } from "../../components/agent-brand";
 import { Icon } from "../../components/icon";
 import {
@@ -6,7 +16,6 @@ import {
   Banner,
   Button,
   Card,
-  cx,
   EmptyState,
   IconButton,
   Label,
@@ -104,23 +113,24 @@ function InlineEditor(props: {
   );
 }
 
-/** One Agent: its two workspaces, the switch that lists it and its own actions.
- *
- * The card reads the row's own accessor: a `List` cell renders once and is
- * reused, so a value copied here at render time would keep the first summary.
+/**
+ * One Agent's card as it is drawn: its two workspaces, the switch that lists it
+ * and its own actions. The row's own accessor keeps the reused cell current.
  */
-function AgentCard(props: {
+function AgentCardBody(props: {
   store: AppStore;
   controller: AgentManagementController;
   agent: () => AgentSummary;
-  /** Its place in the order on screen, where a drag starts. */
-  index: () => number;
-  /** The grid's columns, which a drag down moves by. */
-  columns: () => number;
+  testID: string;
+  /** Drawn as the copy lifted under the pointer. */
+  lifted?: boolean;
+  /** The grip's drag handlers, when the card is the list's own. */
+  gripHandlers?: ReturnType<typeof PanResponder.create>["panHandlers"];
 }) {
   const text = props.store.text;
   const c = props.controller;
   const agent = props.agent;
+
   const editingField = (): AgentEditField | null => {
     const current = c.editing();
     return current !== null && current.key === agent().key ? current.field : null;
@@ -134,33 +144,20 @@ function AgentCard(props: {
       testID={`agent-edit-${field}-${agent().key}`}
     />
   );
-  const grip = PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: () => true,
-    onPanResponderGrant: () => c.beginDrag(agent().key, props.index(), props.columns()),
-    onPanResponderMove: (_event, gesture) => c.dragBy(gesture.dx, gesture.dy),
-    onPanResponderRelease: () => void c.endDrag(),
-    onPanResponderTerminate: () => void c.endDrag(),
-  });
 
   return (
     <Card
-      class={cx(
-        "gap-1.5 px-3 py-2.5 transition-all duration-150",
-        c.draggingKey() === agent().key ? "border-primary opacity-60" : undefined,
-      )}
-      onLayout={(event) =>
-        c.reportCardSize(event.bounds.size.width, event.bounds.size.height)
-      }
-      testID={`agent-manage-${agent().key}`}
+      class="gap-1.5 px-3 py-2.5"
+      lifted={props.lifted === true}
+      testID={props.testID}
     >
       <View class="flex-row items-center gap-1.5">
         <View
-          class="-ml-1.5 h-8 w-6 items-center justify-center rounded-md transition-all duration-150 hover:bg-accent active:bg-accent"
+          class="-ml-1.5 h-8 w-6 items-center justify-center rounded-md hover:bg-accent active:bg-accent"
           style={{ cursor: c.draggingKey() === agent().key ? "grabbing" : "grab" }}
           accessibilityLabel={text("agents.dragHint")}
           testID={`agent-drag-${agent().key}`}
-          {...grip.panHandlers}
+          {...(props.gripHandlers ?? {})}
         >
           <Icon
             name="grip"
@@ -286,6 +283,106 @@ function AgentCard(props: {
   );
 }
 
+/** One card in the grid: the drag surface that lifts it out of its slot. */
+function AgentCard(props: {
+  store: AppStore;
+  controller: AgentManagementController;
+  agent: () => AgentSummary;
+  /** Its place in the order on screen, where a drag starts. */
+  index: () => number;
+  /** The grid's columns, which a drag maps the pointer through. */
+  columns: () => number;
+  /** A drag holds this card, so its slot shows the placeholder instead. */
+  hidden: () => boolean;
+}) {
+  const c = props.controller;
+  const agent = props.agent;
+  let cardRef: ViewRef | null = null;
+  let pressed = false;
+  let gesture = 0;
+
+  /** Lifts the card once its own frame in the window is known. */
+  const grant = (state: PanResponderGestureState) => {
+    pressed = true;
+    const ticket = ++gesture;
+    const key = agent().key;
+    const index = props.index();
+    const columns = props.columns();
+    void cardRef?.measure().then((measured) => {
+      if (!pressed || ticket !== gesture || measured === null) {
+        return;
+      }
+      void c.beginDrag({
+        key,
+        index,
+        columns,
+        start: { x: state.x0, y: state.y0 },
+        current: { x: state.moveX, y: state.moveY },
+        rect: {
+          left: measured.pagePosition.x,
+          top: measured.pagePosition.y,
+          width: measured.bounds.size.width,
+          height: measured.bounds.size.height,
+        },
+      });
+    });
+  };
+  const release = () => {
+    pressed = false;
+    gesture += 1;
+    void c.finishDrag();
+  };
+  const terminate = () => {
+    pressed = false;
+    gesture += 1;
+    void c.cancelDrag();
+  };
+  /** A card under a field being edited keeps its presses for that field. */
+  const canDrag = () => c.editing() === null && c.ghost() === null;
+  // The card's own surface: a drag starts once the pointer travels far enough,
+  // so a press that stays put still reaches the control under it.
+  const surface = PanResponder.create({
+    onStartShouldSetPanResponder: () => false,
+    onMoveShouldSetPanResponder: (_event, state) =>
+      canDrag() && Math.abs(state.dx) + Math.abs(state.dy) > 4,
+    onPanResponderGrant: (_event, state) => grant(state),
+    onPanResponderRelease: release,
+    onPanResponderTerminate: terminate,
+    onPanResponderTerminationRequest: () => false,
+  });
+  // The grip is the explicit handle: a press there drags without waiting.
+  const grip = PanResponder.create({
+    onStartShouldSetPanResponder: () => canDrag(),
+    onPanResponderGrant: (_event, state) => grant(state),
+    onPanResponderRelease: release,
+    onPanResponderTerminate: terminate,
+    onPanResponderTerminationRequest: () => false,
+  });
+
+  return (
+    <View
+      ref={(node) => {
+        cardRef = node;
+      }}
+      style={{
+        opacity: props.hidden() ? 0 : 1,
+        pointerEvents: props.hidden() ? "none" : "auto",
+        cursor: c.draggingKey() === agent().key ? "grabbing" : "grab",
+      }}
+      testID={`agent-drag-surface-${agent().key}`}
+      {...surface.panHandlers}
+    >
+      <AgentCardBody
+        store={props.store}
+        controller={c}
+        agent={agent}
+        testID={`agent-manage-${agent().key}`}
+        gripHandlers={grip.panHandlers}
+      />
+    </View>
+  );
+}
+
 /** The message of the new-Agent form's field, when the write was refused there. */
 function CreateFieldError(props: {
   controller: AgentManagementController;
@@ -312,6 +409,12 @@ export function AgentManagementPage(props: { store: AppStore }) {
   const columns = () =>
     Math.max(1, Math.floor((windowSize().width - PAGE_INSET) / CARD_MIN_WIDTH));
   const shown = computed(() => props.store.agents().filter((agent) => agent.visible).length);
+  // Escape while dragging puts the card back where it started.
+  keymap.bind("escape", () => {
+    if (c.dragActive()) {
+      void c.cancelDrag();
+    }
+  });
   // A drag shows the order it would drop into before the write lands.
   const ordered = computed(() => {
     const preview = c.dragOrder();
@@ -411,18 +514,98 @@ export function AgentManagementPage(props: { store: AppStore }) {
             class="flex-1"
             contentClass="gap-3 px-6 pb-6"
             testID="agent-management-list"
-            onMouseUp={() => void c.endDrag()}
+            ref={(node) => c.attachList(node)}
+            onScroll={(event) =>
+              c.reportScroll(
+                event.offset.y,
+                event.contentSize.height,
+                event.size.height,
+              )
+            }
           >
             {(agent, index) => (
-              <AgentCard
+              <View class="flex-1">
+                <If when={c.ghost()?.key === agent().key}>
+                  {() => (
+                    <Card
+                      placeholder
+                      style={{
+                        position: "absolute",
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                      }}
+                      testID={`agent-placeholder-${agent().key}`}
+                    />
+                  )}
+                </If>
+                <AgentCard
+                  store={props.store}
+                  controller={c}
+                  agent={agent}
+                  index={index}
+                  columns={columns}
+                  hidden={() => c.ghost()?.key === agent().key}
+                />
+              </View>
+            )}
+          </List>
+        )}
+      </If>
+
+      {/* While a drag is held, this layer takes the pointer: the card follows
+          it wherever it goes, and a release anywhere lands the card. */}
+      <If when={c.dragActive()}>
+        {() => (
+          <Overlay
+            style={{
+              pointerEvents: "auto",
+              cursor: "grabbing",
+              left: 0,
+              top: 0,
+              right: 0,
+              bottom: 0,
+            }}
+            onMouseMove={(event) =>
+              c.dragTo({ x: event.pagePosition.x, y: event.pagePosition.y })
+            }
+            onMouseUp={() => void c.finishDrag()}
+          >
+            <View class="flex-1" />
+          </Overlay>
+        )}
+      </If>
+
+      {/* The card lifted under the pointer: a copy of the card, drawn over the page. */}
+      <If when={c.draggedAgent()}>
+        {(agent) => (
+          <Overlay
+            style={{ pointerEvents: "box-none", left: 0, top: 0, right: 0, bottom: 0 }}
+          >
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                top: 0,
+                width: c.ghost()?.width ?? 0,
+                pointerEvents: "none",
+                transform: [
+                  { translateX: c.ghostX },
+                  { translateY: c.ghostY },
+                  { scale: 1.02 },
+                ],
+              }}
+            >
+              <AgentCardBody
                 store={props.store}
                 controller={c}
                 agent={agent}
-                index={index}
-                columns={columns}
+                testID={`agent-drag-ghost-${agent().key}`}
+                lifted
               />
-            )}
-          </List>
+            </View>
+          </Overlay>
         )}
       </If>
 

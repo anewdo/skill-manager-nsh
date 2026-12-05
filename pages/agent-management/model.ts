@@ -106,3 +106,73 @@ export function agentDeleteError(error: AppError, t: Translate): string | null {
   }
   return null;
 }
+
+/** The gap between the grid's cards, as the list's `gap-3` draws it. */
+export const DRAG_CARD_GAP = 12;
+/** The grid's side padding, as `px-6` draws it. */
+export const DRAG_PADDING_X = 24;
+/** The grid's bottom padding, as `pb-6` draws it. */
+export const DRAG_PADDING_BOTTOM = 24;
+/** How far from the viewport's edge a drag starts scrolling it, in points. */
+export const DRAG_SCROLL_EDGE = 64;
+/** The fastest a drag scrolls the list, in points per second. */
+export const DRAG_SCROLL_MAX = 1200;
+
+export interface DragGrid {
+  viewportLeft: number;
+  viewportTop: number;
+  /** How far the list is scrolled; the content's first row sits this far above the viewport's top. */
+  scrollOffset: number;
+  columns: number;
+  cardWidth: number;
+  cardHeight: number;
+  /** How many cards the grid lists. */
+  count: number;
+}
+
+/**
+ * The card slot a dragged card's center points at: slots are compared by
+ * center, so a card takes the neighbor's place once it passes the midpoint
+ * between them.
+ */
+export function dragSlot(centerX: number, centerY: number, grid: DragGrid): number {
+  if (grid.count <= 0) {
+    return 0;
+  }
+  const columns = Math.max(1, grid.columns);
+  const column = Math.round(
+    (centerX - grid.viewportLeft - DRAG_PADDING_X - grid.cardWidth / 2) /
+      (grid.cardWidth + DRAG_CARD_GAP),
+  );
+  const row = Math.max(
+    0,
+    Math.round(
+      (centerY - grid.viewportTop + grid.scrollOffset - grid.cardHeight / 2) /
+        (grid.cardHeight + DRAG_CARD_GAP),
+    ),
+  );
+  const slot = row * columns + Math.min(Math.max(column, 0), columns - 1);
+  return Math.min(Math.max(slot, 0), grid.count - 1);
+}
+
+/**
+ * How fast a drag at `pointerY` scrolls the list, in points per second: full
+ * speed at the viewport's edges, proportional through the edge bands, and
+ * nothing in the middle.
+ */
+export function dragScrollSpeed(pointerY: number, top: number, bottom: number): number {
+  const edge = Math.min(DRAG_SCROLL_EDGE, Math.max((bottom - top) / 2, 1));
+  if (pointerY <= top) {
+    return -DRAG_SCROLL_MAX;
+  }
+  if (pointerY < top + edge) {
+    return -DRAG_SCROLL_MAX * ((top + edge - pointerY) / edge);
+  }
+  if (pointerY >= bottom) {
+    return DRAG_SCROLL_MAX;
+  }
+  if (pointerY > bottom - edge) {
+    return DRAG_SCROLL_MAX * ((pointerY - (bottom - edge)) / edge);
+  }
+  return 0;
+}

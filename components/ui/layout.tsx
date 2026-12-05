@@ -1,4 +1,4 @@
-import { View, type Bounds, type JSX } from "nsh";
+import { View, type Bounds, type JSX, type StyleProp, type ViewStyle } from "nsh";
 import { Icon, type IconName } from "../icon";
 import { cx } from "./cx";
 import { Label } from "./text";
@@ -49,6 +49,12 @@ export function Notices(props: { children?: JSX.Element }) {
 export interface CardProps {
   /** Layout classes only: padding, gaps, `flex-1`. */
   class?: string;
+  /** Position and placement, such as a dragged copy's transform and width. */
+  style?: StyleProp<ViewStyle>;
+  /** Draws it lifted off the surface: a stronger shadow under the same frame. */
+  lifted?: boolean;
+  /** Marks the slot a dragged card would fill: a dashed outline instead of a card. */
+  placeholder?: boolean;
   /** With it the card takes presses and shows it under the pointer. */
   onPress?: () => void;
   /** Its frame changed: its size in the cell it is laid out in. */
@@ -61,10 +67,15 @@ export function Card(props: CardProps) {
   return (
     <View
       class={cx(
-        "rounded-(--radius) border border-border bg-card",
+        "rounded-(--radius) border",
+        props.placeholder === true
+          ? "border-dashed border-primary/40 bg-primary/5"
+          : "border-border bg-card",
+        props.lifted === true ? "shadow-lg" : undefined,
         props.onPress === undefined ? undefined : "hover:border-input",
         props.class,
       )}
+      style={props.style}
       onPress={props.onPress === undefined ? undefined : () => props.onPress?.()}
       onLayout={props.onLayout}
       testID={props.testID}
