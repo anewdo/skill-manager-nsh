@@ -14,7 +14,7 @@
 ## 项目结构
 
 ```text
-App.tsx / App.test.tsx     # nsh UI 入口（外壳、页面保活）与测试
+App.tsx                    # nsh UI 入口（外壳、页面保活）
 theme.json                 # 设计令牌：Light / Dark 两套颜色与圆角，nsh.json 的 "theme" 指向它
 store/                     # index.ts（应用状态与操作跟踪）、downloads.ts（下载队列）、toasts.ts
 shell/                     # 侧边栏导航与全局任务指示
@@ -39,7 +39,6 @@ docs/todo/                 # 后续工作安排
 
 - Rust 的 `mod.rs` 只声明模块；共享类型、常量和函数放在 `common.rs` 或 `shared.rs`，调用方直接引用具体职责模块。
 - 以本机安装的 nsh 版本为准（当前 `0.8.0`），`nsh.json` 的 `"nsh"` 声明项目要求的最低版本
-- 桌面窗口使用 `WindowRef` 模型：纯 TSX 入口由 `mount` 给出隐式首窗口 `"main"`，`Window.get("main")` / `currentWindow()` 取窗口，再用 `setBounds` 调整位置与尺寸；
 - 查询 nsh API 或行为时，先读 `docs/NSH-DOCS-LOOKUP.md`；优先 Context7 `/longbridge/nsh`，每项最多 4 次查询，不臆造 API 或文档地址
 - 原生服务通过 `#[module]` 注册；Rust snake\_case 方法会生成 TypeScript camelCase 名称
 - 修改原生接口后同步更新 `lib/api.ts` 和 `lib/types.ts`，运行 `nsh check` 并核对生成声明；`.nsh/types/` 不手工编辑

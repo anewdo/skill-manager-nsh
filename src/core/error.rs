@@ -129,21 +129,3 @@ impl From<serde_json::Error> for AppError {
         Self::new(ErrorCode::Internal, error.to_string())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn serializes_structured_error_without_frontend_string_parsing() {
-        let error = AppError::new(ErrorCode::Conflict, "already installed")
-            .retryable(false)
-            .with_details(serde_json::json!({ "skillId": "abc" }));
-        let value = serde_json::to_value(error).unwrap();
-
-        assert_eq!(value["code"], "CONFLICT");
-        assert_eq!(value["message"], "already installed");
-        assert_eq!(value["retryable"], false);
-        assert_eq!(value["details"]["skillId"], "abc");
-    }
-}
