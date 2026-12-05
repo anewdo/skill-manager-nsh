@@ -9,11 +9,14 @@ import type {
   AgentPatch,
   AgentSummary,
   AppError,
+  DeploymentAgent,
+  SkillDeploymentSummary,
   InstalledSkill,
   InstallResult,
   OperationEvent,
   OperationLabel,
   OperationSnapshot,
+  ReleaseFailure,
   Settings,
   SettingsPatch,
   SkillSource,
@@ -39,6 +42,8 @@ export interface AppStore {
   /** Every built-in and custom Agent, in navigation order. */
   readonly agents: Signal<AgentSummary[]>;
   readonly agentsError: Signal<AppError | null>;
+  /** Which Agents each Skill is recorded as deployed to, by Skill id. */
+  readonly deployments: Signal<Readonly<Record<string, DeploymentAgent[]>>>;
   /** The Agent shown by the Agents page; null when every Agent is hidden. */
   readonly selectedAgentKey: Signal<string | null>;
   readonly agentsCollapsed: Signal<boolean>;
@@ -92,6 +97,7 @@ export function createAppStore(): AppStore {
   const skillsError = signal<AppError | null>(null);
   const agents = signal<AgentSummary[]>([]);
   const agentsError = signal<AppError | null>(null);
+  const deployments = signal<Readonly<Record<string, DeploymentAgent[]>>>({});
   const selectedAgentKey = signal<string | null>(null);
   const agentsCollapsed = signal(false);
   const agentVisibilityPending = signal<ReadonlySet<string>>(new Set());
@@ -152,6 +158,12 @@ export function createAppStore(): AppStore {
         return;
       case "library-changed":
         void refreshSkills();
+        void refreshDeployments();
+        return;
+      case "deployment-changed":
+        // Agent deletion also changes deployments. Reconcile its selection before
+        // the summary update makes the kept Agents page scan the deleted key.
+        void refreshAgents().then(refreshDeployments);
         return;
       case "operations-resync":
         void resync();
@@ -174,7 +186,7 @@ export function createAppStore(): AppStore {
 
   async function resync(): Promise<void> {
     readActiveOperation();
-    await refreshSkills();
+    await Promise.all([refreshSkills(), refreshDeployments()]);
   }
 
   async function refreshSkills(): Promise<void> {
@@ -191,6 +203,19 @@ export function createAppStore(): AppStore {
         return;
       }
       skillsError.set(toAppError(error));
+    }
+  }
+
+  async function refreshDeployments(): Promise<void> {
+    try {
+      const list: SkillDeploymentSummary[] = await api.deploymentSummary();
+      const bySkill: Record<string, DeploymentAgent[]> = {};
+      for (const summary of list) {
+        bySkill[summary.skill_id] = summary.agents;
+      }
+      deployments.set(bySkill);
+    } catch {
+      // The library still reads without deployment notes; the next change retries.
     }
   }
 
@@ -262,11 +287,22 @@ export function createAppStore(): AppStore {
   }
 
   async function updateAgent(key: string, patch: AgentPatch): Promise<void> {
-    applyAgents(await api.updateAgent(key, patch));
+    const result = await api.updateAgent(key, patch);
+    applyAgents(result.agents);
+    reportReleaseFailures(result.warnings);
   }
 
   async function deleteAgent(key: string): Promise<void> {
-    applyAgents(await api.deleteAgent(key));
+    const result = await api.deleteAgent(key);
+    applyAgents(result.agents);
+    reportReleaseFailures(result.warnings);
+  }
+
+  /** A site an old Agent directory still holds; the user has to remove it. */
+  function reportReleaseFailures(failures: ReleaseFailure[]): void {
+    for (const failure of failures) {
+      toasts.push("warning", text("agents.releaseFailed", { path: failure.path }));
+    }
   }
 
   async function setAllAgentsVisible(visible: boolean): Promise<void> {
@@ -312,6 +348,7 @@ export function createAppStore(): AppStore {
     void loadSettings();
     void refreshSkills();
     void refreshAgents();
+    void refreshDeployments();
     readActiveOperation();
   }
 
@@ -417,6 +454,7 @@ export function createAppStore(): AppStore {
     skillsError,
     agents,
     agentsError,
+    deployments,
     selectedAgentKey,
     agentsCollapsed,
     agentVisibilityPending,

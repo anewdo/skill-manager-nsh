@@ -6,20 +6,42 @@ import {
   Banner,
   Button,
   Card,
+  Drawer,
   EmptyState,
   Label,
   LoadingState,
   Notices,
   Page,
   PageHeader,
+  Switch,
   TextField,
   Toolbar,
 } from "../../components/ui";
-import type { AgentDirectoryEntry, AgentEntryKind } from "../../lib/types";
+import type { MessageKey } from "../../i18n";
+import type {
+  AgentDirectoryEntry,
+  AgentEntryKind,
+  DeploymentCandidate,
+  DeploymentReason,
+} from "../../lib/types";
 import { gridColumnsFor } from "../../lib/window";
 import type { AppStore, TextFn } from "../../store";
 import { createAgentsController } from "./controller";
+import type { DeploymentRowView } from "./deployment";
 import { AgentPreviewModal } from "./components/AgentPreviewModal";
+
+const deployReasonKeys: Record<DeploymentReason, MessageKey> = {
+  name_conflict: "agents.deploy.reason.nameConflict",
+  name_taken: "agents.deploy.reason.nameTaken",
+  file_conflict: "agents.deploy.reason.fileConflict",
+  foreign_link: "agents.deploy.reason.foreignLink",
+  dangling_link: "agents.deploy.reason.danglingLink",
+  unreadable: "agents.deploy.reason.unreadable",
+  special_file: "agents.deploy.reason.specialFile",
+  skill_missing: "agents.deploy.reason.skillMissing",
+  paused: "agents.deploy.reason.paused",
+};
+
 
 const kindIcons: Record<AgentEntryKind, IconName> = {
   skill: "package",
@@ -85,6 +107,53 @@ function EntryCard(props: {
   );
 }
 
+/** One library Skill in the deployment drawer, with its single switch. */
+function DeploymentRow(props: {
+  text: TextFn;
+  row: DeploymentRowView;
+  onToggle: (candidate: DeploymentCandidate, next: boolean) => void;
+}) {
+  const candidate = props.row.candidate;
+  const reason = props.row.switch.reason;
+  const note = (() => {
+    if (reason !== null) {
+      return props.text(deployReasonKeys[reason]);
+    }
+    if (candidate.state === "deployed" && candidate.detail !== undefined) {
+      switch (candidate.detail) {
+        case "deployment_missing":
+          return props.text("agents.deploy.anomalyMissing");
+        case "entry_differs":
+          return props.text("agents.deploy.anomalyDiffers");
+        case "skill_files_missing":
+          return props.text("agents.deploy.anomalySkillMissing");
+        default:
+          return props.text("agents.deploy.anomaly", { detail: candidate.detail });
+      }
+    }
+    return "\u00A0";
+  })();
+
+  return (
+    <View class="flex-row items-center gap-3 px-1 py-2.5">
+      <View class="flex-1 gap-0.5">
+        <Label lines={1}>{candidate.display_name}</Label>
+        <Label variant="caption" tone={reason !== null ? "warning" : "muted"} lines={1}>
+          {note}
+        </Label>
+      </View>
+      <Switch
+        checked={props.row.switch.checked}
+        disabled={props.row.switch.disabled}
+        size="sm"
+        label={candidate.display_name}
+        onChange={(checked) => props.onToggle(candidate, checked)}
+        testID={`deploy-switch-${candidate.skill_id}`}
+      />
+    </View>
+  );
+}
+
 /** The read-only view of the Agent chosen in the sidebar. */
 export function AgentsPage(props: { store: AppStore; onManageAgents: () => void }) {
   const text = props.store.text;
@@ -123,6 +192,13 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                 tone={agent().detected ? "success" : "neutral"}
               />
               <Button
+                label={text("agents.deploy.addSkill")}
+                icon="plus"
+                variant="primary"
+                onPress={c.openDrawer}
+                testID="agents-deploy-open"
+              />
+              <Button
                 label={text("agents.refresh")}
                 icon="refresh"
                 busy={c.busy()}
@@ -135,6 +211,23 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                 {`${text("agents.skillsPath")}: ${agent().skills_path}`}
               </Label>
             </View>
+
+            <If when={agent().deploy_notes.length > 0}>
+              {() => (
+                <View class="pb-3">
+                  <Notices>
+                    <Banner
+                      tone={agent().deploy_paused ? "warning" : "info"}
+                      message={`${text(
+                        agent().deploy_paused
+                          ? "agents.deploy.pausedBanner"
+                          : "agents.deploy.notesBanner",
+                      )} ${agent().deploy_notes.join(" · ")}`}
+                    />
+                  </Notices>
+                </View>
+              )}
+            </If>
 
             <Toolbar>
               <TextField
@@ -250,6 +343,100 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
           </View>
         )}
       </If>
+      <Drawer
+        open={c.drawerOpen()}
+        title={text("agents.deploy.title", { name: c.agent()?.display_name ?? "" })}
+        subtitle={c.drawer()?.root_path}
+        closeLabel={text("agents.deploy.close")}
+        onClose={c.closeDrawer}
+        footer={
+          <View class="flex-row items-center justify-between">
+            <Label variant="caption" tone="muted">
+              {text("agents.deploy.count", {
+                deployed:
+                  c.drawer()?.candidates.filter((candidate) => candidate.state === "deployed")
+                    .length ?? 0,
+                total: c.drawer()?.candidates.length ?? 0,
+              })}
+            </Label>
+            <Button
+              label={text("agents.refresh")}
+              icon="refresh"
+              size="sm"
+              busy={c.drawerBusy()}
+              onPress={c.refreshDrawer}
+              testID="deploy-refresh"
+            />
+          </View>
+        }
+      >
+        <View class="flex-1 gap-3">
+          <TextField
+            icon="search"
+            value={c.drawerQuery()}
+            placeholder={text("agents.deploy.searchPlaceholder")}
+            clearLabel={text("common.clear")}
+            onChange={(value) => c.drawerQuery.set(value)}
+            testID="deploy-search"
+          />
+
+          <If when={c.drawer() === null}>
+            {() => <LoadingState label={text("agents.scanning")} />}
+          </If>
+
+          <If when={(c.drawer()?.notes.length ?? 0) > 0}>
+            {() => (
+              <Banner
+                tone={c.drawer()?.paused === true ? "warning" : "info"}
+                message={`${text(
+                  c.drawer()?.paused === true
+                    ? "agents.deploy.pausedBanner"
+                    : "agents.deploy.notesBanner",
+                )} ${(c.drawer()?.notes ?? []).join(" · ")}`}
+              />
+            )}
+          </If>
+
+          <If when={c.drawer() !== null && c.drawer()?.candidates.length === 0}>
+            {() => (
+              <EmptyState
+                icon="package"
+                title={text("agents.deploy.empty")}
+                hint={text("agents.deploy.emptyHint")}
+              />
+            )}
+          </If>
+
+          <If
+            when={
+              (c.drawer()?.candidates.length ?? 0) > 0 && c.deployFiltered().length === 0
+            }
+          >
+            {() => <EmptyState icon="searchX" title={text("agents.deploy.searchEmpty")} />}
+          </If>
+
+          <If when={c.deployRows().length > 0}>
+            {() => (
+              <List<DeploymentRowView>
+                each={c.deployRows()}
+                estimatedItemSize={54}
+                class="flex-1"
+                contentClass="gap-0 pb-3"
+                testID="deploy-list"
+              >
+                {(row) => (
+                  <DeploymentRow
+                    text={text}
+                    row={row()}
+                    onToggle={(candidate, next) => void c.toggleDeployment(candidate, next)}
+                  />
+                )}
+              </List>
+            )}
+          </If>
+        </View>
+      </Drawer>
+
       <AgentPreviewModal store={props.store} controller={c} />
     </Page>
   );

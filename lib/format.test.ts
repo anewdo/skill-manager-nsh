@@ -55,14 +55,17 @@ test("drops the YAML frontmatter of a skill document", () => {
 
 test("titles an install with its skill and other operations with what they do", () => {
   expect(operationTitle(t, snapshot({ label: { name: "demo", source: "owner/repo" } }))).toBe("demo");
-  expect(operationTitle(t, snapshot())).toBe("Unnamed skill");
-  expect(operationTitle(t, snapshot({ kind: "check_updates" }))).toBe("Checking for updates");
+  expect(operationTitle(t, snapshot())).toBe(t("operation.unnamed"));
+  expect(operationTitle(t, snapshot({ kind: "check_updates" }))).toBe(
+    t("operation.kind.check_updates"),
+  );
+  expect(operationTitle(t, snapshot({ kind: "deploy" }))).toBe(t("operation.kind.deploy"));
 });
 
 test("describes where an operation is", () => {
-  expect(operationDetail(t, snapshot({ state: "queued" }))).toBe("Waiting");
-  expect(operationDetail(t, snapshot({ cancel_requested: true }))).toBe("Cancelling…");
-  expect(operationDetail(t, snapshot())).toBe("Working…");
+  expect(operationDetail(t, snapshot({ state: "queued" }))).toBe(t("operation.waiting"));
+  expect(operationDetail(t, snapshot({ cancel_requested: true }))).toBe(t("operation.cancelling"));
+  expect(operationDetail(t, snapshot())).toBe(t("operation.working"));
   expect(
     operationDetail(
       t,
@@ -88,7 +91,15 @@ test("describes where an operation is", () => {
       }),
       1024,
     ),
-  ).toBe("Downloading · 25% · Receiving Git objects 1/4 · 1.0 KB/s · 2.0 KB / 4.0 KB");
+  ).toBe(
+    [
+      t("operation.phase.downloading"),
+      "25%",
+      t("operation.git.receiving", { current: "1", total: "4" }),
+      "1.0 KB/s",
+      "2.0 KB / 4.0 KB",
+    ].join(" · "),
+  );
   expect(
     operationDetail(
       t,
@@ -97,7 +108,7 @@ test("describes where an operation is", () => {
         progress: { phase: "checking", cancellable: true, current: 2, total: 5 },
       }),
     ),
-  ).toBe("Checking · 2/5");
+  ).toBe([t("operation.phase.checking"), "2/5"].join(" · "));
 });
 
 test("lets the user cancel only what can still stop", () => {

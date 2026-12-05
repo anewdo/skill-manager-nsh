@@ -33,7 +33,7 @@ test("a home directory under the platform home is written with ~", () => {
 
 test("a refused deletion explains remaining deployments", () => {
   expect(agentDeleteError(error("CONFLICT", { reason: "deployments_exist" }), text)).toBe(
-    "该 Agent 的全局工作区仍有本应用部署的 Skill，需先移除这些部署才能删除。",
+    text("agents.deleteBlocked"),
   );
   expect(agentDeleteError(error("CONFLICT", { reason: "other" }), text)).toBeNull();
   expect(agentDeleteError(error("DATABASE", undefined, "disk full"), text)).toBeNull();

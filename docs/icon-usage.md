@@ -38,6 +38,7 @@ nsh 不提供内置图标。项目内所有图标集中定义在 [icon.tsx](../c
 | `info` | `info` | 提示 |
 | `circleCheck` | `circle-check` | 成功提示、连通性正常 |
 | `minus` | `minus` | 复选框的部分选中 |
+| `plus` | `plus` | 添加 Skill |
 | `package` | `package` | 技能库为空 |
 | `searchX` | `search-x` | 搜索或筛选无结果 |
 | `bot` | `bot` | Agent 导航、品牌缺图时的默认图 |
@@ -76,7 +77,7 @@ curl.exe -sSL --proxy http://127.0.0.1:7897 `
 
 3. 把 `<svg>` 内部的元素（`<path>`、`<circle>`、`<rect>`、`<line>`）原样复制进 `iconSources`，删除 `class` 等属性；`xmlns`、`width`、`height`、`viewBox`、`fill`、`stroke` 及描边属性由模块内的模板统一提供。
 4. 键名用语义名（kebab-case 图标名转为 camelCase，如 `chevron-left` → `chevronLeft`），并补充上表。
-5. 执行 `nsh check` 与 `nsh test App.test.tsx`。
+5. 执行 `nsh check` 与 `nsh test`。
 
 ## 5. 硬性约束
 
@@ -88,5 +89,5 @@ curl.exe -sSL --proxy http://127.0.0.1:7897 `
 
 ## 6. 验证
 
-- `nsh check` 与 `nsh test App.test.tsx` 通过。
+- `nsh check` 与 `nsh test` 通过。
 - 改动图标的绘制方式后，必须在 `--target windows` 的真实窗口里打开并关闭一个含图标的对话框，确认日志没有 `drawing failed`。无界面测试不绘制，发现不了这类问题。

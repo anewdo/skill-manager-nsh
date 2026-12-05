@@ -29,6 +29,7 @@ export {
   Toolbar,
 } from "./layout";
 export { Modal, type ModalSize } from "./dialog";
+export { Drawer } from "./drawer";
 export {
   ToastHost,
   MAX_TOASTS,

@@ -139,6 +139,7 @@ const iconSources = {
       `<path d="M12 8h.01"/>`,
   ),
   minus: svg(`<path d="M5 12h14"/>`),
+  plus: svg(`<path d="M12 5v14"/>` + `<path d="M5 12h14"/>`),
   circleCheck: svg(`<circle cx="12" cy="12" r="10"/>` + `<path d="m16 9-5.5 5.5L8 12"/>`),
   package: svg(
     `<path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/>` +

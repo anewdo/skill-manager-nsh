@@ -9,6 +9,7 @@ const kindKeys: Record<Exclude<OperationKind, "install">, MessageKey> = {
   apply_update: "operation.kind.apply_update",
   delete: "operation.kind.delete",
   rename: "operation.kind.rename",
+  deploy: "operation.kind.deploy",
 };
 
 const phaseKeys: Record<string, MessageKey> = {
