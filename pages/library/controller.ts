@@ -77,6 +77,17 @@ export function createLibraryController(store: AppStore) {
     const ids = deleteIds();
     return ids === null ? [] : skills().filter((skill) => ids.includes(skill.id));
   });
+  const deleteSingle = computed(() => (deleteItems().length === 1 ? deleteItems()[0] : null));
+  /** The Agents the one Skill being deleted is recorded as deployed to. */
+  const deleteAgentCount = computed(() => {
+    const skill = deleteSingle();
+    return skill === null ? 0 : (store.deployments()[skill.id]?.length ?? 0);
+  });
+  /** How many of the Skills being deleted are recorded as deployed. */
+  const deleteDeployedCount = computed(() => {
+    const deployments = store.deployments();
+    return deleteItems().filter((skill) => (deployments[skill.id]?.length ?? 0) > 0).length;
+  });
 
   let detailSequence = 0;
 
@@ -303,6 +314,20 @@ export function createLibraryController(store: AppStore) {
     return typeof id === "string" ? skillById(skills(), id) : null;
   }
 
+  /** An update that committed but left deployed copies behind. */
+  function isCopySyncFailure(error: AppError): boolean {
+    return (
+      typeof error.details === "object" &&
+      error.details !== null &&
+      (error.details as { reason?: unknown }).reason === "copy_sync_failed"
+    );
+  }
+
+  function copySyncPaths(error: AppError): string[] {
+    const paths = (error.details as { paths?: unknown } | null)?.paths;
+    return Array.isArray(paths) ? paths.filter((path): path is string => typeof path === "string") : [];
+  }
+
   function report(snapshot: OperationSnapshot): void {
     if (snapshot.state === "cancelled") {
       store.notify("info", text("library.notice.cancelled"));
@@ -314,6 +339,13 @@ export function createLibraryController(store: AppStore) {
         return;
       }
       const error = toAppError(snapshot.error);
+      if (isCopySyncFailure(error)) {
+        store.notify(
+          "warning",
+          text("library.notice.updatedCopiesFailed", { paths: copySyncPaths(error).join("、") }),
+        );
+        return;
+      }
       const target = locallyModifiedSkill(error);
       if (target === null) {
         fail("library.notice.failed", error);
@@ -344,13 +376,19 @@ export function createLibraryController(store: AppStore) {
       case "delete": {
         const result = snapshot.result as DeleteReport | null;
         const deleted = result?.deleted.length ?? 0;
-        const failed = result?.failed.length ?? 0;
+        const failures = result?.failed ?? [];
         clearSelection();
+        if (failures.length === 0) {
+          store.notify("success", text("library.notice.deleteDone", { count: deleted }));
+          return;
+        }
+        if (deleted === 0 && failures.length === 1) {
+          fail("library.delete.title", failures[0].error);
+          return;
+        }
         store.notify(
-          failed === 0 ? "success" : "warning",
-          failed === 0
-            ? text("library.notice.deleteDone", { count: deleted })
-            : text("library.notice.deletePartial", { count: deleted, failed }),
+          "warning",
+          text("library.notice.deletePartial", { count: deleted, failed: failures.length }),
         );
         return;
       }
@@ -437,6 +475,9 @@ export function createLibraryController(store: AppStore) {
     editRename,
     submitRename,
     deleteItems,
+    deleteSingle,
+    deleteAgentCount,
+    deleteDeployedCount,
     deleteOpen: () => deleteIds() !== null,
     requestDelete,
     closeDelete,

@@ -1,6 +1,6 @@
 import { View } from "nsh";
 import { Badge, Button, Card, Checkbox, IconButton, Label, ListRow } from "../../../components/ui";
-import type { InstalledSkill } from "../../../lib/types";
+import type { DeploymentAgent, InstalledSkill } from "../../../lib/types";
 import type { TextFn } from "../../../store";
 import { localStateKeys, localStateTone, updateStateKeys, updateStateTone } from "../labels";
 import { isUpdateAvailable, sourceLabel } from "../model";
@@ -10,6 +10,8 @@ export interface SkillItemProps {
   selected: boolean;
   /** A library operation runs: the actions that start another are off. */
   busy: boolean;
+  /** The Agents this Skill is recorded as deployed to. */
+  deployed: readonly DeploymentAgent[];
   text: TextFn;
   onToggle: (skill: InstalledSkill, checked: boolean) => void;
   onDetail: (skill: InstalledSkill) => void;
@@ -45,6 +47,10 @@ function SkillBadges(props: { skill: InstalledSkill; text: TextFn }) {
 }
 
 function SkillActions(props: SkillItemProps) {
+  // A deployed Skill can still update and be deleted: links follow the library,
+  // copies are refreshed, and deleting retracts the deployments. Renaming would
+  // break the recorded directory name.
+  const deployed = props.deployed.length > 0;
   return (
     <View class="flex-row items-center gap-1">
       <If when={isUpdateAvailable(props.skill)}>
@@ -62,7 +68,7 @@ function SkillActions(props: SkillItemProps) {
       <IconButton
         icon="rename"
         label={props.text("library.rename")}
-        disabled={props.busy}
+        disabled={props.busy || deployed}
         onPress={() => props.onRename(props.skill)}
         testID={`library-rename-${props.skill.display_name}`}
       />
@@ -75,6 +81,24 @@ function SkillActions(props: SkillItemProps) {
         testID={`library-delete-${props.skill.display_name}`}
       />
     </View>
+  );
+}
+
+/** The Agents this Skill is deployed to, as one caption line. */
+function DeploymentLine(props: {
+  deployed: readonly DeploymentAgent[];
+  text: TextFn;
+}) {
+  return (
+    <If when={props.deployed.length > 0}>
+      {() => (
+        <Label variant="caption" tone="muted" lines={1}>
+          {props.text("library.deployedTo", {
+            agents: props.deployed.map((agent) => agent.display_name).join(", "),
+          })}
+        </Label>
+      )}
+    </If>
   );
 }
 
@@ -106,6 +130,7 @@ export function SkillListRow(props: SkillItemProps) {
         <Label variant="caption" tone="muted" lines={1}>
           {origin(props.skill, props.text)}
         </Label>
+        <DeploymentLine deployed={props.deployed} text={props.text} />
         <If when={props.skill.last_error}>
           {(message) => (
             <Label variant="caption" tone="danger" lines={2}>
@@ -141,6 +166,7 @@ export function SkillCard(props: SkillItemProps) {
           <Label variant="caption" tone="muted" lines={1}>
             {origin(props.skill, props.text)}
           </Label>
+          <DeploymentLine deployed={props.deployed} text={props.text} />
           <If when={props.skill.last_error}>
             {(message) => (
               <Label variant="caption" tone="danger" lines={2}>

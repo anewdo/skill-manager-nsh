@@ -43,7 +43,7 @@ export function LibraryPage(props: LibraryPageProps) {
   });
 
   /** What every item gets besides its skill and whether it is selected. */
-  const itemProps: Omit<SkillItemProps, "skill" | "selected" | "busy"> = {
+  const itemProps: Omit<SkillItemProps, "skill" | "selected" | "busy" | "deployed"> = {
     text,
     onToggle: (skill, checked) => c.toggle(skill.id, checked),
     onDetail: c.openDetail,
@@ -190,6 +190,7 @@ export function LibraryPage(props: LibraryPageProps) {
                 skill={skill()}
                 selected={c.selectedIds().has(skill().id)}
                 busy={c.busy()}
+                deployed={props.store.deployments()[skill().id] ?? []}
               />
             )}
           </List>
@@ -212,6 +213,7 @@ export function LibraryPage(props: LibraryPageProps) {
                 skill={skill()}
                 selected={c.selectedIds().has(skill().id)}
                 busy={c.busy()}
+                deployed={props.store.deployments()[skill().id] ?? []}
               />
             )}
           </List>

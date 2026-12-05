@@ -19,6 +19,10 @@ import { isUpdateAvailable, sourceLabel } from "../model";
 export function SkillDetailModal(props: { store: AppStore; controller: LibraryController }) {
   const text = props.store.text;
   const c = props.controller;
+  const deployed = () => props.store.deployments()[c.detailSkill()?.id ?? ""] ?? [];
+  // Update and delete stay available: update refreshes links and copies, and
+  // delete retracts the deployments. Renaming would break the recorded name.
+  const renameLocked = () => c.busy() || deployed().length > 0;
   return (
     <Modal
       open={c.detailOpen()}
@@ -43,7 +47,7 @@ export function SkillDetailModal(props: { store: AppStore; controller: LibraryCo
               <Button
                 label={text("library.rename")}
                 icon="rename"
-                disabled={c.busy()}
+                disabled={renameLocked()}
                 onPress={() => c.openRename(skill())}
               />
               <If when={skill().source !== null}>
@@ -127,6 +131,17 @@ export function SkillDetailModal(props: { store: AppStore; controller: LibraryCo
                   </Field>
                 </>}
               </If>
+              <If when={deployed().length > 0}>
+                {() => (
+                  <Field label={text("library.detail.deployed")}>
+                    <Label class="flex-1">
+                      {deployed()
+                        .map((agent) => agent.display_name)
+                        .join(", ")}
+                    </Label>
+                  </Field>
+                )}
+              </If>
               <Field label={text("library.detail.files")}>
                 <Label class="flex-1">
                   {value().local.file_count === null
@@ -144,6 +159,9 @@ export function SkillDetailModal(props: { store: AppStore; controller: LibraryCo
             </Card>
             <If when={value().local.state === "missing"}>
               {() => <Banner tone="warning" message={text("library.detail.missingFilesHint")} />}
+            </If>
+            <If when={deployed().length > 0}>
+              {() => <Banner tone="info" message={text("library.deployBlocked")} />}
             </If>
             <If when={value().local.skill_md_error}>
               {(error) => (

@@ -60,10 +60,25 @@ export function LibraryDialogs(props: { store: AppStore; controller: LibraryCont
         }
       >
         <Label>
-          {c.deleteItems().length === 1
-            ? text("library.delete.single", { name: c.deleteItems()[0]?.display_name ?? "" })
-            : text("library.delete.batch", { count: c.deleteItems().length })}
+          {c.deleteSingle() !== null && c.deleteAgentCount() > 0
+            ? text("library.delete.deployed", {
+                name: c.deleteSingle()?.display_name ?? "",
+                count: c.deleteAgentCount(),
+              })
+            : c.deleteSingle() !== null
+              ? text("library.delete.single", { name: c.deleteSingle()?.display_name ?? "" })
+              : text("library.delete.batch", { count: c.deleteItems().length })}
         </Label>
+        <If when={c.deleteDeployedCount() > 0 && c.deleteSingle() === null}>
+          {() => (
+            <Banner
+              tone="warning"
+              message={text("library.delete.deployedBatch", {
+                count: c.deleteDeployedCount(),
+              })}
+            />
+          )}
+        </If>
         <If when={c.deleteItems().some((skill) => skill.local_state === "modified")}>
           {() => (
             <Banner
