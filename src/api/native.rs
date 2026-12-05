@@ -2,9 +2,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
+use serde_json::json;
 
 use crate::core::agents::{config, paths, service};
 use crate::core::central_repo::CentralRepo;
+use crate::core::deploy;
 use crate::core::error::{AppError, Result};
 use crate::core::http;
 use crate::core::library;
@@ -340,7 +342,7 @@ impl AppNative {
     pub async fn list_agents() -> std::result::Result<JsonValue, JsError> {
         run_json(|| {
             let state = app_state()?;
-            service::list(&state.store, &paths::home_directory()?)
+            service::list(&state.store, &state.repo, &paths::home_directory()?)
         })
         .await
     }
@@ -384,7 +386,7 @@ impl AppNative {
         run_json(move || {
             let state = app_state()?;
             service::set_visible(&state.store, &agent_key, visible)?;
-            service::list(&state.store, &paths::home_directory()?)
+            service::list(&state.store, &state.repo, &paths::home_directory()?)
         })
         .await
     }
@@ -396,7 +398,7 @@ impl AppNative {
         run_json(move || {
             let state = app_state()?;
             service::set_order(&state.store, agent_keys)?;
-            service::list(&state.store, &paths::home_directory()?)
+            service::list(&state.store, &state.repo, &paths::home_directory()?)
         })
         .await
     }
@@ -428,12 +430,15 @@ impl AppNative {
             operations().run_in_maintenance(move || {
                 config::create(&job_state.store, &job_state.repo, &job_home, draft)
             })?;
-            service::list(&state.store, &home)
+            service::list(&state.store, &state.repo, &home)
         })
         .await
     }
 
     /// Applies a patch to a custom Agent and returns the refreshed list.
+    ///
+    /// The old Skills directory is released after the record moves; a site that
+    /// could not be cleaned up comes back as a warning for the user to handle.
     pub async fn update_agent(
         agent_key: String,
         patch: JsonValue,
@@ -449,16 +454,21 @@ impl AppNative {
             let job_state = state.clone();
             let job_home = home.clone();
             let job_key = agent_key.clone();
-            operations().run_in_maintenance(move || {
-                config::update(
+            let warnings = operations().run_local(move |context| {
+                let (_, release) = config::update(
                     &job_state.store,
                     &job_state.repo,
                     &job_home,
                     &job_key,
                     patch,
-                )
+                )?;
+                if release.changed {
+                    context.deployment_changed();
+                }
+                Ok(release.failures)
             })?;
-            service::list(&state.store, &home)
+            let agents = service::list(&state.store, &state.repo, &home)?;
+            Ok(json!({ "agents": agents, "warnings": warnings }))
         })
         .await
     }
@@ -470,10 +480,60 @@ impl AppNative {
             let home = paths::home_directory()?;
             let job_state = state.clone();
             let job_key = agent_key.clone();
-            operations().run_in_maintenance(move || config::delete(&job_state.store, &job_key))?;
-            service::list(&state.store, &home)
+            let warnings = operations().run_local(move |context| {
+                let release = config::delete(&job_state.store, &job_state.repo, &job_key)?;
+                if release.changed {
+                    context.deployment_changed();
+                }
+                Ok(release.failures)
+            })?;
+            let agents = service::list(&state.store, &state.repo, &home)?;
+            Ok(json!({ "agents": agents, "warnings": warnings }))
         })
         .await
+    }
+
+    /// The library as the deployment drawer shows it for one Agent.
+    pub async fn deployment_drawer(agent_key: String) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || {
+            let state = app_state()?;
+            deploy::service::drawer(
+                &state.store,
+                &state.repo,
+                &paths::home_directory()?,
+                &agent_key,
+            )
+        })
+        .await
+    }
+
+    /// Queues a Skill deployment or retraction on the local commit lane.
+    pub fn set_skill_deployment(
+        agent_key: String,
+        skill_id: String,
+        enabled: bool,
+    ) -> std::result::Result<JsonValue, JsError> {
+        let state = app_state().map_err(js_error)?;
+        let home = paths::home_directory().map_err(js_error)?;
+        let operation = operations()
+            .enqueue(OperationKind::Deploy, move |context| {
+                deploy::service::set(
+                    &state.store,
+                    &state.repo,
+                    &home,
+                    &agent_key,
+                    &skill_id,
+                    enabled,
+                    &context,
+                )
+            })
+            .map_err(js_error)?;
+        to_json(operation)
+    }
+
+    /// Which Agents each Skill is recorded as deployed to.
+    pub async fn deployment_summary() -> std::result::Result<JsonValue, JsError> {
+        run_json(|| deploy::service::library_summary(&app_state()?.store)).await
     }
 
     /// Clears the in-memory market and preview caches and reports the removed count.
@@ -540,7 +600,8 @@ impl AppNative {
         to_json(operation)
     }
 
-    /// Queues a batch delete; modified skills require explicit confirmation.
+    /// Queues a batch delete; modified skills require explicit confirmation,
+    /// and deployed skills have their deployments retracted first.
     pub fn delete_skills(
         ids: JsonValue,
         confirm_modified: bool,

@@ -10,7 +10,8 @@ export type OperationKind =
   | "check_updates"
   | "apply_update"
   | "delete"
-  | "rename";
+  | "rename"
+  | "deploy";
 export type Language = "zh_cn" | "en";
 export type Theme = "light" | "dark" | "system";
 export type ProxyMode = "system" | "none" | "custom";
@@ -73,6 +74,7 @@ export type OperationEventKind =
   | "operation-state"
   | "operation-progress"
   | "library-changed"
+  | "deployment-changed"
   | "operations-resync";
 
 export interface OperationEvent {
@@ -307,6 +309,23 @@ export interface AgentSummary {
   /** The Skills directory relative to a project root; null: global only. */
   project_skills_path: string | null;
   path_exists: boolean;
+  /** An unfinished deployment left a site the app cannot judge. */
+  deploy_paused: boolean;
+  /** What those unfinished deployments left, for the Agent's page. */
+  deploy_notes: string[];
+}
+
+/** A site released from an Agent's old directory that could not be removed. */
+export interface ReleaseFailure {
+  skill_id: string;
+  path: string;
+  message: string;
+}
+
+/** A custom Agent write: the refreshed list, plus cleanups left for the user. */
+export interface AgentWriteResult {
+  agents: AgentSummary[];
+  warnings: ReleaseFailure[];
 }
 
 /** A custom Agent as the form creates it. */
@@ -370,4 +389,60 @@ export interface AgentDirectorySnapshot {
   error: AppError | null;
   truncated: boolean;
   scanned_at: number;
+}
+
+/** Deployed, free, or taken by content the app does not manage. */
+export type DeploymentCandidateState = "deployed" | "available" | "blocked";
+
+/** A structured reason a deployment entry cannot be switched on. */
+export type DeploymentReason =
+  | "name_conflict"
+  | "name_taken"
+  | "file_conflict"
+  | "foreign_link"
+  | "dangling_link"
+  | "unreadable"
+  | "special_file"
+  | "skill_missing"
+  | "paused";
+
+/** One library Skill as the Agent's deployment drawer shows it. */
+export interface DeploymentCandidate {
+  skill_id: string;
+  display_name: string;
+  state: DeploymentCandidateState;
+  reason?: DeploymentReason;
+  /** The path or link target behind a blocked entry. */
+  detail?: string;
+}
+
+export interface DeploymentDrawer {
+  agent_key: string;
+  root_path: string;
+  /** The Agent keeps a leftover site the app cannot judge; writes stay closed. */
+  paused: boolean;
+  notes: string[];
+  candidates: DeploymentCandidate[];
+}
+
+export interface DeploymentOutcome {
+  agent_key: string;
+  skill_id: string;
+  enabled: boolean;
+  mode?: DeployMode;
+  /** False when the entry was already in the requested state. */
+  changed: boolean;
+  /** A change that committed, followed by a cleanup that did not. */
+  warning?: string;
+  warning_path?: string;
+}
+
+export interface DeploymentAgent {
+  key: string;
+  display_name: string;
+}
+
+export interface SkillDeploymentSummary {
+  skill_id: string;
+  agents: DeploymentAgent[];
 }

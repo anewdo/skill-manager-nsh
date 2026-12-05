@@ -5,7 +5,10 @@ import type {
   AgentPatch,
   AgentSkillPreview,
   AgentSummary,
+  AgentWriteResult,
   CacheClearReport,
+  DeploymentDrawer,
+  SkillDeploymentSummary,
   LocalDiscovery,
   ConnectivityCheck,
   InstalledSkill,
@@ -55,6 +58,9 @@ interface NativeModules {
     createAgent(draft: unknown): Promise<unknown>;
     updateAgent(agentKey: string, patch: unknown): Promise<unknown>;
     deleteAgent(agentKey: string): Promise<unknown>;
+    deploymentDrawer(agentKey: string): Promise<unknown>;
+    setSkillDeployment(agentKey: string, skillId: string, enabled: boolean): unknown;
+    deploymentSummary(): Promise<unknown>;
     clearCache(): Promise<unknown>;
     testConnectivity(): Promise<unknown>;
     dataDirectory(): Promise<unknown>;
@@ -206,12 +212,29 @@ export async function createAgent(draft: AgentDraft): Promise<AgentSummary[]> {
 export async function updateAgent(
   agentKey: string,
   patch: AgentPatch,
-): Promise<AgentSummary[]> {
-  return await AppNative.updateAgent(agentKey, patch) as AgentSummary[];
+): Promise<AgentWriteResult> {
+  return await AppNative.updateAgent(agentKey, patch) as AgentWriteResult;
 }
 
-export async function deleteAgent(agentKey: string): Promise<AgentSummary[]> {
-  return await AppNative.deleteAgent(agentKey) as AgentSummary[];
+export async function deleteAgent(agentKey: string): Promise<AgentWriteResult> {
+  return await AppNative.deleteAgent(agentKey) as AgentWriteResult;
+}
+
+export async function deploymentDrawer(agentKey: string): Promise<DeploymentDrawer> {
+  return await AppNative.deploymentDrawer(agentKey) as DeploymentDrawer;
+}
+
+/** Queues one Skill deployment or retraction and returns its operation id. */
+export function setSkillDeployment(
+  agentKey: string,
+  skillId: string,
+  enabled: boolean,
+): string {
+  return AppNative.setSkillDeployment(agentKey, skillId, enabled) as string;
+}
+
+export async function deploymentSummary(): Promise<SkillDeploymentSummary[]> {
+  return await AppNative.deploymentSummary() as SkillDeploymentSummary[];
 }
 
 export async function clearCache(): Promise<CacheClearReport> {
