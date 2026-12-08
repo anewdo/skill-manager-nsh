@@ -177,10 +177,22 @@ export interface ProxyPatch {
   custom_url?: string;
 }
 
+/** A prefix proxy in front of GitHub URLs, such as https://gh-proxy.com. */
+export interface GithubMirrorSettings {
+  enabled: boolean;
+  url: string;
+}
+
+export interface GithubMirrorPatch {
+  enabled?: boolean;
+  url?: string;
+}
+
 export interface Settings {
   language: Language;
   theme: Theme;
   proxy: ProxySettings;
+  github_mirror: GithubMirrorSettings;
   show_market_avatars: boolean;
   hidden_agents: string[];
   /** How new deployments are made; existing ones keep the mode they used. */
@@ -191,6 +203,7 @@ export interface SettingsPatch {
   language?: Language;
   theme?: Theme;
   proxy?: ProxyPatch;
+  github_mirror?: GithubMirrorPatch;
   show_market_avatars?: boolean;
   deploy_mode?: DeployMode;
 }

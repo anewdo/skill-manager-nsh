@@ -214,6 +214,7 @@ mod tests {
     use super::*;
     use crate::core::skill_path::{MAX_PATH_BYTES, MAX_PATH_DEPTH};
     use crate::core::sources::common::SilentObserver;
+    use crate::core::test_support::TempDir;
     use zip::write::SimpleFileOptions;
 
     fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -234,7 +235,7 @@ mod tests {
     #[test]
     fn extracts_valid_bundle_at_exact_byte_limit() {
         let bytes = archive(&[("SKILL.md", b"skill"), ("references/guide.md", b"guide")]);
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         extract_zip_with_limits(&bytes, temp.path(), 10, 2, &SilentObserver).unwrap();
         assert_eq!(
             std::fs::read(temp.path().join("references/guide.md")).unwrap(),
@@ -253,7 +254,7 @@ mod tests {
             "./escaped",
         ] {
             let bytes = archive(&[("SKILL.md", b"skill"), (name, b"bad")]);
-            let temp = tempfile::tempdir().unwrap();
+            let temp = TempDir::new();
             assert!(
                 extract_zip(&bytes, temp.path(), &SilentObserver).is_err(),
                 "{name}"
@@ -266,7 +267,7 @@ mod tests {
             .add_symlink("linked", "../escaped", SimpleFileOptions::default())
             .unwrap();
         let bytes = writer.finish().unwrap().into_inner();
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         assert!(extract_zip(&bytes, temp.path(), &SilentObserver).is_err());
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
 
@@ -276,7 +277,7 @@ mod tests {
                 bytes[index..index + b"OTHER.md".len()].copy_from_slice(b"SKILL.md");
             }
         }
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         assert!(extract_zip(&bytes, temp.path(), &SilentObserver).is_err());
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
     }
@@ -288,7 +289,7 @@ mod tests {
             ("references/guide.md", &[b'b'; 4096]),
         ]);
         for (max_bytes, max_entries) in [(8191, 2), (8192, 1)] {
-            let temp = tempfile::tempdir().unwrap();
+            let temp = TempDir::new();
             assert!(
                 extract_zip_with_limits(
                     &bytes,
@@ -306,7 +307,7 @@ mod tests {
         let deep = format!("{}SKILL.md", "a/".repeat(MAX_PATH_DEPTH));
         for name in [long, deep] {
             let bytes = archive(&[("SKILL.md", b"skill"), (&name, b"bad")]);
-            let temp = tempfile::tempdir().unwrap();
+            let temp = TempDir::new();
             assert!(extract_zip(&bytes, temp.path(), &SilentObserver).is_err());
             assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
         }
@@ -315,7 +316,7 @@ mod tests {
     #[test]
     fn refuses_existing_files_and_file_directory_collisions() {
         let bytes = archive(&[("SKILL.md", b"second")]);
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         std::fs::write(temp.path().join("SKILL.md"), b"first").unwrap();
         assert!(extract_zip(&bytes, temp.path(), &SilentObserver).is_err());
         assert_eq!(
@@ -327,7 +328,7 @@ mod tests {
             vec![("reference", b"a".as_slice()), ("reference/guide.md", b"b")],
             vec![("reference/guide.md", b"a".as_slice()), ("reference", b"b")],
         ] {
-            let temp = tempfile::tempdir().unwrap();
+            let temp = TempDir::new();
             assert!(extract_zip(&archive(&entries), temp.path(), &SilentObserver).is_err());
         }
     }
@@ -339,7 +340,7 @@ mod tests {
         bytes[local + 22..local + 26].copy_from_slice(&10u32.to_le_bytes());
         let central = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
         bytes[central + 24..central + 28].copy_from_slice(&10u32.to_le_bytes());
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         assert!(extract_zip_with_limits(&bytes, temp.path(), 100, 10, &SilentObserver).is_err());
         let written = std::fs::metadata(temp.path().join("SKILL.md"))
             .map(|metadata| metadata.len())

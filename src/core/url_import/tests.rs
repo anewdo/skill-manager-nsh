@@ -8,12 +8,13 @@ use crate::core::central_repo::CentralRepo;
 use crate::core::error::ErrorCode;
 use crate::core::local_import::common::{ImportStatus, LocalImportReport};
 use crate::core::model::{OperationKind, ProxySettings};
+use crate::core::network::NetworkSettings;
 use crate::core::operations::OperationQueue;
 use crate::core::sources::common::SilentObserver;
 use crate::core::sources::common::download;
 use crate::core::sources::github::input;
 use crate::core::store::Store;
-use crate::core::test_support::wait_terminal;
+use crate::core::test_support::{TempDir, wait_terminal};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -40,8 +41,8 @@ fn write(root: &Path, path: &str, name: &str, body: &str) {
     .unwrap();
 }
 
-fn fixture() -> (tempfile::TempDir, String) {
-    let fixture = tempfile::tempdir().unwrap();
+fn fixture() -> (TempDir, String) {
+    let fixture = TempDir::new();
     git(fixture.path(), &["init", "-b", "main"]);
     git(
         fixture.path(),
@@ -62,8 +63,8 @@ fn fixture() -> (tempfile::TempDir, String) {
     (fixture, url)
 }
 
-fn setup() -> (tempfile::TempDir, CentralRepo, Arc<Store>) {
-    let temp = tempfile::tempdir().unwrap();
+fn setup() -> (TempDir, CentralRepo, Arc<Store>) {
+    let temp = TempDir::new();
     let repo = CentralRepo::new(temp.path().join("library"));
     let store = Arc::new(Store::open(&repo).unwrap());
     (temp, repo, store)
@@ -82,7 +83,7 @@ fn discover(
             store,
             &input::parse(input).unwrap(),
             url,
-            &ProxySettings::default(),
+            &NetworkSettings::default(),
         )
         .unwrap()
 }
@@ -251,19 +252,19 @@ fn materialization_fetches_the_selected_skill_and_reports_transfer_progress() {
     }
     git(remote.path(), &["add", "."]);
     git(remote.path(), &["commit", "-m", "payloads"]);
-    let staging = tempfile::tempdir().unwrap();
-    let proxy = ProxySettings::default();
+    let staging = TempDir::new();
+    let network = NetworkSettings::default();
     let (snapshot, _) = RepositorySnapshot::discover(
         staging.path(),
         &input::parse("a/b").unwrap(),
         &url,
-        &proxy,
+        &network,
         &SilentObserver,
     )
     .unwrap();
     let progress = Progress::default();
     snapshot
-        .materialize(&["skills/one".into()], &proxy, &progress)
+        .materialize(&["skills/one".into()], &network.proxy, &progress)
         .unwrap();
     assert!(snapshot.checkout.join("skills/one/payload.txt").is_file());
     assert!(!snapshot.checkout.join("skills/two").exists());
@@ -284,7 +285,7 @@ fn an_earlier_discovery_request_cannot_replace_the_current_session() {
     let earlier = imports.begin();
     let current = discover(&imports, &repo, &store, &url, "a/b");
     let error = imports
-        .discover(&repo, &store, "a/b", &ProxySettings::default(), earlier)
+        .discover(&repo, &store, "a/b", &NetworkSettings::default(), earlier)
         .unwrap_err();
     assert_eq!(error.details.unwrap()["reason"], "discovery_expired");
     assert_eq!(imports.snapshot().unwrap().session_id, current.session_id);
@@ -376,7 +377,7 @@ fn invalid_metadata_empty_scopes_and_missing_paths_remain_distinct() {
                 &store,
                 &input::parse(address).unwrap(),
                 &url,
-                &ProxySettings::default(),
+                &NetworkSettings::default(),
             )
             .unwrap_err();
         assert_eq!(error.details.unwrap()["reason"], reason);
@@ -515,14 +516,16 @@ fn url_download_follows_saved_ref_after_default_branch_switch() {
     git(remote.path(), &["add", "."]);
     git(remote.path(), &["commit", "-m", "next-update"]);
     source.url = Some(url);
-    let downloaded = download(&repo, &source, &ProxySettings::default(), &SilentObserver).unwrap();
+    let downloaded =
+        download(&repo, &source, &NetworkSettings::default(), &SilentObserver).unwrap();
     assert!(
         fs::read_to_string(downloaded.skill_root.join("SKILL.md"))
             .unwrap()
             .contains("main-update")
     );
     source.git_ref = None;
-    let downloaded = download(&repo, &source, &ProxySettings::default(), &SilentObserver).unwrap();
+    let downloaded =
+        download(&repo, &source, &NetworkSettings::default(), &SilentObserver).unwrap();
     assert!(
         fs::read_to_string(downloaded.skill_root.join("SKILL.md"))
             .unwrap()
@@ -565,7 +568,7 @@ fn manual_update_checks_without_replacing_files_and_protects_local_changes() {
         download(
             &repo,
             &transport,
-            &ProxySettings::default(),
+            &NetworkSettings::default(),
             &SilentObserver,
         )
     })
@@ -592,7 +595,7 @@ fn manual_update_checks_without_replacing_files_and_protects_local_changes() {
             download(
                 &repo,
                 &transport,
-                &ProxySettings::default(),
+                &NetworkSettings::default(),
                 &SilentObserver,
             )
         },

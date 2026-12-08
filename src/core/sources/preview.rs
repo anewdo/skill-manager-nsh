@@ -11,7 +11,8 @@ use super::common::{DownloadedSkill, SilentObserver, canonical_source, download}
 use crate::core::central_repo::CentralRepo;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::metadata::parse_skill_md_content;
-use crate::core::model::{ProxySettings, SkillSource, SourceType};
+use crate::core::model::{SkillSource, SourceType};
+use crate::core::network::NetworkSettings;
 use crate::core::store::Store;
 
 const MAX_SKILL_MD_BYTES: u64 = 1024 * 1024;
@@ -118,14 +119,14 @@ pub fn load(
     store: &Store,
     repo: &CentralRepo,
     source: SkillSource,
-    proxy: &ProxySettings,
+    network: &NetworkSettings,
 ) -> Result<SkillPreview> {
     let source = canonical_source(source)?;
     if let Some(preview) = local_preview(store, repo, &source)? {
         return Ok(preview);
     }
     cached_or_fetch(cache, source, |source| {
-        let downloaded = download(repo, source, proxy, &SilentObserver)?;
+        let downloaded = download(repo, source, network, &SilentObserver)?;
         from_downloaded(source.clone(), downloaded)
     })
 }
@@ -224,10 +225,11 @@ mod tests {
     use crate::core::metadata::SkillCandidate;
     use crate::core::metadata::SkillMetadata;
     use crate::core::sources::{github::input, skills_sh};
+    use crate::core::test_support::TempDir;
 
     #[test]
     fn preview_reads_metadata_and_cleans_the_private_download() {
-        let staging = tempfile::tempdir().unwrap();
+        let staging = TempDir::new();
         let download = tempfile::tempdir_in(staging.path()).unwrap();
         let temp_path = download.path().to_path_buf();
         std::fs::write(
@@ -390,8 +392,8 @@ mod tests {
         assert!(cache.get(&skill_source("one").source_key).is_none());
     }
 
-    fn installed_fixture(source: SkillSource) -> (tempfile::TempDir, CentralRepo, Store) {
-        let temp = tempfile::tempdir().unwrap();
+    fn installed_fixture(source: SkillSource) -> (TempDir, CentralRepo, Store) {
+        let temp = TempDir::new();
         let repo = CentralRepo::new(temp.path().join("repo"));
         repo.ensure().unwrap();
         let root = repo.skills_root().join("demo");
@@ -436,7 +438,7 @@ mod tests {
             &store,
             &repo,
             source.clone(),
-            &ProxySettings::default(),
+            &NetworkSettings::default(),
         )
         .unwrap();
 
@@ -463,9 +465,12 @@ mod tests {
 
         let cache = PreviewCache::new();
         cache.insert(requested.source_key.clone(), sample_preview("stale-remote"));
-        let proxy = ProxySettings {
-            mode: crate::core::model::ProxyMode::Custom,
-            custom_url: Some("invalid://proxy".to_string()),
+        let proxy = NetworkSettings {
+            proxy: crate::core::model::ProxySettings {
+                mode: crate::core::model::ProxyMode::Custom,
+                custom_url: Some("invalid://proxy".to_string()),
+            },
+            ..NetworkSettings::default()
         };
         let preview = load(&cache, &store, &repo, requested.clone(), &proxy).unwrap();
         assert!(preview.skill_md.ends_with("# Local\n"));
@@ -508,7 +513,7 @@ mod tests {
 
     #[test]
     fn uninstalled_skills_have_no_local_preview() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         let repo = CentralRepo::new(temp.path().join("repo"));
         repo.ensure().unwrap();
 

@@ -54,7 +54,7 @@ impl AppNative {
                 &state.repo,
                 &state.store,
                 &input,
-                &state.store.settings()?.proxy,
+                &state.store.settings()?.network(),
                 request,
             )
         })
@@ -249,8 +249,9 @@ impl AppNative {
         })?;
         run_json(move || {
             let state = app_state()?;
-            let proxy = state.store.settings()?.proxy;
-            let preview = preview::load(&state.preview, &state.store, &state.repo, source, &proxy)?;
+            let network = state.store.settings()?.network();
+            let preview =
+                preview::load(&state.preview, &state.store, &state.repo, source, &network)?;
             Ok(preview)
         })
         .await
@@ -274,12 +275,12 @@ impl AppNative {
         let state = app_state().map_err(js_error)?;
         let id = operations()
             .enqueue_with_label(OperationKind::Install, Some(label), move |context| {
-                let proxy = state.store.settings()?.proxy;
+                let network = state.store.settings()?.network();
                 library::install::install_from_source(
                     &state.repo,
                     &state.store,
                     source,
-                    &proxy,
+                    &network,
                     &context,
                 )
             })
@@ -628,8 +629,8 @@ impl AppNative {
         let state = app_state().map_err(js_error)?;
         let operation = operations()
             .enqueue(OperationKind::CheckUpdates, move |context| {
-                let proxy = state.store.settings()?.proxy;
-                library::update::check_updates(&state.repo, &state.store, &ids, &proxy, &context)
+                let network = state.store.settings()?.network();
+                library::update::check_updates(&state.repo, &state.store, &ids, &network, &context)
             })
             .map_err(js_error)?;
         to_json(operation)
@@ -644,13 +645,13 @@ impl AppNative {
         let state = app_state().map_err(js_error)?;
         let operation = operations()
             .enqueue(OperationKind::ApplyUpdate, move |context| {
-                let proxy = state.store.settings()?.proxy;
+                let network = state.store.settings()?.network();
                 library::update::apply_update(
                     &state.repo,
                     &state.store,
                     &id,
                     policy,
-                    &proxy,
+                    &network,
                     &context,
                 )
             })

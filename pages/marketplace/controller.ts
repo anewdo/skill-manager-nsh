@@ -22,6 +22,7 @@ export type MarketplaceController = ReturnType<typeof createMarketplaceControlle
 
 /** The marketplace page's state: the ranking or search shown, and the preview open. */
 export function createMarketplaceController(store: AppStore) {
+  const text = store.text;
   const kind = signal<LeaderboardKind>("all_time");
   const query = signal("");
   const appliedQuery = signal("");
@@ -44,6 +45,7 @@ export function createMarketplaceController(store: AppStore) {
   const installed = computed(() => installedLineages(store.skills()));
   const filtered = computed(() => filterBySource(entries() ?? [], sourceFilter()));
   const searching = computed(() => appliedQuery() !== "");
+  const showAvatars = computed(() => store.settings()?.show_market_avatars !== false);
 
   let loadSequence = 0;
   let previewSequence = 0;
@@ -135,7 +137,19 @@ export function createMarketplaceController(store: AppStore) {
 
   /** Whether the entry's card holds the avatar's place: a GitHub owner, avatars turned on. */
   function hasAvatar(entry: MarketplaceSkill): boolean {
-    return store.settings()?.show_market_avatars !== false && githubOwner(entry) !== null;
+    return showAvatars() && githubOwner(entry) !== null;
+  }
+
+  /** Turns the owner avatars on the cards on or off, saved app-wide. */
+  async function setShowAvatars(value: boolean): Promise<void> {
+    try {
+      await store.saveSettings({ show_market_avatars: value });
+    } catch (error) {
+      store.notify(
+        "error",
+        `${text("settings.saveFailed")}: ${store.errorText(toAppError(error))}`,
+      );
+    }
   }
 
   /** The GitHub avatar of the entry's owner, null when its image failed to load. */
@@ -249,6 +263,8 @@ export function createMarketplaceController(store: AppStore) {
     status,
     install,
     hasAvatar,
+    showAvatars,
+    setShowAvatars,
     avatarUrl,
     avatarFailed,
     scrolled,

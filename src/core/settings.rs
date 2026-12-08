@@ -1,11 +1,13 @@
 use super::error::Result;
 use super::http;
 use super::model::{Settings, SettingsPatch};
+use super::network;
 use super::store::Store;
 
 pub fn update(store: &Store, patch: SettingsPatch) -> Result<Settings> {
     let mut updated = patch.apply_to(&store.settings()?);
     updated.proxy = http::normalize_proxy(&updated.proxy)?;
+    updated.github_mirror = network::normalize_github_mirror(&updated.github_mirror)?;
     store.save_settings(&updated)?;
     Ok(updated)
 }

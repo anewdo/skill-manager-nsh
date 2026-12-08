@@ -92,14 +92,6 @@ export function SettingsPage(props: { store: AppStore }) {
                   testID="settings-theme"
                 />
               </SettingRow>
-              <SettingRow label={text("settings.showMarketAvatars")}>
-                <Switch
-                  checked={c.showMarketAvatars()}
-                  label={text("settings.showMarketAvatars")}
-                  onChange={(checked) => void c.setShowMarketAvatars(checked)}
-                  testID="settings-show-avatars"
-                />
-              </SettingRow>
             </Section>
 
             <Section icon="globe" title={text("settings.proxy.title")}>
@@ -127,6 +119,37 @@ export function SettingsPage(props: { store: AppStore }) {
                       />
                       <Label variant="caption" tone="muted">
                         {text("settings.proxy.urlHint")}
+                      </Label>
+                    </View>
+                  </SettingRow>
+                )}
+              </If>
+              <SettingRow
+                label={text("settings.mirror.title")}
+                hint={text("settings.mirror.hint")}
+              >
+                <Switch
+                  checked={c.mirrorEnabled()}
+                  label={text("settings.mirror.title")}
+                  onChange={(checked) => void c.setMirrorEnabled(checked)}
+                  testID="settings-github-mirror"
+                />
+              </SettingRow>
+              <If when={c.mirrorEnabled()}>
+                {() => (
+                  <SettingRow label={text("settings.mirror.url")}>
+                    <View class="w-[320px] gap-1">
+                      <TextField
+                        class="w-full"
+                        value={c.mirrorUrl()}
+                        placeholder={text("settings.mirror.urlPlaceholder")}
+                        onChange={c.editMirrorUrl}
+                        onBlur={() => void c.saveMirrorUrl()}
+                        onSubmit={() => void c.saveMirrorUrl()}
+                        testID="settings-github-mirror-url"
+                      />
+                      <Label variant="caption" tone="muted">
+                        {text("settings.mirror.urlHint")}
                       </Label>
                     </View>
                   </SettingRow>
@@ -185,7 +208,7 @@ export function SettingsPage(props: { store: AppStore }) {
               </SettingRow>
             </Section>
 
-            <Section icon="folder" title={text("settings.data.title")}>
+            <Section icon="database" title={text("settings.data.title")}>
               <SettingRow
                 label={text("settings.sync.mode")}
                 hint={text("settings.sync.hint")}

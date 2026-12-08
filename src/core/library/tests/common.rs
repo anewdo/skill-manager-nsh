@@ -2,7 +2,7 @@ pub(super) use std::fs;
 use std::path::{Path, PathBuf};
 pub(super) use std::sync::Arc;
 
-use tempfile::TempDir;
+use crate::core::test_support::TempDir;
 
 pub(super) use crate::core::central_repo::CentralRepo;
 pub(super) use crate::core::content_identity::content_hash;
@@ -10,8 +10,7 @@ pub(super) use crate::core::error::{AppError, ErrorCode};
 use crate::core::library::common::last_component;
 use crate::core::metadata::{SkillCandidate, SkillMetadata};
 pub(super) use crate::core::model::{
-    DeleteReport, InstalledSkill, LocalState, ProxySettings, SkillSource, UpdateConflictPolicy,
-    UpdateState,
+    DeleteReport, InstalledSkill, LocalState, SkillSource, UpdateConflictPolicy, UpdateState,
 };
 use crate::core::naming::root_key;
 pub(super) use crate::core::sources::common::DownloadedSkill;
@@ -19,7 +18,7 @@ use crate::core::sources::skills_sh;
 pub(super) use crate::core::store::Store;
 
 pub(super) fn setup() -> (TempDir, CentralRepo, Arc<Store>) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = TempDir::new();
     let repo = CentralRepo::new(temp.path().join("repo"));
     let store = Arc::new(Store::open(&repo).unwrap());
     (temp, repo, store)

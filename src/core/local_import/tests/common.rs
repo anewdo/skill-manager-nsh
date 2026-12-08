@@ -3,7 +3,7 @@ pub(super) use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 pub(super) use std::sync::Arc;
 
-use tempfile::TempDir;
+use crate::core::test_support::TempDir;
 pub(super) use zip::write::SimpleFileOptions;
 
 pub(super) use crate::core::central_repo::CentralRepo;
@@ -19,7 +19,7 @@ pub(super) use crate::core::store::Store;
 pub(super) use crate::core::test_support::wait_terminal;
 
 pub(super) fn setup() -> (TempDir, CentralRepo, Arc<Store>, LocalImports) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = TempDir::new();
     let repo = CentralRepo::new(temp.path().join("central"));
     let store = Arc::new(Store::open(&repo).unwrap());
     (temp, repo, store, LocalImports::default())

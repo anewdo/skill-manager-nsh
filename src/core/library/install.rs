@@ -13,10 +13,9 @@ use super::common::{
 use crate::core::central_repo::CentralRepo;
 use crate::core::content_identity::{content_hash, files_identical};
 use crate::core::error::{AppError, ErrorCode, Result};
-use crate::core::model::{
-    InstalledSkill, LocalState, OperationProgress, ProxySettings, SkillSource, UpdateState,
-};
+use crate::core::model::{InstalledSkill, LocalState, OperationProgress, SkillSource, UpdateState};
 use crate::core::naming::{allocate_name, root_key};
+use crate::core::network::NetworkSettings;
 use crate::core::operations::OperationContext;
 use crate::core::sources::common::{DownloadedSkill, canonical_source, download};
 use crate::core::sources::github::common::GitVerification;
@@ -41,7 +40,7 @@ pub fn install_from_source(
     repo: &CentralRepo,
     store: &Store,
     source: SkillSource,
-    proxy: &ProxySettings,
+    network: &NetworkSettings,
     context: &OperationContext,
 ) -> Result<InstallOutcome> {
     let source = canonical_source(source)?;
@@ -49,7 +48,7 @@ pub fn install_from_source(
         repo,
         store,
         source.clone(),
-        || download(repo, &source, proxy, context),
+        || download(repo, &source, network, context),
         context,
     )?;
     Ok(InstallOutcome {

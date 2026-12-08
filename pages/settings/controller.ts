@@ -23,7 +23,8 @@ export function createSettingsController(store: AppStore) {
   const deployMode = signal<DeployMode>("link");
   const proxyMode = signal<ProxyMode>("system");
   const customUrl = signal("");
-  const showMarketAvatars = signal(true);
+  const mirrorEnabled = signal(false);
+  const mirrorUrl = signal("");
   const saveError = signal<string | null>(null);
 
   const dataDir = signal<string | null>(null);
@@ -44,7 +45,8 @@ export function createSettingsController(store: AppStore) {
     deployMode.set(current.deploy_mode);
     proxyMode.set(current.proxy.mode);
     customUrl.set(current.proxy.custom_url ?? "");
-    showMarketAvatars.set(current.show_market_avatars);
+    mirrorEnabled.set(current.github_mirror.enabled);
+    mirrorUrl.set(current.github_mirror.url);
   });
 
   async function persist(patch: SettingsPatch): Promise<boolean> {
@@ -71,14 +73,6 @@ export function createSettingsController(store: AppStore) {
     theme.set(value);
     if (!(await persist({ theme: value }))) {
       theme.set(previous);
-    }
-  }
-
-  async function setShowMarketAvatars(value: boolean): Promise<void> {
-    const previous = showMarketAvatars();
-    showMarketAvatars.set(value);
-    if (!(await persist({ show_market_avatars: value }))) {
-      showMarketAvatars.set(previous);
     }
   }
 
@@ -144,6 +138,35 @@ export function createSettingsController(store: AppStore) {
     }
   }
 
+  async function setMirrorEnabled(value: boolean): Promise<void> {
+    const previous = mirrorEnabled();
+    mirrorEnabled.set(value);
+    saveError.set(null);
+    if (!(await persist({ github_mirror: { enabled: value } }))) {
+      mirrorEnabled.set(previous);
+    }
+  }
+
+  function editMirrorUrl(value: string): void {
+    mirrorUrl.set(value);
+    saveError.set(null);
+  }
+
+  /** Saves the mirror domain when it differs from the saved one. */
+  async function saveMirrorUrl(): Promise<boolean> {
+    const url = mirrorUrl().trim();
+    if (url === "") {
+      saveError.set(text("settings.mirror.required"));
+      return false;
+    }
+    const saved = store.settings()?.github_mirror;
+    const normalized = url.includes("://") ? url : `https://${url}`;
+    if (saved?.url === normalized.replace(/\/+$/, "")) {
+      return true;
+    }
+    return await persist({ github_mirror: { url } });
+  }
+
   async function loadDataDirectory(): Promise<void> {
     dataDirError.set(null);
     try {
@@ -161,16 +184,19 @@ export function createSettingsController(store: AppStore) {
     deployMode,
     proxyMode,
     customUrl,
-    showMarketAvatars,
+    mirrorEnabled,
+    mirrorUrl,
     saveError,
     dismissSaveError: () => saveError.set(null),
     setLanguage,
     setTheme,
     setDeployMode,
-    setShowMarketAvatars,
     setProxyMode,
     editCustomUrl,
     saveCustomUrl,
+    setMirrorEnabled,
+    editMirrorUrl,
+    saveMirrorUrl,
     testBusy,
     testChecks,
     testError,

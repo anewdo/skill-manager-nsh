@@ -12,6 +12,7 @@ pub mod metadata;
 pub mod migrations;
 pub mod model;
 pub mod naming;
+pub mod network;
 pub mod operations;
 pub mod settings;
 pub(crate) mod skill_path;

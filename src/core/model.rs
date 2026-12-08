@@ -393,11 +393,30 @@ pub struct ProxySettings {
     pub custom_url: Option<String>,
 }
 
+/// A prefix proxy placed in front of GitHub URLs, such as
+/// `https://gh-proxy.com/https://github.com/owner/repo.git`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubMirror {
+    pub enabled: bool,
+    pub url: String,
+}
+
+impl Default for GithubMirror {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: "https://gh-proxy.com".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub language: Language,
     pub theme: Theme,
     pub proxy: ProxySettings,
+    #[serde(default)]
+    pub github_mirror: GithubMirror,
     #[serde(default = "show_market_avatars_default")]
     pub show_market_avatars: bool,
     /// Agents the user hid from the navigation; display only.
@@ -425,6 +444,7 @@ impl Default for Settings {
             language: Language::default(),
             theme: Theme::default(),
             proxy: ProxySettings::default(),
+            github_mirror: GithubMirror::default(),
             show_market_avatars: show_market_avatars_default(),
             hidden_agents: Vec::new(),
             agent_order: Vec::new(),
@@ -442,6 +462,14 @@ pub struct ProxyPatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct GithubMirrorPatch {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct SettingsPatch {
     #[serde(default)]
     pub language: Option<Language>,
@@ -449,6 +477,8 @@ pub struct SettingsPatch {
     pub theme: Option<Theme>,
     #[serde(default)]
     pub proxy: Option<ProxyPatch>,
+    #[serde(default)]
+    pub github_mirror: Option<GithubMirrorPatch>,
     #[serde(default)]
     pub show_market_avatars: Option<bool>,
     #[serde(default)]
@@ -466,10 +496,20 @@ impl SettingsPatch {
             },
             None => current.proxy.clone(),
         };
+        let github_mirror = match self.github_mirror {
+            Some(patch) => GithubMirror {
+                enabled: patch.enabled.unwrap_or(current.github_mirror.enabled),
+                url: patch
+                    .url
+                    .unwrap_or_else(|| current.github_mirror.url.clone()),
+            },
+            None => current.github_mirror.clone(),
+        };
         Settings {
             language: self.language.unwrap_or(current.language),
             theme: self.theme.unwrap_or(current.theme),
             proxy,
+            github_mirror,
             show_market_avatars: self
                 .show_market_avatars
                 .unwrap_or(current.show_market_avatars),

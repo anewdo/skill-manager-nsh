@@ -12,17 +12,15 @@ use crate::core::model::{
     SourceType, UpdateState,
 };
 use crate::core::store::Store;
+use crate::core::test_support::TempDir;
 
-fn context() -> (tempfile::TempDir, CentralRepo, Store, std::path::PathBuf) {
+fn context() -> (TempDir, CentralRepo, Store, std::path::PathBuf) {
     let base = std::env::current_dir()
         .unwrap()
         .join("temp")
         .join("agents-tests");
     fs::create_dir_all(&base).unwrap();
-    let temp = tempfile::Builder::new()
-        .prefix("agents-")
-        .tempdir_in(&base)
-        .unwrap();
+    let temp = TempDir::in_dir(&base, "agents-");
     let repo = CentralRepo::new(temp.path().join("data"));
     repo.ensure().unwrap();
     let store = Store::open(&repo).unwrap();
@@ -144,7 +142,7 @@ fn detection_reads_the_home_and_creates_nothing() {
 
 #[test]
 fn visibility_persists_without_touching_agent_records() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = TempDir::new();
     let database = temp.path().join("app.db");
     let home = temp.path().join("home");
     fs::create_dir_all(&home).unwrap();
@@ -404,7 +402,7 @@ fn built_in_agents_expose_their_project_workspace() {
 
 #[test]
 fn global_path_input_expands_home_and_normalizes_separators() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = TempDir::new();
     let home = temp.path().join("home");
     let expected = home.join("skills");
 
@@ -432,7 +430,7 @@ fn global_path_input_expands_home_and_normalizes_separators() {
 
 #[test]
 fn global_path_input_rejects_what_it_cannot_pin_down() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = TempDir::new();
     let home = temp.path().join("home");
 
     for input in [
@@ -456,7 +454,7 @@ fn global_path_input_rejects_what_it_cannot_pin_down() {
 #[cfg(windows)]
 #[test]
 fn unc_paths_keep_both_leading_backslashes() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = TempDir::new();
     let parsed = paths::parse_global_path(r"\\server\share\skills\", temp.path()).unwrap();
 
     assert_eq!(display(&parsed), r"\\server\share\skills");

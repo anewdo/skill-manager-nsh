@@ -113,7 +113,7 @@ fn check_updates_is_cancelled_before_any_download() {
         &repo,
         &store,
         &ids,
-        &ProxySettings::default(),
+        &crate::core::network::NetworkSettings::default(),
         &crate::core::operations::test_context(true),
     )
     .unwrap_err();

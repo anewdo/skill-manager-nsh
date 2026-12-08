@@ -1001,6 +1001,7 @@ mod tests {
     use super::*;
     use crate::core::error::ErrorCode;
     use crate::core::model::{SourceType, Theme};
+    use crate::core::test_support::TempDir;
 
     fn skill(id: &str, root_key: &str, source_key: Option<&str>) -> InstalledSkill {
         InstalledSkill {
@@ -1064,7 +1065,7 @@ mod tests {
 
     #[test]
     fn settings_default_and_survive_reopening() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         let path = temp.path().join("skills-manager.db");
         {
             let store = Store::open_database(&path).unwrap();

@@ -12,6 +12,7 @@ import {
   PageTabs,
   Segmented,
   Spinner,
+  Switch,
   TextField,
   Toolbar,
 } from "../../components/ui";
@@ -139,6 +140,18 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
                 testID="marketplace-source"
               />
               <View class="flex-1" />
+              <View class="flex-row items-center gap-2">
+                <Label variant="caption" tone="muted">
+                  {text("marketplace.showAvatars")}
+                </Label>
+                <Switch
+                  size="sm"
+                  checked={c.showAvatars()}
+                  label={text("marketplace.showAvatars")}
+                  onChange={(checked) => void c.setShowAvatars(checked)}
+                  testID="marketplace-show-avatars"
+                />
+              </View>
               <If when={c.loading() && c.entries() !== null}>{() => <Spinner />}</If>
             </Toolbar>
 

@@ -125,10 +125,11 @@ pub fn resolve_within(base: &Path, relative: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::test_support::TempDir;
 
     #[test]
     fn creates_only_the_independent_repository_layout() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         let sentinel = temp.path().join(".skills-manager");
         fs::write(&sentinel, b"do not touch").unwrap();
         let repo = CentralRepo::new(temp.path().join(".skills-manager-nsh"));
@@ -147,7 +148,7 @@ mod tests {
 
     #[test]
     fn rejects_absolute_and_traversing_paths() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         for path in ["../escape", "a/../../escape", ".", "a/./b", "/absolute"] {
             assert!(
                 resolve_within(temp.path(), path).is_err(),
@@ -160,7 +161,7 @@ mod tests {
 
     #[test]
     fn resolves_normal_nested_paths() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         let path = resolve_within(temp.path(), "@owner/repo/skill").unwrap();
         assert_eq!(path, temp.path().join("@owner/repo/skill"));
     }
@@ -168,8 +169,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn rejects_symlink_ancestors() {
-        let temp = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
+        let outside = TempDir::new();
         std::os::unix::fs::symlink(outside.path(), temp.path().join("linked")).unwrap();
 
         let error = resolve_within(temp.path(), "linked/skill").unwrap_err();

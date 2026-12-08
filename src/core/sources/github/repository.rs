@@ -5,6 +5,7 @@ use super::process::{git_error, run_git, run_git_with_input};
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::metadata::{SkillMetadata, parse_skill_md_content};
 use crate::core::model::{ProxySettings, SkillSource};
+use crate::core::network::NetworkSettings;
 use crate::core::sources::common::{DownloadObserver, DownloadProgress, DownloadedSkill};
 
 const MAX_SKILL_MD_BYTES: usize = 1024 * 1024;
@@ -19,7 +20,7 @@ pub(super) struct SkillTreeEntry {
 
 pub fn download(
     source: &SkillSource,
-    proxy: &ProxySettings,
+    network: &NetworkSettings,
     staging_dir: &Path,
     observer: &dyn DownloadObserver,
 ) -> Result<DownloadedSkill> {
@@ -27,12 +28,12 @@ pub fn download(
         .url
         .as_deref()
         .ok_or_else(|| AppError::invalid_input("GitHub source URL is required"))?;
-    let target = super::updates::resolve_target(url, source.git_ref.as_deref(), proxy, observer)?;
+    let target = super::updates::resolve_target(url, source.git_ref.as_deref(), network, observer)?;
     let mut snapshot = super::snapshot::RepositorySnapshot::fetch(
         staging_dir,
         url,
         &target.revision,
-        proxy,
+        network,
         observer,
     )?;
     snapshot.reference = target.reference;
@@ -44,11 +45,11 @@ pub fn download(
                 .marketplace_skill_id
                 .as_deref()
                 .ok_or_else(|| AppError::invalid_input("marketplace skill ID is required"))?,
-            proxy,
+            &network.proxy,
             observer,
         )?,
     };
-    prepare_download(&snapshot, &root, staging_dir, proxy, observer)
+    prepare_download(&snapshot, &root, staging_dir, &network.proxy, observer)
 }
 
 pub(crate) fn prepare_download(
@@ -77,14 +78,14 @@ pub(crate) fn prepare_download(
 fn download_repository(
     url: &str,
     subpath: &str,
-    proxy: &ProxySettings,
+    network: &NetworkSettings,
     staging_dir: &Path,
     observer: &dyn DownloadObserver,
 ) -> Result<DownloadedSkill> {
     let snapshot =
-        super::snapshot::RepositorySnapshot::fetch(staging_dir, url, "HEAD", proxy, observer)?;
-    let root = resolve_skill_root(&snapshot.checkout, subpath, proxy, observer)?;
-    prepare_download(&snapshot, &root, staging_dir, proxy, observer)
+        super::snapshot::RepositorySnapshot::fetch(staging_dir, url, "HEAD", network, observer)?;
+    let root = resolve_skill_root(&snapshot.checkout, subpath, &network.proxy, observer)?;
+    prepare_download(&snapshot, &root, staging_dir, &network.proxy, observer)
 }
 
 /// Finds the skill a marketplace entry names: skills.sh identifies a GitHub skill
@@ -379,6 +380,7 @@ mod tests {
 
     use super::*;
     use crate::core::sources::common::SilentObserver;
+    use crate::core::test_support::TempDir;
     use std::process::Command;
 
     fn git(repository: &Path, args: &[&str]) {
@@ -428,8 +430,8 @@ mod tests {
 
     #[test]
     fn sparse_checkout_resolves_only_the_requested_monorepo_target() {
-        let repository = tempfile::tempdir().unwrap();
-        let staging = tempfile::tempdir().unwrap();
+        let repository = TempDir::new();
+        let staging = TempDir::new();
         init_repository(repository.path());
         write_skill(repository.path(), "skills/one", "one");
         write_skill(repository.path(), "skills/two", "two");
@@ -438,7 +440,7 @@ mod tests {
         let downloaded = download_repository(
             &repository_url(repository.path()),
             "skills/one",
-            &ProxySettings::default(),
+            &NetworkSettings::default(),
             staging.path(),
             &SilentObserver,
         )
@@ -452,8 +454,8 @@ mod tests {
 
     #[test]
     fn resolves_a_marketplace_skill_name_to_its_differently_named_directory() {
-        let repository = tempfile::tempdir().unwrap();
-        let staging = tempfile::tempdir().unwrap();
+        let repository = TempDir::new();
+        let staging = TempDir::new();
         init_repository(repository.path());
         write_skill(repository.path(), "skills/find-skills", "find-skills");
         write_skill(repository.path(), "skills/other", "other");
@@ -462,7 +464,7 @@ mod tests {
         let downloaded = download_repository(
             &repository_url(repository.path()),
             "find-skills",
-            &ProxySettings::default(),
+            &NetworkSettings::default(),
             staging.path(),
             &SilentObserver,
         )
@@ -475,8 +477,8 @@ mod tests {
 
     #[test]
     fn resolves_a_skill_declared_at_the_repository_root() {
-        let repository = tempfile::tempdir().unwrap();
-        let staging = tempfile::tempdir().unwrap();
+        let repository = TempDir::new();
+        let staging = TempDir::new();
         init_repository(repository.path());
         write_skill(repository.path(), "", "root-skill");
         commit(repository.path());
@@ -484,7 +486,7 @@ mod tests {
         let downloaded = download_repository(
             &repository_url(repository.path()),
             "root-skill",
-            &ProxySettings::default(),
+            &NetworkSettings::default(),
             staging.path(),
             &SilentObserver,
         )
@@ -496,8 +498,8 @@ mod tests {
 
     #[test]
     fn reports_every_candidate_sharing_the_requested_skill_name() {
-        let repository = tempfile::tempdir().unwrap();
-        let staging = tempfile::tempdir().unwrap();
+        let repository = TempDir::new();
+        let staging = TempDir::new();
         init_repository(repository.path());
         write_skill(repository.path(), "a/duplicate", "duplicate");
         write_skill(repository.path(), "b/duplicate", "duplicate");
@@ -506,7 +508,7 @@ mod tests {
         let error = download_repository(
             &repository_url(repository.path()),
             "duplicate",
-            &ProxySettings::default(),
+            &NetworkSettings::default(),
             staging.path(),
             &SilentObserver,
         )
@@ -521,8 +523,8 @@ mod tests {
 
     #[test]
     fn rejects_repositories_without_the_requested_skill() {
-        let repository = tempfile::tempdir().unwrap();
-        let staging = tempfile::tempdir().unwrap();
+        let repository = TempDir::new();
+        let staging = TempDir::new();
         init_repository(repository.path());
         write_skill(repository.path(), "skills/present", "present");
         commit(repository.path());
@@ -530,7 +532,7 @@ mod tests {
         let error = download_repository(
             &repository_url(repository.path()),
             "absent",
-            &ProxySettings::default(),
+            &NetworkSettings::default(),
             staging.path(),
             &SilentObserver,
         )

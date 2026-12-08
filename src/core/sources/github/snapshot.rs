@@ -9,6 +9,7 @@ use super::repository::{list_skill_candidates, read_candidate_metadata};
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::metadata::SkillMetadata;
 use crate::core::model::ProxySettings;
+use crate::core::network::{self, NetworkSettings};
 use crate::core::skill_path::safe_relative_path;
 use crate::core::sources::common::DownloadObserver;
 
@@ -75,12 +76,13 @@ impl RepositorySnapshot {
         staging: &Path,
         input: &RepositoryInput,
         url: &str,
-        proxy: &ProxySettings,
+        network: &NetworkSettings,
         observer: &dyn DownloadObserver,
     ) -> Result<(Self, DiscoveredMetadata)> {
+        let remote_url = network::github_remote_url(network, url);
         let remote = run_git(
-            ["ls-remote", "--symref", "--", url].map(OsString::from),
-            proxy,
+            ["ls-remote", "--symref", "--", remote_url.as_str()].map(OsString::from),
+            &network.proxy,
             true,
             false,
             observer,
@@ -110,7 +112,7 @@ impl RepositorySnapshot {
             );
         }
         let (reference, root, single) = input::resolve(input, &refs, &default)?;
-        let snapshot = Self::fetch(staging, url, &reference, proxy, observer)?;
+        let snapshot = Self::fetch(staging, url, &reference, network, observer)?;
         let scope = if single {
             Some(if root.is_empty() {
                 "SKILL.md".to_string()
@@ -122,19 +124,21 @@ impl RepositorySnapshot {
         } else {
             Some(root.clone())
         };
-        let entries: Vec<_> =
-            list_skill_candidates(&snapshot.checkout, scope.as_deref(), proxy, observer)?
-                .into_iter()
-                .filter(|entry| {
-                    if single {
-                        entry.root == root
-                    } else {
-                        root.is_empty()
-                            || entry.root == root
-                            || entry.root.starts_with(&format!("{root}/"))
-                    }
-                })
-                .collect();
+        let entries: Vec<_> = list_skill_candidates(
+            &snapshot.checkout,
+            scope.as_deref(),
+            &network.proxy,
+            observer,
+        )?
+        .into_iter()
+        .filter(|entry| {
+            if single {
+                entry.root == root
+            } else {
+                root.is_empty() || entry.root == root || entry.root.starts_with(&format!("{root}/"))
+            }
+        })
+        .collect();
         if single && entries.is_empty() {
             return Err(AppError::new(
                 ErrorCode::NotFound,
@@ -146,7 +150,7 @@ impl RepositorySnapshot {
             let output = snapshot
                 .git(
                     &["cat-file", "-t", &format!("HEAD:{root}")],
-                    proxy,
+                    &network.proxy,
                     observer,
                 )
                 .map_err(|error| {
@@ -158,7 +162,8 @@ impl RepositorySnapshot {
                 ));
             }
         }
-        let metadata = read_candidate_metadata(&snapshot.checkout, &entries, proxy, observer)?;
+        let metadata =
+            read_candidate_metadata(&snapshot.checkout, &entries, &network.proxy, observer)?;
         let candidates = entries
             .into_iter()
             .zip(metadata)
@@ -171,7 +176,7 @@ impl RepositorySnapshot {
         staging: &Path,
         url: &str,
         reference: &str,
-        proxy: &ProxySettings,
+        network: &NetworkSettings,
         observer: &dyn DownloadObserver,
     ) -> Result<Self> {
         let temp = tempfile::Builder::new()
@@ -180,7 +185,7 @@ impl RepositorySnapshot {
         let checkout = temp.path().join("checkout");
         run_git(
             [OsString::from("init"), checkout.as_os_str().to_owned()],
-            proxy,
+            &network.proxy,
             false,
             false,
             observer,
@@ -191,15 +196,22 @@ impl RepositorySnapshot {
             reference: reference.to_string(),
             revision: String::new(),
         };
-        snapshot.git(&["remote", "add", "origin", url], proxy, observer)?;
+        // The mirror is written into the remote, so the blob fetches performed
+        // while materializing reuse it.
+        let remote = network::github_remote_url(network, url);
+        snapshot.git(
+            &["remote", "add", "origin", &remote],
+            &network.proxy,
+            observer,
+        )?;
         snapshot.git(
             &["config", "remote.origin.promisor", "true"],
-            proxy,
+            &network.proxy,
             observer,
         )?;
         snapshot.git(
             &["config", "remote.origin.partialclonefilter", "blob:none"],
-            proxy,
+            &network.proxy,
             observer,
         )?;
         snapshot.git(
@@ -212,14 +224,22 @@ impl RepositorySnapshot {
                 "origin",
                 reference,
             ],
-            proxy,
+            &network.proxy,
             observer,
         )?;
         snapshot.revision = snapshot
-            .git(&["rev-parse", "FETCH_HEAD^{commit}"], proxy, observer)?
+            .git(
+                &["rev-parse", "FETCH_HEAD^{commit}"],
+                &network.proxy,
+                observer,
+            )?
             .trim()
             .to_string();
-        snapshot.git(&["update-ref", "HEAD", &snapshot.revision], proxy, observer)?;
+        snapshot.git(
+            &["update-ref", "HEAD", &snapshot.revision],
+            &network.proxy,
+            observer,
+        )?;
         Ok(snapshot)
     }
 

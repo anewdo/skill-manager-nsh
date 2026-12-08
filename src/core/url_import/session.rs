@@ -11,6 +11,7 @@ use crate::core::local_import::common::{ImportStatus, LocalImportItem, LocalImpo
 use crate::core::local_import::staging::stage_skill;
 use crate::core::metadata::SkillMetadata;
 use crate::core::model::{OperationProgress, ProxySettings};
+use crate::core::network::NetworkSettings;
 use crate::core::operations::OperationContext;
 use crate::core::sources::common::{DownloadObserver, DownloadProgress};
 use crate::core::sources::github::{input, snapshot::RepositorySnapshot};
@@ -85,12 +86,12 @@ impl UrlImports {
         repo: &CentralRepo,
         store: &Store,
         raw: &str,
-        proxy: &ProxySettings,
+        network: &NetworkSettings,
         request: DiscoveryRequest,
     ) -> Result<UrlDiscovery> {
         let input = input::parse(raw)?;
         let url = format!("https://github.com/{}.git", input.repository);
-        self.discover_requested(repo, store, &input, &url, proxy, request)
+        self.discover_requested(repo, store, &input, &url, network, request)
     }
 
     #[cfg(test)]
@@ -100,9 +101,9 @@ impl UrlImports {
         store: &Store,
         input: &input::RepositoryInput,
         url: &str,
-        proxy: &ProxySettings,
+        network: &NetworkSettings,
     ) -> Result<UrlDiscovery> {
-        self.discover_requested(repo, store, input, url, proxy, self.begin())
+        self.discover_requested(repo, store, input, url, network, self.begin())
     }
 
     fn discover_requested(
@@ -111,7 +112,7 @@ impl UrlImports {
         store: &Store,
         input: &input::RepositoryInput,
         url: &str,
-        proxy: &ProxySettings,
+        network: &NetworkSettings,
         request: DiscoveryRequest,
     ) -> Result<UrlDiscovery> {
         let DiscoveryRequest {
@@ -123,7 +124,7 @@ impl UrlImports {
             &repo.staging_dir(),
             input,
             url,
-            proxy,
+            network,
             &DiscoveryObserver {
                 imports: self,
                 generation,

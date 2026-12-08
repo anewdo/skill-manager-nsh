@@ -15,8 +15,9 @@ use crate::core::deploy::service::{CopySyncFailure, ensure_copies_unmodified, re
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{
     BatchItemFailure, CheckUpdatesReport, InstalledSkill, LocalState, OperationProgress,
-    ProxySettings, SkillSource, SourceType, UpdateCheckItem, UpdateConflictPolicy, UpdateState,
+    SkillSource, SourceType, UpdateCheckItem, UpdateConflictPolicy, UpdateState,
 };
+use crate::core::network::NetworkSettings;
 use crate::core::operations::OperationContext;
 use crate::core::sources::common::{
     DownloadObserver, DownloadProgress, DownloadedSkill, canonical_source, download,
@@ -31,18 +32,18 @@ pub fn check_updates(
     repo: &CentralRepo,
     store: &Store,
     ids: &[String],
-    proxy: &ProxySettings,
+    network: &NetworkSettings,
     context: &OperationContext,
 ) -> Result<CheckUpdatesReport> {
     check_updates_with_transport(
         repo,
         store,
         ids,
-        proxy,
+        network,
         context,
         &mut GitRepositories {
             staging: &repo.staging_dir(),
-            proxy,
+            network,
         },
     )
 }
@@ -51,7 +52,7 @@ pub(crate) fn check_updates_with_transport(
     repo: &CentralRepo,
     store: &Store,
     ids: &[String],
-    proxy: &ProxySettings,
+    network: &NetworkSettings,
     context: &OperationContext,
     transport: &mut impl GitUpdateTransport,
 ) -> Result<CheckUpdatesReport> {
@@ -66,7 +67,7 @@ pub(crate) fn check_updates_with_transport(
                 let observer = CheckObserver { context, progress };
                 let source = remote_source(skill)?;
                 if source.source_type != SourceType::GitHub {
-                    return downloaded_content(skill, download(repo, &source, proxy, &observer)?);
+                    return downloaded_content(skill, download(repo, &source, network, &observer)?);
                 }
                 let target = snapshots.target(&source, transport, &observer)?;
                 let previous = store
@@ -83,8 +84,8 @@ pub(crate) fn check_updates_with_transport(
                     });
                 }
                 let snapshot = snapshots.snapshot(&target, transport, &observer)?;
-                let root = skill_root(snapshot, &source, proxy, &observer)?;
-                let identity = snapshot.identity(&root, proxy, &observer)?;
+                let root = skill_root(snapshot, &source, &network.proxy, &observer)?;
+                let identity = snapshot.identity(&root, &network.proxy, &observer)?;
                 if let Some(previous) = previous.filter(|previous| {
                     previous.identity.root == root && previous.identity.tree == identity.tree
                 }) {
@@ -285,7 +286,7 @@ pub fn apply_update(
     store: &Store,
     id: &str,
     policy: UpdateConflictPolicy,
-    proxy: &ProxySettings,
+    network: &NetworkSettings,
     context: &OperationContext,
 ) -> Result<InstalledSkill> {
     let skill = store.skill(id)?.ok_or_else(skill_not_found)?;
@@ -295,7 +296,7 @@ pub fn apply_update(
         store,
         id,
         policy,
-        || download(repo, &source, proxy, context),
+        || download(repo, &source, network, context),
         context,
     )
 }

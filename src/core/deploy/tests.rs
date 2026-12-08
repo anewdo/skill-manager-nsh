@@ -17,21 +17,21 @@ use crate::core::model::{
 };
 use crate::core::operations::{self, OperationQueue};
 use crate::core::store::Store;
+use crate::core::test_support::TempDir;
 
 struct Env {
-    _temp: tempfile::TempDir,
     repo: CentralRepo,
     store: Arc<Store>,
     home: PathBuf,
     agent: String,
     root: PathBuf,
+    // Dropped last: the SQLite handle must be closed before the directory is
+    // removed, otherwise Windows refuses to delete the database file.
+    _temp: TempDir,
 }
 
 fn env(mode: DeployMode) -> Env {
-    let temp = tempfile::Builder::new()
-        .prefix("deploy-test-")
-        .tempdir_in(project_temp())
-        .unwrap();
+    let temp = TempDir::in_dir(&project_temp(), "deploy-test-");
     let repo = CentralRepo::new(temp.path().join("data"));
     repo.ensure().unwrap();
     let store = Arc::new(Store::open(&repo).unwrap());
@@ -52,12 +52,12 @@ fn env(mode: DeployMode) -> Env {
         .unwrap();
 
     Env {
-        _temp: temp,
         repo,
         store,
         home,
         agent,
         root,
+        _temp: temp,
     }
 }
 
@@ -129,7 +129,7 @@ fn change_path(env: &Env, new_root: &Path) {
 
 #[test]
 fn baseline_covers_every_entry_including_empty_directories() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = TempDir::new();
     let root = temp.path().join("skill");
     fs::create_dir_all(root.join("empty")).unwrap();
     fs::create_dir_all(root.join(".hidden")).unwrap();
@@ -147,7 +147,7 @@ fn baseline_covers_every_entry_including_empty_directories() {
 
 #[test]
 fn baseline_compares_raw_bytes_so_newlines_and_binary_count() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = TempDir::new();
     let root = temp.path().join("skill");
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("note.txt"), b"first\r\nsecond\r\n").unwrap();
@@ -165,7 +165,7 @@ fn baseline_compares_raw_bytes_so_newlines_and_binary_count() {
 
 #[test]
 fn baseline_refuses_a_tree_that_gained_a_link() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = TempDir::new();
     let root = temp.path().join("skill");
     let target = temp.path().join("target");
     fs::create_dir_all(&root).unwrap();
@@ -814,7 +814,7 @@ fn deployment_writes_wait_for_the_local_lane() {
 
 #[test]
 fn classification_of_a_plain_directory_is_not_a_link() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = TempDir::new();
     let root = temp.path().join("skill");
     fs::create_dir_all(&root).unwrap();
     assert_eq!(authorize_entry(&root, &root), EntryState::RealDirectory);

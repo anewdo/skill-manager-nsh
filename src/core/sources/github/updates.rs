@@ -7,6 +7,7 @@ use super::repository::{prepare_download, resolve_skill_root};
 use super::snapshot::RepositorySnapshot;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{ProxySettings, SkillSource};
+use crate::core::network::{self, NetworkSettings};
 use crate::core::sources::common::{DownloadObserver, DownloadedSkill};
 
 #[derive(Debug, Clone)]
@@ -19,21 +20,23 @@ pub struct RemoteTarget {
 pub fn resolve_target(
     url: &str,
     reference: Option<&str>,
-    proxy: &ProxySettings,
+    network: &NetworkSettings,
     observer: &dyn DownloadObserver,
 ) -> Result<RemoteTarget> {
     let requested = reference.unwrap_or("HEAD");
+    let peeled_ref = format!("{requested}^{{}}");
+    let remote = network::github_remote_url(network, url);
     let output = run_git(
         [
             "ls-remote",
             "--symref",
             "--",
-            url,
+            remote.as_str(),
             requested,
-            &format!("{requested}^{{}}"),
+            peeled_ref.as_str(),
         ]
         .map(OsString::from),
-        proxy,
+        &network.proxy,
         true,
         false,
         observer,
@@ -53,7 +56,7 @@ pub fn resolve_target(
             } else {
                 revision = Some(value.to_string());
             }
-        } else if name == format!("{requested}^{{}}") {
+        } else if name == peeled_ref {
             peeled = Some(value.to_string());
         }
     }
@@ -90,7 +93,7 @@ pub trait GitUpdateTransport {
 
 pub struct GitRepositories<'a> {
     pub staging: &'a Path,
-    pub proxy: &'a ProxySettings,
+    pub network: &'a NetworkSettings,
 }
 
 impl GitUpdateTransport for GitRepositories<'_> {
@@ -105,7 +108,7 @@ impl GitUpdateTransport for GitRepositories<'_> {
                 .as_deref()
                 .expect("canonical Git source has a URL"),
             source.git_ref.as_deref(),
-            self.proxy,
+            self.network,
             observer,
         )
     }
@@ -119,7 +122,7 @@ impl GitUpdateTransport for GitRepositories<'_> {
             self.staging,
             &target.url,
             &target.revision,
-            self.proxy,
+            self.network,
             observer,
         )?;
         snapshot.reference = target.reference.clone();
@@ -132,7 +135,7 @@ impl GitUpdateTransport for GitRepositories<'_> {
         root: &str,
         observer: &dyn DownloadObserver,
     ) -> Result<DownloadedSkill> {
-        prepare_download(snapshot, root, self.staging, self.proxy, observer)
+        prepare_download(snapshot, root, self.staging, &self.network.proxy, observer)
     }
 }
 

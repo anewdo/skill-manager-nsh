@@ -6,6 +6,7 @@ use super::common::*;
 use crate::core::error::Result;
 use crate::core::library::update::{apply_update_with_download, check_updates_with_transport};
 use crate::core::model::CheckUpdatesReport;
+use crate::core::network::NetworkSettings;
 use crate::core::operations::{OperationContext, test_context};
 use crate::core::sources::common::DownloadObserver;
 use crate::core::sources::github::input;
@@ -13,6 +14,7 @@ use crate::core::sources::github::snapshot::RepositorySnapshot;
 use crate::core::sources::github::updates::{
     GitRepositories, GitUpdateTransport, RemoteTarget, resolve_target,
 };
+use crate::core::test_support::TempDir;
 
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -35,8 +37,8 @@ fn commit(root: &Path) -> String {
     git(root, &["rev-parse", "HEAD"])
 }
 
-fn fixture() -> tempfile::TempDir {
-    let temp = tempfile::tempdir().unwrap();
+fn fixture() -> TempDir {
+    let temp = TempDir::new();
     let root = temp.path();
     git(root, &["init", "-b", "main"]);
     git(root, &["config", "user.email", "tests@example.com"]);
@@ -79,7 +81,7 @@ impl<'a> ControlledGit<'a> {
             self.repo,
             store,
             &ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
-            &ProxySettings::default(),
+            &NetworkSettings::default(),
             self.context,
             self,
         )
@@ -101,7 +103,7 @@ impl GitUpdateTransport for ControlledGit<'_> {
         resolve_target(
             &url,
             source.git_ref.as_deref(),
-            &ProxySettings::default(),
+            &NetworkSettings::default(),
             observer,
         )
     }
@@ -116,7 +118,7 @@ impl GitUpdateTransport for ControlledGit<'_> {
         }
         let snapshot = GitRepositories {
             staging: &self.repo.staging_dir(),
-            proxy: &ProxySettings::default(),
+            network: &NetworkSettings::default(),
         }
         .fetch(target, observer)?;
         Ok(snapshot)
@@ -134,7 +136,7 @@ impl GitUpdateTransport for ControlledGit<'_> {
         }
         let downloaded = GitRepositories {
             staging: &self.repo.staging_dir(),
-            proxy: &ProxySettings::default(),
+            network: &NetworkSettings::default(),
         }
         .download(snapshot, root, observer)?;
         Ok(downloaded)

@@ -6,7 +6,8 @@ use super::{github, skills_sh, well_known};
 use crate::core::central_repo::CentralRepo;
 use crate::core::error::{AppError, Result};
 use crate::core::metadata::{SkillCandidate, SkillMetadata, relative_path};
-use crate::core::model::{ProxySettings, SkillSource, SourceType};
+use crate::core::model::{SkillSource, SourceType};
+use crate::core::network::NetworkSettings;
 use crate::core::operations::OperationContext;
 
 #[derive(Debug)]
@@ -73,14 +74,16 @@ impl DownloadObserver for SilentObserver {
 pub fn download(
     repo: &CentralRepo,
     source: &SkillSource,
-    proxy: &ProxySettings,
+    network: &NetworkSettings,
     observer: &dyn DownloadObserver,
 ) -> Result<DownloadedSkill> {
     match source.source_type {
         SourceType::GitHub => {
-            github::repository::download(source, proxy, &repo.staging_dir(), observer)
+            github::repository::download(source, network, &repo.staging_dir(), observer)
         }
-        SourceType::WellKnown => well_known::download(source, proxy, &repo.staging_dir(), observer),
+        SourceType::WellKnown => {
+            well_known::download(source, &network.proxy, &repo.staging_dir(), observer)
+        }
     }
 }
 

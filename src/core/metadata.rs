@@ -218,6 +218,7 @@ pub(crate) fn relative_path(root: &Path, path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::test_support::TempDir;
 
     fn write_skill(root: &Path, name: &str) {
         fs::create_dir_all(root).unwrap();
@@ -230,7 +231,7 @@ mod tests {
 
     #[test]
     fn parses_required_frontmatter_without_requiring_resource_directories() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         write_skill(temp.path(), "directory-independent-name");
 
         let metadata = parse_skill_md(temp.path()).unwrap();
@@ -241,7 +242,7 @@ mod tests {
 
     #[test]
     fn rejects_missing_or_malformed_required_fields() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         for content in [
             "# No frontmatter",
             "---\nname: valid-name\n---\n",
@@ -256,7 +257,7 @@ mod tests {
 
     #[test]
     fn discovers_valid_nested_candidates_and_skips_invalid_ones() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
         write_skill(&temp.path().join("z/last"), "last-skill");
         write_skill(&temp.path().join("a/first"), "first-skill");
         fs::create_dir_all(temp.path().join("invalid")).unwrap();
@@ -272,7 +273,7 @@ mod tests {
 
     #[test]
     fn single_candidate_reports_empty_and_ambiguous_results() {
-        let empty = tempfile::tempdir().unwrap();
+        let empty = TempDir::new();
         assert_eq!(
             discover_single(empty.path()).unwrap_err().code,
             ErrorCode::InvalidSkill
@@ -291,8 +292,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn discovery_rejects_symbolic_links() {
-        let temp = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
+        let temp = TempDir::new();
+        let outside = TempDir::new();
         std::os::unix::fs::symlink(outside.path(), temp.path().join("linked")).unwrap();
 
         assert_eq!(

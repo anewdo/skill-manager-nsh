@@ -158,6 +158,7 @@ fn relative_path(root: &Path, path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::test_support::TempDir;
 
     fn write(root: &Path, relative: &str, content: &[u8]) {
         let path = root.join(relative);
@@ -169,8 +170,8 @@ mod tests {
 
     #[test]
     fn identical_trees_have_deterministic_hashes() {
-        let left = tempfile::tempdir().unwrap();
-        let right = tempfile::tempdir().unwrap();
+        let left = TempDir::new();
+        let right = TempDir::new();
         for root in [left.path(), right.path()] {
             write(
                 root,
@@ -190,8 +191,8 @@ mod tests {
 
     #[test]
     fn text_eol_and_one_trailing_newline_do_not_change_identity() {
-        let left = tempfile::tempdir().unwrap();
-        let right = tempfile::tempdir().unwrap();
+        let left = TempDir::new();
+        let right = TempDir::new();
         write(left.path(), "SKILL.md", b"first\r\nsecond\r\n");
         write(right.path(), "SKILL.md", b"first\nsecond");
 
@@ -204,8 +205,8 @@ mod tests {
 
     #[test]
     fn extra_blank_lines_and_real_text_edits_still_change_identity() {
-        let left = tempfile::tempdir().unwrap();
-        let right = tempfile::tempdir().unwrap();
+        let left = TempDir::new();
+        let right = TempDir::new();
         write(left.path(), "SKILL.md", b"first\n\n");
         write(right.path(), "SKILL.md", b"first");
         assert_ne!(
@@ -220,8 +221,8 @@ mod tests {
 
     #[test]
     fn binary_eol_bytes_are_never_normalized() {
-        let left = tempfile::tempdir().unwrap();
-        let right = tempfile::tempdir().unwrap();
+        let left = TempDir::new();
+        let right = TempDir::new();
         write(left.path(), "blob.bin", b"\xff\r\n");
         write(right.path(), "blob.bin", b"\xff\n");
 
@@ -234,7 +235,7 @@ mod tests {
 
     #[test]
     fn additions_deletions_renames_and_empty_files_change_identity() {
-        let root = tempfile::tempdir().unwrap();
+        let root = TempDir::new();
         write(root.path(), "SKILL.md", b"skill");
         let baseline = content_hash(root.path()).unwrap();
 
@@ -258,7 +259,7 @@ mod tests {
 
     #[test]
     fn only_explicit_system_files_are_excluded() {
-        let root = tempfile::tempdir().unwrap();
+        let root = TempDir::new();
         write(root.path(), "SKILL.md", b"skill");
         let baseline = content_hash(root.path()).unwrap();
         for ignored in [".git/config", ".DS_Store", "nested/Thumbs.db"] {
@@ -272,8 +273,8 @@ mod tests {
 
     #[test]
     fn path_and_content_fields_are_length_framed() {
-        let left = tempfile::tempdir().unwrap();
-        let right = tempfile::tempdir().unwrap();
+        let left = TempDir::new();
+        let right = TempDir::new();
         write(left.path(), "ab", b"c");
         write(right.path(), "a", b"bc");
 
@@ -286,8 +287,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn identity_rejects_symbolic_links() {
-        let root = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
+        let root = TempDir::new();
+        let outside = TempDir::new();
         std::os::unix::fs::symlink(outside.path(), root.path().join("linked")).unwrap();
 
         assert_eq!(
