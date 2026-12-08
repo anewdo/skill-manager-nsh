@@ -15,6 +15,7 @@ import type { AppStore } from "../../store";
 import {
   agentByKey,
   applySnapshot,
+  countSkills,
   filterEntries,
   type AgentScans,
 } from "./model";
@@ -90,6 +91,7 @@ export function createAgentsController(store: AppStore) {
   });
   const entries = computed(() => snapshot()?.entries ?? []);
   const filtered = computed(() => filterEntries(entries(), query()));
+  const skillSummary = computed(() => countSkills(entries()));
   const busy = computed(() => {
     const key = store.selectedAgentKey();
     return key !== null && scanning().has(key);
@@ -537,6 +539,7 @@ export function createAgentsController(store: AppStore) {
     snapshot,
     entries,
     filtered,
+    skillSummary,
     busy,
     refresh,
     previewEntry,

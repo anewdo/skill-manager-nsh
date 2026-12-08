@@ -8,15 +8,13 @@ use serde::Serialize;
 
 use super::super::central_repo::CentralRepo;
 use super::super::error::{AppError, ErrorCode, Result};
-use super::super::metadata::parse_skill_md_content;
+use super::super::metadata::{parse_skill_md, parse_skill_md_content};
 use super::super::model::AgentDeploymentRecord;
 use super::super::store::Store;
 use super::common::{is_link, skill_manifest};
 use super::paths::{self, name_key, path_key};
 
 const MAX_ENTRIES: usize = 4096;
-/// Bounds the extra read when a folder without SKILL.md is inspected one level down.
-const MAX_CHILDREN_PER_FOLDER: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,7 +23,6 @@ pub enum AgentEntryKind {
     LibraryLink,
     ExternalLink,
     DanglingLink,
-    Folder,
     File,
     Error,
 }
@@ -47,9 +44,6 @@ pub struct AgentDirectoryEntry {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// Set for a Skill found one level below a wrapper folder: `wrapper/child`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub relative_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -156,14 +150,7 @@ pub fn scan(
             continue;
         }
         let path = item.path();
-        let mut found = classify_entry(
-            &name,
-            &path,
-            &library_paths,
-            &skill_names,
-            &deployments,
-            &mut snapshot.issues,
-        );
+        let mut found = classify_entry(&name, &path, &library_paths, &skill_names, &deployments);
         let remaining = MAX_ENTRIES - snapshot.entries.len();
         if found.len() > remaining {
             found.truncate(remaining);
@@ -185,15 +172,14 @@ pub fn scan(
 }
 
 /// A directory entry is only shown when it is a Skill, a link or a plain file.
-/// Real folders that hold no SKILL.md contribute at most one level of child
-/// Skills; a folder without any is dropped instead of being shown by its name.
+/// A folder is a Skill only when its own SKILL.md passes validation; any other
+/// folder is not part of the Skills root's contents and is left out.
 fn classify_entry(
     name: &str,
     path: &Path,
     library_paths: &HashMap<String, (String, String)>,
     skill_names: &HashMap<String, String>,
     deployments: &HashMap<String, AgentDeploymentRecord>,
-    issues: &mut Vec<AgentScanIssue>,
 ) -> Vec<AgentDirectoryEntry> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -205,7 +191,7 @@ fn classify_entry(
         classify_link(&mut entry, path, library_paths);
         vec![entry]
     } else if metadata.is_dir() {
-        classify_directory(name, path, issues)
+        classify_directory(name, path)
     } else if metadata.is_file() {
         let mut entry = base_entry(name, path);
         entry.kind = AgentEntryKind::File;
@@ -214,12 +200,9 @@ fn classify_entry(
         vec![error_entry(name, path, "unsupported file type")]
     };
 
-    // Deployment records name a directory directly under the Skills root, so a
-    // nested child Skill must not inherit a record that happens to share a name.
+    // Deployment records name a directory directly under the Skills root, which
+    // is the only place a scanned entry can come from.
     for entry in &mut entries {
-        if entry.relative_path.is_some() {
-            continue;
-        }
         if let Some(deployment) = deployments.get(&name_key(&entry.name)) {
             entry.managed = true;
             entry.skill_id = Some(deployment.skill_id.clone());
@@ -231,67 +214,15 @@ fn classify_entry(
     entries
 }
 
-fn classify_directory(
-    name: &str,
-    path: &Path,
-    issues: &mut Vec<AgentScanIssue>,
-) -> Vec<AgentDirectoryEntry> {
-    if skill_manifest(path).is_some() {
-        let mut entry = base_entry(name, path);
-        entry.kind = AgentEntryKind::Skill;
-        entry.previewable = true;
-        entry.description = manifest_description(path);
-        return vec![entry];
-    }
-
-    // At most one more level: wrapper folders such as `skills/<bundle>/<skill>`.
-    let children = match fs::read_dir(path) {
-        Ok(children) => children,
-        Err(error) => {
-            issues.push(AgentScanIssue {
-                path: paths::display(path),
-                message: error.to_string(),
-            });
-            return Vec::new();
-        }
+fn classify_directory(name: &str, path: &Path) -> Vec<AgentDirectoryEntry> {
+    let Ok(metadata) = parse_skill_md(path) else {
+        return Vec::new();
     };
-
-    let mut found = Vec::new();
-    for (index, child) in children.enumerate() {
-        if index >= MAX_CHILDREN_PER_FOLDER {
-            issues.push(AgentScanIssue {
-                path: paths::display(path),
-                message: "too many child entries to inspect".to_owned(),
-            });
-            break;
-        }
-        let child = match child {
-            Ok(child) => child,
-            Err(error) => {
-                issues.push(AgentScanIssue {
-                    path: paths::display(path),
-                    message: error.to_string(),
-                });
-                continue;
-            }
-        };
-        let child_name = child.file_name().to_string_lossy().into_owned();
-        let child_path = child.path();
-        let metadata = match fs::symlink_metadata(&child_path) {
-            Ok(metadata) => metadata,
-            Err(_) => continue,
-        };
-        if is_link(&metadata) || !metadata.is_dir() || skill_manifest(&child_path).is_none() {
-            continue;
-        }
-        let mut entry = base_entry(&child_name, &child_path);
-        entry.kind = AgentEntryKind::Skill;
-        entry.previewable = true;
-        entry.relative_path = Some(format!("{name}/{child_name}"));
-        entry.description = manifest_description(&child_path);
-        found.push(entry);
-    }
-    found
+    let mut entry = base_entry(name, path);
+    entry.kind = AgentEntryKind::Skill;
+    entry.previewable = true;
+    entry.description = Some(metadata.description);
+    vec![entry]
 }
 
 fn base_entry(name: &str, path: &Path) -> AgentDirectoryEntry {
@@ -305,7 +236,6 @@ fn base_entry(name: &str, path: &Path) -> AgentDirectoryEntry {
         display_name: None,
         description: None,
         detail: None,
-        relative_path: None,
     }
 }
 

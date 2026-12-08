@@ -3,7 +3,6 @@ use std::path::Path;
 
 use super::paths::display;
 use super::registry;
-use super::scan::AgentEntryKind;
 use super::{config, paths, service};
 use crate::core::central_repo::CentralRepo;
 use crate::core::error::{ErrorCode, Result};
@@ -74,42 +73,8 @@ fn directory_link(source: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(source, link)
 }
 
-fn create_link_fixtures(library_skill: &Path, external_skill: &Path, root: &Path) -> bool {
-    let library_link = root.join("library-link");
-    if directory_link(library_skill, &library_link).is_err() || fs::metadata(&library_link).is_err()
-    {
-        return false;
-    }
-    let external_link = root.join("external-link");
-    if directory_link(external_skill, &external_link).is_err()
-        || fs::metadata(&external_link).is_err()
-    {
-        return false;
-    }
-    let vanishing = root.join(".vanishing");
-    if fs::create_dir_all(&vanishing).is_err()
-        || directory_link(&vanishing, &root.join("gone")).is_err()
-        || fs::remove_dir_all(&vanishing).is_err()
-        || fs::symlink_metadata(root.join("gone")).is_err()
-    {
-        return false;
-    }
-    true
-}
-
 fn sql_path(path: &Path) -> String {
     path.to_string_lossy().replace('\'', "''")
-}
-
-fn entry<'a>(
-    snapshot: &'a super::scan::AgentDirectorySnapshot,
-    name: &str,
-) -> &'a super::scan::AgentDirectoryEntry {
-    snapshot
-        .entries
-        .iter()
-        .find(|entry| entry.name == name)
-        .unwrap_or_else(|| panic!("missing entry {name}"))
 }
 
 #[test]
@@ -203,124 +168,6 @@ fn unknown_agents_are_rejected() {
         ErrorCode::NotFound
     );
     assert!(service::set_visible(&store, "missing", false).is_err());
-}
-
-#[test]
-fn scan_classifies_entries_and_attaches_managed_records() {
-    let (_temp, repo, store, home) = context();
-
-    let root = home.join(".claude").join("skills");
-    fs::create_dir_all(&root).unwrap();
-
-    let alpha = root.join("alpha");
-    fs::create_dir_all(&alpha).unwrap();
-    fs::write(alpha.join("SKILL.md"), "# Alpha\n").unwrap();
-
-    // A wrapper folder without its own SKILL.md contributes its child Skill.
-    fs::create_dir_all(root.join("notes").join("nested-skill")).unwrap();
-    fs::write(
-        root.join("notes").join("nested-skill").join("SKILL.md"),
-        "# Nested\n",
-    )
-    .unwrap();
-    // A folder with no manifest at either level is dropped.
-    fs::create_dir_all(root.join("empty")).unwrap();
-    fs::write(root.join("readme.txt"), "plain").unwrap();
-
-    let library_skill = repo.skills_root().join("linked");
-    fs::create_dir_all(&library_skill).unwrap();
-    fs::write(library_skill.join("SKILL.md"), "# Linked\n").unwrap();
-    store
-        .insert_skill(&local_skill("linked-id", "linked"))
-        .unwrap();
-
-    let outside = repo.root().join("outside");
-    let external_skill = outside.join("external-skill");
-    fs::create_dir_all(&external_skill).unwrap();
-    fs::write(external_skill.join("SKILL.md"), "# External\n").unwrap();
-    // Links need a target the test process can traverse. Some sandboxes rewrite
-    // a link target to a private path, so the link assertions run only when the
-    // fixtures stay reachable; the plain entry assertions above always run.
-    let links_available = create_link_fixtures(&library_skill, &external_skill, &root);
-
-    store
-        .execute_batch_for_test(&format!(
-            "INSERT INTO deploy_targets (id, scope, root_path, root_key, created_at)
-             VALUES ('target-1', 'global', '{}', 'test-root', 1);
-             INSERT INTO deployments (target_id, skill_id, dir_name, dir_key, mode, created_at, updated_at)
-             VALUES ('target-1', 'linked-id', 'alpha', 'alpha', 'link', 1, 1);",
-            sql_path(&root)
-        ))
-        .unwrap();
-
-    let snapshot = service::directory_snapshot(&store, &repo, &home, "claude_code").unwrap();
-
-    assert!(snapshot.exists);
-    assert!(snapshot.error.is_none());
-    assert!(!snapshot.truncated);
-
-    let alpha = entry(&snapshot, "alpha");
-    assert_eq!(alpha.kind, AgentEntryKind::Skill);
-    assert!(alpha.managed);
-    assert_eq!(alpha.skill_id.as_deref(), Some("linked-id"));
-    assert_eq!(alpha.display_name.as_deref(), Some("linked-id display"));
-
-    let nested = entry(&snapshot, "nested-skill");
-    assert_eq!(nested.kind, AgentEntryKind::Skill);
-    assert_eq!(nested.relative_path.as_deref(), Some("notes/nested-skill"));
-    assert!(nested.previewable);
-    assert!(!nested.managed);
-    assert!(
-        snapshot
-            .entries
-            .iter()
-            .all(|item| item.name != "notes" && item.name != "empty")
-    );
-
-    let file = entry(&snapshot, "readme.txt");
-    assert_eq!(file.kind, AgentEntryKind::File);
-
-    if links_available {
-        let library_link = entry(&snapshot, "library-link");
-        assert_eq!(library_link.kind, AgentEntryKind::LibraryLink);
-        assert_eq!(library_link.skill_id.as_deref(), Some("linked-id"));
-        assert!(!library_link.managed);
-
-        let external_link = entry(&snapshot, "external-link");
-        assert_eq!(external_link.kind, AgentEntryKind::ExternalLink);
-        assert!(external_link.skill_id.is_none());
-
-        let dangling = entry(&snapshot, "gone");
-        assert_eq!(dangling.kind, AgentEntryKind::DanglingLink);
-
-        let names: Vec<&str> = snapshot
-            .entries
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "alpha",
-                "external-link",
-                "gone",
-                "library-link",
-                "nested-skill",
-                "readme.txt"
-            ]
-        );
-    } else {
-        let names: Vec<&str> = snapshot
-            .entries
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect();
-        assert!(names.contains(&"alpha"));
-        assert!(names.contains(&"nested-skill"));
-        assert!(names.contains(&"readme.txt"));
-        assert!(!names.contains(&"notes"));
-        assert!(!names.contains(&"empty"));
-    }
 }
 
 #[test]

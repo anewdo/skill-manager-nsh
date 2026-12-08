@@ -63,8 +63,7 @@ pub fn read(root: &Path, entry_path: &str) -> Result<AgentSkillPreview> {
 }
 
 /// Only paths the read-only scan can produce are accepted: a direct child of
-/// the Agent's Skills root, or one level below it. Ancestors must be real
-/// directories, so a nested link cannot redirect the read outside the root.
+/// the Agent's Skills root.
 fn validate_entry(root: &Path, raw: &str) -> Result<PathBuf> {
     let outside = || AppError::unsafe_path("entry path is outside the Agent's Skills directory");
     if raw.trim().is_empty() {
@@ -74,24 +73,8 @@ fn validate_entry(root: &Path, raw: &str) -> Result<PathBuf> {
     let candidate = paths::normalize(Path::new(raw));
     let relative = candidate.strip_prefix(&root).map_err(|_| outside())?;
     let components: Vec<Component<'_>> = relative.components().collect();
-    if components.is_empty()
-        || components.len() > 2
-        || components
-            .iter()
-            .any(|part| !matches!(part, Component::Normal(_)))
-    {
+    if components.len() != 1 || !matches!(components[0], Component::Normal(_)) {
         return Err(outside());
-    }
-
-    let mut ancestor = root;
-    for part in &components[..components.len() - 1] {
-        ancestor.push(part.as_os_str());
-        let metadata = fs::symlink_metadata(&ancestor)?;
-        if is_link(&metadata) || !metadata.is_dir() {
-            return Err(AppError::unsafe_path(
-                "entry path passes through a link or a non-directory",
-            ));
-        }
     }
 
     let metadata = fs::symlink_metadata(&candidate)?;

@@ -48,7 +48,6 @@ const kindIcons: Record<AgentEntryKind, IconName> = {
   library_link: "link",
   external_link: "link",
   dangling_link: "link",
-  folder: "folder",
   file: "file",
   error: "warning",
 };
@@ -83,16 +82,7 @@ function EntryCard(props: {
       <View class="flex-1" />
       {/* What the entry is, and whether the app deployed it, at the lower corner. */}
       <View class="flex-row items-center gap-1.5">
-        {/* A nested Skill's place in its wrapper folder, on the same line. */}
-        <View class="flex-1">
-          <If when={props.entry.relative_path}>
-            {(relativePath) => (
-              <Label variant="caption" tone="muted" lines={1}>
-                {relativePath()}
-              </Label>
-            )}
-          </If>
-        </View>
+        <View class="flex-1" />
         <Icon
           name={kindIcons[props.entry.kind]}
           size={12}
@@ -206,10 +196,21 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                 testID="agents-refresh"
               />
             </PageHeader>
-            <View class="px-6 pb-3">
+            <View class="flex-row items-center gap-2 px-6 pb-3">
               <Label variant="caption" tone="muted" selectable>
                 {`${text("agents.skillsPath")}: ${agent().skills_path}`}
               </Label>
+              <If when={c.snapshot()}>
+                {() => (
+                  <Label variant="caption" tone="muted" testID="agents-skill-summary">
+                    {text("agents.skillSummary", {
+                      count: c.skillSummary().total,
+                      managed: c.skillSummary().managed,
+                      total: c.skillSummary().total,
+                    })}
+                  </Label>
+                )}
+              </If>
             </View>
 
             <If when={agent().deploy_notes.length > 0}>

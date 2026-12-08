@@ -33,7 +33,6 @@ function matchesQuery(entry: AgentDirectoryEntry, term: string): boolean {
     entry.skill_id,
     entry.detail,
     entry.path,
-    entry.relative_path,
   ];
   return values.some((value) => value !== undefined && value.toLowerCase().includes(term));
 }
@@ -44,4 +43,28 @@ export function filterEntries(
 ): AgentDirectoryEntry[] {
   const term = query.trim().toLowerCase();
   return entries.filter((entry) => matchesQuery(entry, term));
+}
+
+/** How many Skill folders the scan found, and how many of them the app manages.
+ * A link into an available Skill directory holds one just like a real folder. */
+export function countSkills(entries: readonly AgentDirectoryEntry[]): {
+  total: number;
+  managed: number;
+} {
+  let total = 0;
+  let managed = 0;
+  for (const entry of entries) {
+    const isSkill =
+      entry.kind === "skill" ||
+      entry.kind === "library_link" ||
+      entry.kind === "external_link";
+    if (!isSkill) {
+      continue;
+    }
+    total += 1;
+    if (entry.managed) {
+      managed += 1;
+    }
+  }
+  return { total, managed };
 }

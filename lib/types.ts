@@ -360,7 +360,6 @@ export type AgentEntryKind =
   | "library_link"
   | "external_link"
   | "dangling_link"
-  | "folder"
   | "file"
   | "error";
 
@@ -376,8 +375,6 @@ export interface AgentDirectoryEntry {
   /** The manifest's description, read during the scan. */
   description?: string;
   detail?: string;
-  /** `wrapper/child` for a Skill found one level below a folder. */
-  relative_path?: string;
 }
 
 /** The SKILL.md of one Agent directory entry, read only on an explicit preview. */
