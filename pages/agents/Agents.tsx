@@ -13,6 +13,7 @@ import {
   Notices,
   Page,
   PageHeader,
+  SkeletonCards,
   Switch,
   TextField,
   Toolbar,
@@ -71,6 +72,7 @@ function EntryCard(props: {
   return (
     <Card
       class="min-h-[110px] flex-1 gap-1 px-4 py-2.5"
+      interactive
       onPress={props.entry.previewable ? () => props.onOpen(props.entry) : undefined}
       testID={`agent-entry-${props.entry.name}`}
     >
@@ -91,6 +93,7 @@ function EntryCard(props: {
         <Badge
           label={props.entry.managed ? props.text("agents.managed") : props.text("agents.local")}
           tone={props.entry.managed ? "success" : "neutral"}
+          dot
         />
       </View>
     </Card>
@@ -294,7 +297,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
             </If>
 
             <If when={c.snapshot() === null}>
-              {() => <LoadingState label={text("agents.scanning")} />}
+              {() => <SkeletonCards columns={columns()} />}
             </If>
 
             <If when={c.snapshot()?.exists === false}>
@@ -328,7 +331,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                   numColumns={columns()}
                   estimatedItemSize={110}
                   class="flex-1"
-                  contentClass="gap-3 px-6 pb-6"
+                  contentClass="gap-3 px-6 pt-2 pb-6"
                   testID="agents-list"
                 >
                   {(entry) => (

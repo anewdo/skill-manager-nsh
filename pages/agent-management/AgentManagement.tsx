@@ -470,7 +470,8 @@ export function AgentManagementPage(props: { store: AppStore }) {
         <Button
           label={text("agents.refresh")}
           icon="refresh"
-          onPress={() => void props.store.refreshAgents()}
+          busy={c.refreshing()}
+          onPress={() => void c.refresh()}
           testID="agent-management-refresh"
         />
       </Toolbar>
@@ -512,7 +513,7 @@ export function AgentManagementPage(props: { store: AppStore }) {
             numColumns={columns()}
             estimatedItemSize={166}
             class="flex-1"
-            contentClass="gap-3 px-6 pb-6"
+            contentClass="gap-3 px-6 pt-2 pb-6"
             testID="agent-management-list"
             ref={(node) => c.attachList(node)}
             onScroll={(event) =>

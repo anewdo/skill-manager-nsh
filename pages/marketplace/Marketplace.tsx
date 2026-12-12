@@ -6,12 +6,11 @@ import {
   EmptyState,
   FloatingButton,
   Label,
-  LoadingState,
   Notices,
   Page,
   PageTabs,
   Segmented,
-  Spinner,
+  SkeletonCards,
   Switch,
   TextField,
   Toolbar,
@@ -103,7 +102,7 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
               <Button
                 label={text("common.refresh")}
                 icon="refresh"
-                disabled={c.loading()}
+                busy={c.loading()}
                 onPress={c.refresh}
                 testID="marketplace-refresh"
               />
@@ -152,7 +151,6 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
                   testID="marketplace-show-avatars"
                 />
               </View>
-              <If when={c.loading() && c.entries() !== null}>{() => <Spinner />}</If>
             </Toolbar>
 
             <If when={c.loadError()}>
@@ -177,7 +175,7 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
             </If>
 
             <If when={c.entries() === null && c.loading()}>
-              {() => <LoadingState label={text("marketplace.loading")} />}
+              {() => <SkeletonCards columns={gridColumnsFor(windowSize().width)} />}
             </If>
 
             <If when={c.entries() !== null && c.filtered().length === 0}>
@@ -212,9 +210,9 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
                   <List<MarketplaceSkill>
                     each={c.filtered()}
                     numColumns={gridColumnsFor(windowSize().width)}
-                    estimatedItemSize={104}
+                    estimatedItemSize={116}
                     class="flex-1"
-                    contentClass="gap-3 px-6 pb-6"
+                    contentClass="gap-3 px-6 pt-2 pb-6"
                     ref={c.attachGrid}
                     onScroll={c.trackScroll}
                     testID="marketplace-grid"

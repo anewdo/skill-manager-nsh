@@ -55,6 +55,7 @@ export function SkillDetailModal(props: { store: AppStore; controller: LibraryCo
                   <Button
                     label={text("library.checkOne")}
                     icon="refresh"
+                    busy={c.checking()}
                     disabled={c.busy()}
                     onPress={() => c.checkOne(skill())}
                   />
@@ -66,6 +67,7 @@ export function SkillDetailModal(props: { store: AppStore; controller: LibraryCo
                     label={text("library.update")}
                     icon="update"
                     variant="primary"
+                    busy={c.updatingId() === skill().id}
                     disabled={c.busy()}
                     onPress={() => c.requestUpdate(skill())}
                   />

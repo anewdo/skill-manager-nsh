@@ -39,6 +39,8 @@ export interface AppStore {
   /** Every Installed Skill of the library. */
   readonly skills: Signal<InstalledSkill[]>;
   readonly skillsError: Signal<AppError | null>;
+  /** The SKILL.md description of each Skill, by Skill id; unreadable ones are left out. */
+  readonly descriptions: Signal<Readonly<Record<string, string>>>;
   /** Every built-in and custom Agent, in navigation order. */
   readonly agents: Signal<AgentSummary[]>;
   readonly agentsError: Signal<AppError | null>;
@@ -60,6 +62,7 @@ export interface AppStore {
   errorText(error: AppError): string;
   start(): void;
   refreshSkills(): Promise<void>;
+  refreshDescriptions(): Promise<void>;
   refreshAgents(): Promise<void>;
   setAgentVisible(key: string, visible: boolean): Promise<void>;
   /** Saves the order the Agents were dragged into; the sidebar follows it. */
@@ -95,6 +98,7 @@ export function createAppStore(): AppStore {
   const settingsError = signal<AppError | null>(null);
   const skills = signal<InstalledSkill[]>([]);
   const skillsError = signal<AppError | null>(null);
+  const descriptions = signal<Readonly<Record<string, string>>>({});
   const agents = signal<AgentSummary[]>([]);
   const agentsError = signal<AppError | null>(null);
   const deployments = signal<Readonly<Record<string, DeploymentAgent[]>>>({});
@@ -158,6 +162,7 @@ export function createAppStore(): AppStore {
         return;
       case "library-changed":
         void refreshSkills();
+        void refreshDescriptions();
         void refreshDeployments();
         return;
       case "deployment-changed":
@@ -186,7 +191,7 @@ export function createAppStore(): AppStore {
 
   async function resync(): Promise<void> {
     readActiveOperation();
-    await Promise.all([refreshSkills(), refreshDeployments()]);
+    await Promise.all([refreshSkills(), refreshDescriptions(), refreshDeployments()]);
   }
 
   async function refreshSkills(): Promise<void> {
@@ -203,6 +208,22 @@ export function createAppStore(): AppStore {
         return;
       }
       skillsError.set(toAppError(error));
+    }
+  }
+
+  /** Reads every Skill's SKILL.md description; a failure leaves the last ones in place. */
+  async function refreshDescriptions(): Promise<void> {
+    try {
+      const list = await api.skillDescriptions();
+      const bySkill: Record<string, string> = {};
+      for (const item of list) {
+        if (item.description !== null) {
+          bySkill[item.skill_id] = item.description;
+        }
+      }
+      descriptions.set(bySkill);
+    } catch {
+      // The library still reads without descriptions; the next change retries.
     }
   }
 
@@ -347,6 +368,7 @@ export function createAppStore(): AppStore {
     downloads.start();
     void loadSettings();
     void refreshSkills();
+    void refreshDescriptions();
     void refreshAgents();
     void refreshDeployments();
     readActiveOperation();
@@ -411,6 +433,7 @@ export function createAppStore(): AppStore {
       skills.set([...skills().filter((skill) => skill.id !== result.id), result]);
     }
     void refreshSkills();
+    void refreshDescriptions();
     toasts.push(
       "success",
       reused ? text("install.reused", { name }) : text("install.succeeded", { name }),
@@ -452,6 +475,7 @@ export function createAppStore(): AppStore {
     settingsError,
     skills,
     skillsError,
+    descriptions,
     agents,
     agentsError,
     deployments,
@@ -467,6 +491,7 @@ export function createAppStore(): AppStore {
     errorText,
     start,
     refreshSkills,
+    refreshDescriptions,
     refreshAgents,
     setAgentVisible,
     setAgentOrder,

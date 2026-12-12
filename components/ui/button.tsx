@@ -6,29 +6,38 @@ import { Spinner } from "./feedback";
 import { Label, type LabelTone } from "./text";
 
 export type ButtonVariant = "primary" | "secondary" | "soft" | "ghost" | "danger";
-export type ButtonSize = "sm" | "md";
+export type ButtonSize = "sm" | "md" | "lg";
 
+/**
+ * Every button answers the pointer the same way: it settles on hover, gives
+ * a little under the press and springs back, and shows the keyboard's ring.
+ */
 const buttonBase =
-  "flex-row items-center justify-center gap-1.5 rounded-(--radius) disabled:opacity-50";
+  "flex-row items-center justify-center gap-1.5 transition-all duration-150 ease-snappy " +
+  "active:scale-(--press-scale) disabled:scale-100 disabled:opacity-45 " +
+  "focus-visible:ring-2 focus-visible:ring-ring/40";
 
 const buttonVariantClass: Record<ButtonVariant, string> = {
-  primary: "bg-primary hover:bg-primary/90 active:bg-primary/80",
-  secondary: "border border-border bg-card hover:bg-accent active:bg-accent",
-  soft: "border border-border bg-secondary hover:bg-accent active:bg-accent",
-  ghost: "hover:bg-accent active:bg-accent",
+  primary:
+    "bg-primary shadow-sm hover:bg-primary/90 hover:shadow-md active:bg-primary/85",
+  secondary:
+    "border border-border bg-card shadow-card hover:border-input hover:bg-accent/60 active:bg-accent",
+  soft: "bg-primary/10 hover:bg-primary/15 active:bg-primary/20",
+  ghost: "hover:bg-accent active:bg-accent/70",
   danger:
-    "border border-destructive/40 bg-destructive/10 hover:bg-destructive/20 active:bg-destructive/20",
+    "border border-destructive/25 bg-destructive/10 hover:border-destructive/40 hover:bg-destructive/15 active:bg-destructive/20",
 };
 
 const buttonSizeClass: Record<ButtonSize, string> = {
-  sm: "h-7 px-2.5",
-  md: "h-8 px-3",
+  sm: "h-(--control-h-sm) rounded-(--radius-md) px-2.5",
+  md: "h-(--control-h) rounded-(--radius-md) px-3.5",
+  lg: "h-9 rounded-(--radius-md) px-4",
 };
 
 const buttonTone: Record<ButtonVariant, LabelTone> = {
   primary: "onPrimary",
   secondary: "default",
-  soft: "default",
+  soft: "primary",
   ghost: "muted",
   danger: "danger",
 };
@@ -36,7 +45,7 @@ const buttonTone: Record<ButtonVariant, LabelTone> = {
 const buttonIconColor: Record<ButtonVariant, IconColor> = {
   primary: "primary-foreground",
   secondary: "foreground",
-  soft: "foreground",
+  soft: "primary",
   ghost: "muted-foreground",
   danger: "destructive",
 };
@@ -54,28 +63,24 @@ export interface ButtonProps {
 }
 
 export function Button(props: ButtonProps) {
+  const variant = props.variant ?? "secondary";
   return (
     <BaseButton
-      class={cx(
-        buttonBase,
-        buttonVariantClass[props.variant ?? "secondary"],
-        buttonSizeClass[props.size ?? "md"],
-      )}
+      class={cx(buttonBase, buttonVariantClass[variant], buttonSizeClass[props.size ?? "md"])}
       disabled={props.disabled === true || props.busy === true}
       onPress={props.onPress}
       testID={props.testID}
     >
       <If when={props.busy === true}>
-        {() => <Spinner size={14} color={buttonIconColor[props.variant ?? "secondary"]} />}
+        {() => <Spinner size={14} color={buttonIconColor[variant]} />}
       </If>
       <If when={props.busy === true ? undefined : props.icon}>
-        {(icon) => (
-          <Icon name={icon()} size={14} color={buttonIconColor[props.variant ?? "secondary"]} />
-        )}
+        {(icon) => <Icon name={icon()} size={14} color={buttonIconColor[variant]} />}
       </If>
       <Label
         variant={props.size === "sm" ? "caption" : "body"}
-        tone={buttonTone[props.variant ?? "secondary"]}
+        tone={buttonTone[variant]}
+        class="font-medium"
       >
         {props.label}
       </Label>
@@ -86,7 +91,7 @@ export function Button(props: ButtonProps) {
 /** The bubble an icon-only control shows while the pointer rests on it. */
 export function Tip(props: { text: string }): JSX.Element {
   return (
-    <View class="rounded-md border border-border bg-popover px-2 py-1">
+    <View class="rounded-(--radius-sm) border border-border bg-popover px-2 py-1 shadow-raised">
       <Label variant="caption">{props.text}</Label>
     </View>
   );
@@ -95,18 +100,35 @@ export function Tip(props: { text: string }): JSX.Element {
 export type IconButtonTone = "default" | "danger" | "primary";
 export type IconButtonSize = "sm" | "md";
 
+const iconButtonBase =
+  "items-center justify-center transition-all duration-150 ease-snappy " +
+  "active:scale-(--press-scale) disabled:scale-100 disabled:opacity-40 " +
+  "focus-visible:ring-2 focus-visible:ring-ring/40";
+
 const iconButtonClass: Record<IconButtonTone, Record<IconButtonSize, string>> = {
   default: {
-    md: "h-7 w-7 items-center justify-center rounded-(--radius) hover:bg-accent active:bg-accent disabled:opacity-40",
-    sm: "h-5 w-5 items-center justify-center rounded-(--radius) hover:bg-accent active:bg-accent disabled:opacity-40",
+    md: cx(iconButtonBase, "h-7 w-7 rounded-(--radius-md) hover:bg-accent active:bg-accent/70"),
+    sm: cx(iconButtonBase, "h-5 w-5 rounded-(--radius-sm) hover:bg-accent active:bg-accent/70"),
   },
   danger: {
-    md: "h-7 w-7 items-center justify-center rounded-(--radius) hover:bg-destructive/10 active:bg-destructive/20 disabled:opacity-40",
-    sm: "h-5 w-5 items-center justify-center rounded-(--radius) hover:bg-destructive/10 active:bg-destructive/20 disabled:opacity-40",
+    md: cx(
+      iconButtonBase,
+      "h-7 w-7 rounded-(--radius-md) hover:bg-destructive/10 active:bg-destructive/20",
+    ),
+    sm: cx(
+      iconButtonBase,
+      "h-5 w-5 rounded-(--radius-sm) hover:bg-destructive/10 active:bg-destructive/20",
+    ),
   },
   primary: {
-    md: "h-7 w-7 items-center justify-center rounded-(--radius) bg-primary hover:bg-primary/90 active:bg-primary/80 disabled:opacity-40",
-    sm: "h-5 w-5 items-center justify-center rounded-(--radius) bg-primary hover:bg-primary/90 active:bg-primary/80 disabled:opacity-40",
+    md: cx(
+      iconButtonBase,
+      "h-7 w-7 rounded-(--radius-md) bg-primary shadow-sm hover:bg-primary/90 active:bg-primary/85",
+    ),
+    sm: cx(
+      iconButtonBase,
+      "h-5 w-5 rounded-(--radius-sm) bg-primary shadow-sm hover:bg-primary/90 active:bg-primary/85",
+    ),
   },
 };
 
@@ -155,7 +177,9 @@ export function IconButton(props: IconButtonProps) {
 }
 
 const floatingButtonClass =
-  "h-10 w-10 items-center justify-center rounded-full border border-border bg-card hover:bg-accent active:bg-accent";
+  "h-10 w-10 items-center justify-center rounded-full border border-border bg-popover shadow-raised " +
+  "transition-all duration-200 ease-snappy hover:-translate-y-0.5 hover:border-primary/40 " +
+  "active:scale-(--press-scale) active:translate-y-0";
 
 export interface FloatingButtonProps {
   icon: IconName;

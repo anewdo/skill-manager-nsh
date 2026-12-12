@@ -581,6 +581,15 @@ impl AppNative {
         .await
     }
 
+    /// Reads each Skill's SKILL.md description without inspecting its files.
+    pub async fn skill_descriptions() -> std::result::Result<JsonValue, JsError> {
+        run_json(move || {
+            let state = app_state()?;
+            library::inspect::skill_descriptions(&state.repo, &state.store)
+        })
+        .await
+    }
+
     /// Reads one skill together with its locally observed Skill state.
     pub async fn skill_detail(id: String) -> std::result::Result<JsonValue, JsError> {
         run_json(move || {

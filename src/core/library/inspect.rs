@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
+use serde::Serialize;
 
 use super::common::skill_not_found;
 use crate::core::central_repo::CentralRepo;
@@ -35,6 +36,37 @@ pub fn list_skills(repo: &CentralRepo, store: &Store) -> Result<Vec<InstalledSki
         }
     }
     Ok(skills)
+}
+
+/// The description one Skill's SKILL.md declares, as the library lists show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillDescription {
+    pub skill_id: String,
+    /// Null when the Skill has no readable SKILL.md or no valid frontmatter.
+    pub description: Option<String>,
+}
+
+/// The description of every Skill in the library, read from its SKILL.md.
+///
+/// Only the manifest is read: nothing is hashed and no record is written, so
+/// the library can show descriptions without opening each Skill's detail.
+pub fn skill_descriptions(repo: &CentralRepo, store: &Store) -> Result<Vec<SkillDescription>> {
+    Ok(store
+        .list_skills()?
+        .iter()
+        .map(|skill| SkillDescription {
+            skill_id: skill.id.clone(),
+            description: manifest_description(repo, skill),
+        })
+        .collect())
+}
+
+fn manifest_description(repo: &CentralRepo, skill: &InstalledSkill) -> Option<String> {
+    let path = repo.skill_path(&skill.root_relpath).ok()?;
+    let content = read_skill_md_limited(&path).ok().flatten()?;
+    metadata::parse_skill_md_content(&content, "SKILL.md")
+        .ok()
+        .map(|metadata| metadata.description)
 }
 
 pub fn skill_detail(repo: &CentralRepo, store: &Store, id: &str) -> Result<SkillDetail> {

@@ -34,7 +34,7 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
         <If when={c.pendingId() !== null}>
           {() => <Label class="flex-1" selectable>{c.query()}</Label>}
         </If>
-        <Button label={text("import.url.discover")} icon="search" disabled={c.busy() || c.query().trim() === ""}
+        <Button label={text("import.url.discover")} icon="search" busy={c.loading()} disabled={c.busy() || c.query().trim() === ""}
           onPress={() => void c.discover()} testID="import-url-discover" />
         <Button label={text("import.action", { count: c.selected().length })} icon="download" variant="primary"
           disabled={c.busy() || c.selected().length === 0} onPress={c.importSelected} testID="import-url-submit" />
@@ -82,7 +82,7 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
             <Label tone="muted">{text("import.local.found", { count: c.candidates().length })}</Label>
           </Toolbar>
           <List<UrlCandidate> each={c.candidates()} keyExtractor={(candidate) => candidate.id}
-            estimatedItemSize={108} class="flex-1" contentClass="gap-1 px-6 pb-6" testID="import-url-list">
+            estimatedItemSize={108} class="flex-1" contentClass="gap-1 px-6 pt-2 pb-6" testID="import-url-list">
             {(candidate) => <ListRow>
               <Checkbox checked={c.selectedIds().has(candidate().id)} disabled={c.busy()}
                 label={candidate().name}

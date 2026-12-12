@@ -40,10 +40,12 @@ export function OperationsIndicator(props: { store: AppStore }) {
           placement="top"
           align="start"
           offset={8}
-          popupClass="w-[360px] gap-1 rounded-xl border border-border bg-popover p-2 shadow-lg"
+          popupClass="w-[360px] gap-1 rounded-(--radius-lg) border border-border bg-popover p-2 shadow-overlay transition-all duration-200 ease-emph"
+          popupStartingClass="translate-y-2 scale-95 opacity-0"
+          popupEndingClass="translate-y-1 scale-95 opacity-0"
           trigger={
             <BaseButton
-              class="w-full flex-row items-center gap-2 rounded-(--radius) px-3 py-2 hover:bg-sidebar-accent active:bg-sidebar-accent"
+              class="w-full flex-row items-center gap-2 rounded-(--radius-md) border border-sidebar-border bg-card px-3 py-2 shadow-card transition-all duration-150 ease-snappy hover:border-primary/35 hover:shadow-raised active:scale-[0.99]"
               accessibilityLabel={text("operations.title")}
               testID="operations-indicator"
             >
@@ -51,8 +53,10 @@ export function OperationsIndicator(props: { store: AppStore }) {
                 {() => <Spinner />}
               </If>
               <Label class="flex-1">{text("operations.title")}</Label>
-              <View class="rounded-full bg-sidebar-accent px-1.5 py-0.5">
-                <Label variant="caption">{String(rows().length)}</Label>
+              <View class="rounded-full bg-primary/10 px-1.5 py-0.5">
+                <Label variant="caption" tone="primary">
+                  {String(rows().length)}
+                </Label>
               </View>
             </BaseButton>
           }

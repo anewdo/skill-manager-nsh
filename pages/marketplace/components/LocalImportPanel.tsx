@@ -44,6 +44,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
           label={text("import.local.scan")}
           icon="refresh"
           variant="ghost"
+          busy={c.localLoading()}
           disabled={c.localBusy() || c.localDiscovery().sources.length === 0}
           onPress={c.rescanLocal}
           testID="import-local-scan"
@@ -151,7 +152,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
             keyExtractor={(row) => row.id}
             estimatedItemSize={88}
             class="flex-1"
-            contentClass="gap-1 px-6 pb-6"
+            contentClass="gap-1 px-6 pt-2 pb-6"
             testID="import-local-list"
           >
             {(row) => (

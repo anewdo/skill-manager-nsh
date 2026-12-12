@@ -8,8 +8,8 @@ export type ModalSize = "sm" | "md" | "lg";
 
 const modalSizeClass: Record<ModalSize, string> = {
   sm: "w-[420px]",
-  md: "w-[520px]",
-  lg: "w-[720px] max-h-[680px]",
+  md: "w-[540px]",
+  lg: "w-[760px] max-h-[680px]",
 };
 
 export interface ModalProps {
@@ -34,7 +34,7 @@ export function Modal(props: ModalProps) {
       open={props.open}
       animation="fade"
       class={cx(
-        "m-auto rounded-xl border border-border bg-popover p-5",
+        "m-auto overflow-hidden rounded-(--radius-xl) border border-border bg-popover shadow-overlay",
         modalSizeClass[props.size ?? "md"],
       )}
       backdropClass="bg-overlay"
@@ -45,7 +45,7 @@ export function Modal(props: ModalProps) {
         }
       }}
     >
-      <View class="gap-4">
+      <View class="gap-4 p-5">
         <View class="flex-row items-start gap-3">
           <View class="flex-1 gap-0.5">
             <Label variant="heading">{props.title}</Label>
@@ -65,7 +65,9 @@ export function Modal(props: ModalProps) {
           />
         </View>
         {props.children}
-        <View class="flex-row items-center justify-end gap-2">{props.footer}</View>
+        <View class="flex-row items-center justify-end gap-2 border-t border-border pt-4">
+          {props.footer}
+        </View>
       </View>
     </Dialog>
   );

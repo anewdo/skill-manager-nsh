@@ -12,6 +12,7 @@ import type {
   LocalDiscovery,
   ConnectivityCheck,
   InstalledSkill,
+  SkillDescription,
   SkillDetail,
   LeaderboardKind,
   MarketplaceSkill,
@@ -66,6 +67,7 @@ interface NativeModules {
     dataDirectory(): Promise<unknown>;
     homeDirectory(): Promise<unknown>;
     listSkills(): Promise<unknown>;
+    skillDescriptions(): Promise<unknown>;
     skillDetail(id: string): Promise<unknown>;
     renameSkill(id: string, newName: string): unknown;
     deleteSkills(ids: unknown, confirmModified: boolean): unknown;
@@ -260,6 +262,11 @@ export async function listSkills(): Promise<InstalledSkill[]> {
 
 export async function skillDetail(id: string): Promise<SkillDetail> {
   return await AppNative.skillDetail(id) as SkillDetail;
+}
+
+/** Every Skill's SKILL.md description; unreadable manifests come back null. */
+export async function skillDescriptions(): Promise<SkillDescription[]> {
+  return await AppNative.skillDescriptions() as SkillDescription[];
 }
 
 export function renameSkill(id: string, newName: string): string {

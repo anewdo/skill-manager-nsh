@@ -59,6 +59,8 @@ export function createLibraryController(store: AppStore) {
 
   /** The operation this page started and has not reported yet. */
   const pendingId = signal<string | null>(null);
+  /** The Skill whose update this page started and has not reported yet. */
+  const updatingId = signal<string | null>(null);
 
   const skills = store.skills;
   const filtered = computed(() => filterSkills(skills(), query(), filter()));
@@ -72,6 +74,8 @@ export function createLibraryController(store: AppStore) {
     const active = store.activeOperation();
     return active !== null && libraryKinds.includes(active.kind);
   });
+  /** An update check runs or waits: its buttons show a spinner in place of their icon. */
+  const checking = computed(() => store.activeOperation()?.kind === "check_updates");
   const detailSkill = computed(() => detail()?.skill ?? skillById(skills(), detailId()));
   const deleteItems = computed(() => {
     const ids = deleteIds();
@@ -256,7 +260,10 @@ export function createLibraryController(store: AppStore) {
   // Update
 
   function startUpdate(skill: InstalledSkill, policy: UpdateConflictPolicy): void {
-    run("library.update", () => api.applyUpdate(skill.id, policy));
+    updatingId.set(skill.id);
+    if (!run("library.update", () => api.applyUpdate(skill.id, policy))) {
+      updatingId.set(null);
+    }
   }
 
   function requestUpdate(skill: InstalledSkill): void {
@@ -410,11 +417,13 @@ export function createLibraryController(store: AppStore) {
   effect(() => {
     const id = pendingId();
     if (id === null) {
+      updatingId.set(null);
       return;
     }
     const snapshot = store.operation(id);
     if (snapshot !== null && isTerminal(snapshot)) {
       pendingId.set(null);
+      updatingId.set(null);
       report(snapshot);
     }
   });
@@ -455,6 +464,8 @@ export function createLibraryController(store: AppStore) {
     allFilteredSelected,
     someFilteredSelected,
     busy,
+    checking,
+    updatingId,
     toggle,
     toggleAll,
     clearSelection,

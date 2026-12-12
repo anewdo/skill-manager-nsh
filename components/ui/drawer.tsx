@@ -25,9 +25,9 @@ export function Drawer(props: DrawerProps) {
       closeOnEscape
       closeOnBackdropPress
       accessibilityLabel={props.title}
-      popupClass="h-full w-[440px] border-l border-border bg-popover"
+      popupClass="h-full w-[460px] border-l border-border bg-popover shadow-overlay"
       backdropClass="bg-overlay"
-      footerClass="border-t border-border px-4 py-3"
+      footerClass="border-t border-border bg-popover px-4 py-3"
       footer={props.footer}
       onOpenChange={(event) => {
         if (!event.open) {

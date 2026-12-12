@@ -57,6 +57,12 @@ export interface CardProps {
   placeholder?: boolean;
   /** With it the card takes presses and shows it under the pointer. */
   onPress?: () => void;
+  /**
+   * The card answers the pointer without taking presses itself: it lifts and
+   * takes the accent's edge while the pointer is over it, as a card whose
+   * inner rows hold the actions does.
+   */
+  interactive?: boolean;
   /** Its frame changed: its size in the cell it is laid out in. */
   onLayout?: (event: { bounds: Bounds }) => void;
   testID?: string;
@@ -64,15 +70,18 @@ export interface CardProps {
 }
 
 export function Card(props: CardProps) {
+  const live = props.onPress !== undefined || props.interactive === true;
   return (
     <View
       class={cx(
-        "rounded-(--radius) border",
+        "rounded-(--radius-lg) border transition-all duration-200 ease-snappy",
         props.placeholder === true
           ? "border-dashed border-primary/40 bg-primary/5"
-          : "border-border bg-card",
-        props.lifted === true ? "shadow-lg" : undefined,
-        props.onPress === undefined ? undefined : "hover:border-input",
+          : "border-border bg-card shadow-card",
+        props.lifted === true ? "shadow-raised" : undefined,
+        // Only the pointer's resting place moves a card; presses are left to
+        // the controls inside it.
+        live ? "hover:-translate-y-0.5 hover:border-primary/35 hover:shadow-raised" : undefined,
         props.class,
       )}
       style={props.style}
@@ -99,10 +108,10 @@ export function ListRow(props: ListRowProps) {
   return (
     <View
       class={cx(
-        "flex-row items-center gap-3",
+        "flex-row items-center gap-3 transition-all duration-150 ease-snappy",
         props.plain === true
-          ? "rounded-md px-2 py-2"
-          : "rounded-(--radius) border border-border bg-card px-4 py-2.5 hover:border-input",
+          ? "rounded-(--radius-md) px-2 py-2 hover:bg-accent/60"
+          : "rounded-(--radius-md) border border-border bg-card px-4 py-2.5 shadow-card hover:border-primary/35 hover:shadow-raised",
       )}
       onPress={props.onPress === undefined ? undefined : () => props.onPress?.()}
       testID={props.testID}
@@ -122,8 +131,10 @@ export interface SectionProps {
 export function Section(props: SectionProps) {
   return (
     <Card>
-      <View class="flex-row items-center gap-2 px-5 pt-4 pb-3">
-        <Icon name={props.icon} color="foreground" />
+      <View class="flex-row items-center gap-2.5 px-5 pt-4 pb-3">
+        <View class="h-7 w-7 items-center justify-center rounded-(--radius-md) bg-primary/10">
+          <Icon name={props.icon} color="primary" size={15} />
+        </View>
         <Label variant="strong">{props.title}</Label>
       </View>
       {props.children}

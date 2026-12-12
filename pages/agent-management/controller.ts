@@ -44,6 +44,7 @@ export function createAgentManagementController(store: AppStore) {
   const deleteTarget = signal<AgentSummary | null>(null);
   const deleteError = signal<string | null>(null);
   const deleting = signal(false);
+  const refreshing = signal(false);
 
   const cardDrag = createCardDrag({
     agents: () => store.agents(),
@@ -57,6 +58,19 @@ export function createAgentManagementController(store: AppStore) {
 
   function pathLabel(path: string): string {
     return abbreviateHome(path, home());
+  }
+
+  /** Reloads the Agent list; the button shows a spinner until it answers. */
+  async function refresh(): Promise<void> {
+    if (refreshing()) {
+      return;
+    }
+    refreshing.set(true);
+    try {
+      await store.refreshAgents();
+    } finally {
+      refreshing.set(false);
+    }
   }
 
   function startEdit(agent: AgentSummary, field: AgentEditField): void {
@@ -272,6 +286,8 @@ export function createAgentManagementController(store: AppStore) {
 
   return {
     pathLabel,
+    refreshing,
+    refresh,
     editing,
     draft,
     editError,

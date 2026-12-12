@@ -39,10 +39,12 @@ export function InstallButton(props: InstallButtonProps) {
 
 /** The circular box the owner avatar and its placeholder share. */
 const avatarShape = {
-  width: 32,
-  height: 32,
-  borderRadius: 16,
+  width: 36,
+  height: 36,
+  borderRadius: 18,
   backgroundColor: token("muted"),
+  borderWidth: 1,
+  borderColor: token("border"),
 };
 
 export interface MarketCardProps {
@@ -58,24 +60,45 @@ export interface MarketCardProps {
   onInstall: (entry: MarketplaceSkill) => void;
 }
 
-/** One Marketplace Entry of the grid. */
+/** One Marketplace Entry of the grid: it stays put under the pointer. */
 export function MarketCard(props: MarketCardProps) {
   return (
     <Card class="flex-1 gap-3 p-4" testID={`market-entry-${props.entry.name}`}>
-      <View class="flex-row items-center gap-2.5">
+      <View class="flex-row items-center gap-3">
         <If when={props.hasAvatar}>
-          <If when={props.avatarUrl} else={<View style={avatarShape} testID={`market-avatar-placeholder-${props.entry.name}`} />}>
-            {(url) => (
-              <Image
-                src={url()}
-                style={avatarShape}
-                onError={() => props.onAvatarError()}
-                testID={`market-avatar-${props.entry.name}`}
-              />
-            )}
-          </If>
+          <View class="relative">
+            <If
+              when={props.avatarUrl}
+              else={
+                <View
+                  class="items-center justify-center"
+                  style={avatarShape}
+                  testID={`market-avatar-placeholder-${props.entry.name}`}
+                >
+                  <Icon name="package" size={16} />
+                </View>
+              }
+            >
+              {(url) => (
+                <Image
+                  src={url()}
+                  style={avatarShape}
+                  onError={() => props.onAvatarError()}
+                  testID={`market-avatar-${props.entry.name}`}
+                />
+              )}
+            </If>
+            {/* Once installed, the avatar says so before the button is read. */}
+            <If when={props.status === "installed"}>
+              {() => (
+                <View class="absolute -right-1 -bottom-1 h-4 w-4 items-center justify-center rounded-full border border-card bg-success">
+                  <Icon name="check" size={10} color="primary-foreground" />
+                </View>
+              )}
+            </If>
+          </View>
         </If>
-        <View class="flex-1 gap-1">
+        <View class="flex-1 gap-0.5">
           <Label variant="strong" lines={1}>
             {props.entry.name}
           </Label>
@@ -84,13 +107,15 @@ export function MarketCard(props: MarketCardProps) {
           </Label>
         </View>
       </View>
+      <View class="flex-1" />
       <View class="flex-row items-center gap-2">
-        <View class="flex-1 flex-row items-center gap-1">
+        <View class="flex-row items-center gap-1 rounded-full bg-muted px-2 py-0.5">
           <Icon name="download" size={12} />
           <Label variant="caption" tone="muted">
             {formatCount(props.entry.installs)}
           </Label>
         </View>
+        <View class="flex-1" />
         <Button
           label={props.text("marketplace.card.preview")}
           icon="preview"

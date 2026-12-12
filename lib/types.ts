@@ -138,6 +138,13 @@ export interface SkillDetail {
   local: LocalSkillInfo;
 }
 
+/** One Skill's SKILL.md description, as the library lists show it. */
+export interface SkillDescription {
+  skill_id: string;
+  /** Null when the Skill has no readable SKILL.md or no valid frontmatter. */
+  description: string | null;
+}
+
 export interface DeletedItem {
   id: string;
   display_name: string;

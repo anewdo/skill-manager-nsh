@@ -22,16 +22,39 @@ export interface ToastMessage {
 }
 
 /** A narrower stack than the old 360px host. */
-export const TOAST_WIDTH = 300;
+export const TOAST_WIDTH = 320;
 
 /** Layers shown while the stack is collapsed, and the store's on-screen limit. */
 export const MAX_TOASTS = 3;
 
-const toastLook: Record<ToastTone, { border: string; icon: IconName; color: IconColor }> = {
-  success: { border: "border-success/40", icon: "circleCheck", color: "success" },
-  error: { border: "border-destructive/40", icon: "error", color: "destructive" },
-  warning: { border: "border-warning/40", icon: "warning", color: "warning" },
-  info: { border: "border-border", icon: "info", color: "muted-foreground" },
+const toastLook: Record<
+  ToastTone,
+  { accent: string; icon: IconName; color: IconColor; iconBox: string }
+> = {
+  success: {
+    accent: "bg-success",
+    icon: "circleCheck",
+    color: "success",
+    iconBox: "bg-success/12",
+  },
+  error: {
+    accent: "bg-destructive",
+    icon: "error",
+    color: "destructive",
+    iconBox: "bg-destructive/12",
+  },
+  warning: {
+    accent: "bg-warning",
+    icon: "warning",
+    color: "warning",
+    iconBox: "bg-warning/12",
+  },
+  info: {
+    accent: "bg-muted-foreground",
+    icon: "info",
+    color: "muted-foreground",
+    iconBox: "bg-muted",
+  },
 };
 
 /** Where the Overlay puts the stack for each of the eight anchors. */
@@ -86,7 +109,7 @@ export function ToastHost(props: ToastHostProps) {
     <Overlay style={overlayStyle(placement)}>
       <ToastStack
         placement={placement}
-        motion={{ collapsedVisible: MAX_TOASTS }}
+        motion={{ collapsedVisible: MAX_TOASTS, duration: 380, exitDuration: 220 }}
         style={{ width: TOAST_WIDTH, maxWidth: "100%" }}
         closeOnEscape={props.onCancel !== undefined}
         onExpandedChange={(event) => props.onExpandedChange?.(event.expanded)}
@@ -96,11 +119,12 @@ export function ToastHost(props: ToastHostProps) {
           {(toast) => (
             <Toast
               transitionStatus={toast().status}
-              class={cx(
-                "rounded-(--radius) border bg-popover px-3 py-2.5 shadow-lg transition-all duration-200 ease-out",
-                toastLook[toast().tone].border,
-              )}
-              startingClass={upward ? "opacity-0 -translate-y-4" : "opacity-0 translate-y-4"}
+              class="overflow-hidden rounded-(--radius-lg) border border-border bg-popover shadow-raised transition-all duration-300 ease-emph"
+              startingClass={
+                upward
+                  ? "opacity-0 translate-y-4 scale-95"
+                  : "opacity-0 -translate-y-4 scale-95"
+              }
               endingClass="opacity-0 scale-95"
               swipingClass="transition-none"
               swipeDirection={leftward ? "left" : "right"}
@@ -108,13 +132,30 @@ export function ToastHost(props: ToastHostProps) {
               onDismissRequest={() => props.onDismiss(toast().id)}
             >
               <View
-                class="flex-row items-start gap-2"
+                class="flex-row items-start gap-2.5 px-3 py-2.5"
                 onPress={() => props.onDismiss(toast().id)}
                 testID={`toast-${toast().tone}`}
               >
-                <Icon name={toastLook[toast().tone].icon} color={toastLook[toast().tone].color} />
+                <View
+                  class={cx(
+                    "h-6 w-6 items-center justify-center rounded-full",
+                    toastLook[toast().tone].iconBox,
+                  )}
+                >
+                  <Icon
+                    name={toastLook[toast().tone].icon}
+                    color={toastLook[toast().tone].color}
+                    size={14}
+                  />
+                </View>
                 <Label class="flex-1">{toast().message}</Label>
               </View>
+              <View
+                class={cx(
+                  "pointer-events-none absolute inset-y-0 left-0 w-0.5",
+                  toastLook[toast().tone].accent,
+                )}
+              />
             </Toast>
           )}
         </Each>

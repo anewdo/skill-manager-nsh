@@ -1,4 +1,5 @@
 import { View } from "nsh";
+import { AgentBrand } from "../../../components/agent-brand";
 import { Badge, Button, Card, Checkbox, IconButton, Label, ListRow } from "../../../components/ui";
 import type { DeploymentAgent, InstalledSkill } from "../../../lib/types";
 import type { TextFn } from "../../../store";
@@ -10,6 +11,10 @@ export interface SkillItemProps {
   selected: boolean;
   /** A library operation runs: the actions that start another are off. */
   busy: boolean;
+  /** This Skill's own update runs: its update button shows a spinner. */
+  updating: boolean;
+  /** The description its SKILL.md declares; null when it has none to show. */
+  description: string | null;
   /** The Agents this Skill is recorded as deployed to. */
   deployed: readonly DeploymentAgent[];
   text: TextFn;
@@ -20,6 +25,9 @@ export interface SkillItemProps {
   onDelete: (skill: InstalledSkill) => void;
 }
 
+/** How many Agent marks an item shows before it counts the rest. */
+const MAX_DEPLOYED_ICONS = 3;
+
 /** The states worth a badge: what is wrong locally, and what the last update check found. */
 function SkillBadges(props: { skill: InstalledSkill; text: TextFn }) {
   return (
@@ -29,6 +37,7 @@ function SkillBadges(props: { skill: InstalledSkill; text: TextFn }) {
           <Badge
             label={props.text(localStateKeys[props.skill.local_state])}
             tone={localStateTone[props.skill.local_state]}
+            dot
           />
         )}
       </If>
@@ -39,10 +48,35 @@ function SkillBadges(props: { skill: InstalledSkill; text: TextFn }) {
           <Badge
             label={props.text(updateStateKeys[props.skill.update_state])}
             tone={updateStateTone[props.skill.update_state]}
+            dot
           />
         )}
       </If>
     </View>
+  );
+}
+
+/** The Agents a Skill is deployed to, as their marks; the rest are counted. */
+function DeploymentIcons(props: { deployed: readonly DeploymentAgent[]; size?: number }) {
+  const shown = props.deployed.slice(0, MAX_DEPLOYED_ICONS);
+  const rest = props.deployed.length - shown.length;
+  return (
+    <If when={props.deployed.length > 0}>
+      {() => (
+        <View class="flex-row items-center gap-1">
+          <Each of={shown} key={(agent) => agent.key}>
+            {(agent) => <AgentBrand agentKey={agent().key} size={props.size ?? 18} />}
+          </Each>
+          <If when={rest > 0}>
+            {() => (
+              <Label variant="caption" tone="muted">
+                {`+${rest}`}
+              </Label>
+            )}
+          </If>
+        </View>
+      )}
+    </If>
   );
 }
 
@@ -59,6 +93,7 @@ function SkillActions(props: SkillItemProps) {
             label={props.text("library.update")}
             icon="update"
             size="sm"
+            busy={props.updating}
             disabled={props.busy}
             onPress={() => props.onUpdate(props.skill)}
             testID={`library-update-${props.skill.display_name}`}
@@ -81,24 +116,6 @@ function SkillActions(props: SkillItemProps) {
         testID={`library-delete-${props.skill.display_name}`}
       />
     </View>
-  );
-}
-
-/** The Agents this Skill is deployed to, as one caption line. */
-function DeploymentLine(props: {
-  deployed: readonly DeploymentAgent[];
-  text: TextFn;
-}) {
-  return (
-    <If when={props.deployed.length > 0}>
-      {() => (
-        <Label variant="caption" tone="muted" lines={1}>
-          {props.text("library.deployedTo", {
-            agents: props.deployed.map((agent) => agent.display_name).join(", "),
-          })}
-        </Label>
-      )}
-    </If>
   );
 }
 
@@ -128,9 +145,15 @@ export function SkillListRow(props: SkillItemProps) {
           <SkillBadges skill={props.skill} text={props.text} />
         </View>
         <Label variant="caption" tone="muted" lines={1}>
-          {origin(props.skill, props.text)}
+          {props.description ?? origin(props.skill, props.text)}
         </Label>
-        <DeploymentLine deployed={props.deployed} text={props.text} />
+        <If when={props.description}>
+          {() => (
+            <Label variant="caption" tone="muted" lines={1}>
+              {origin(props.skill, props.text)}
+            </Label>
+          )}
+        </If>
         <If when={props.skill.last_error}>
           {(message) => (
             <Label variant="caption" tone="danger" lines={2}>
@@ -139,6 +162,7 @@ export function SkillListRow(props: SkillItemProps) {
           )}
         </If>
       </View>
+      <DeploymentIcons deployed={props.deployed} size={18} />
       <SkillActions {...props} />
     </ListRow>
   );
@@ -147,8 +171,8 @@ export function SkillListRow(props: SkillItemProps) {
 /** A skill as a card of the card view. Pressing its texts opens the detail. */
 export function SkillCard(props: SkillItemProps) {
   return (
-    <Card class="flex-1 gap-3 p-4" testID={`library-skill-${props.skill.display_name}`}>
-      <View class="flex-row items-start gap-3">
+    <Card class="flex-1 gap-2.5 p-4" interactive testID={`library-skill-${props.skill.display_name}`}>
+      <View class="flex-row items-start gap-2.5">
         <Checkbox
           checked={props.selected}
           disabled={props.busy}
@@ -166,16 +190,21 @@ export function SkillCard(props: SkillItemProps) {
           <Label variant="caption" tone="muted" lines={1}>
             {origin(props.skill, props.text)}
           </Label>
-          <DeploymentLine deployed={props.deployed} text={props.text} />
-          <If when={props.skill.last_error}>
-            {(message) => (
-              <Label variant="caption" tone="danger" lines={2}>
-                {message()}
-              </Label>
-            )}
-          </If>
         </View>
+        <DeploymentIcons deployed={props.deployed} size={18} />
       </View>
+      {/* The description holds two lines, so cards of one row stay one height. */}
+      <Label tone="muted" lines={2} class="min-h-[40px]">
+        {props.description ?? "\u00A0"}
+      </Label>
+      <If when={props.skill.last_error}>
+        {(message) => (
+          <Label variant="caption" tone="danger" lines={2}>
+            {message()}
+          </Label>
+        )}
+      </If>
+      <View class="flex-1" />
       <View class="flex-row items-center justify-between gap-2">
         <SkillBadges skill={props.skill} text={props.text} />
         <SkillActions {...props} />

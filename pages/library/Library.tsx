@@ -43,7 +43,10 @@ export function LibraryPage(props: LibraryPageProps) {
   });
 
   /** What every item gets besides its skill and whether it is selected. */
-  const itemProps: Omit<SkillItemProps, "skill" | "selected" | "busy" | "deployed"> = {
+  const itemProps: Omit<
+    SkillItemProps,
+    "skill" | "selected" | "busy" | "updating" | "description" | "deployed"
+  > = {
     text,
     onToggle: (skill, checked) => c.toggle(skill.id, checked),
     onDetail: c.openDetail,
@@ -70,6 +73,7 @@ export function LibraryPage(props: LibraryPageProps) {
         <Button
           label={text("library.checkAll")}
           icon="refresh"
+          busy={c.checking()}
           disabled={c.busy() || c.skills().length === 0}
           onPress={c.checkAll}
           testID="library-check-all"
@@ -179,9 +183,9 @@ export function LibraryPage(props: LibraryPageProps) {
         {() => (
           <List<InstalledSkill>
             each={c.filtered()}
-            estimatedItemSize={58}
+            estimatedItemSize={76}
             class="flex-1"
-            contentClass="gap-2 px-6 pb-6"
+            contentClass="gap-2 px-6 pt-2 pb-6"
             testID="library-list"
           >
             {(skill) => (
@@ -190,6 +194,8 @@ export function LibraryPage(props: LibraryPageProps) {
                 skill={skill()}
                 selected={c.selectedIds().has(skill().id)}
                 busy={c.busy()}
+                updating={c.updatingId() === skill().id}
+                description={props.store.descriptions()[skill().id] ?? null}
                 deployed={props.store.deployments()[skill().id] ?? []}
               />
             )}
@@ -202,9 +208,9 @@ export function LibraryPage(props: LibraryPageProps) {
           <List<InstalledSkill>
             each={c.filtered()}
             numColumns={cardColumnsFor(windowSize().width)}
-            estimatedItemSize={120}
+            estimatedItemSize={172}
             class="flex-1"
-            contentClass="gap-3 px-6 pb-6"
+            contentClass="gap-3 px-6 pt-2 pb-6"
             testID="library-grid"
           >
             {(skill) => (
@@ -213,6 +219,8 @@ export function LibraryPage(props: LibraryPageProps) {
                 skill={skill()}
                 selected={c.selectedIds().has(skill().id)}
                 busy={c.busy()}
+                updating={c.updatingId() === skill().id}
+                description={props.store.descriptions()[skill().id] ?? null}
                 deployed={props.store.deployments()[skill().id] ?? []}
               />
             )}

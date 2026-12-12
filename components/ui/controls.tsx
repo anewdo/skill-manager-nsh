@@ -30,7 +30,9 @@ export function TextField(props: TextFieldProps) {
   return (
     <View
       class={cx(
-        "h-8 flex-row items-center gap-2 rounded-(--radius) border border-input bg-card pl-2.5 pr-1 focus-within:border-ring",
+        "h-(--control-h) flex-row items-center gap-2 rounded-(--radius-md) border border-input bg-card pl-2.5 pr-1",
+        "transition-colors duration-150 ease-snappy hover:border-muted-foreground/40",
+        "focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20",
         props.class,
       )}
     >
@@ -50,6 +52,7 @@ export function TextField(props: TextFieldProps) {
           <IconButton
             icon="close"
             label={props.clearLabel ?? ""}
+            size="sm"
             onPress={() => props.onChange("")}
           />
         )}
@@ -69,10 +72,17 @@ export interface SegmentedProps<T extends string> {
   testID?: string;
 }
 
-/** A row of exclusive options, one of them selected. */
+/**
+ * A row of exclusive options, one of them selected. The raised segment is
+ * the list's own indicator: it springs from the option left to the one
+ * picked, so the selection travels instead of blinking on.
+ */
 export function Segmented<T extends string>(props: SegmentedProps<T>) {
   return (
-    <Tabs class="flex-row gap-0.5 rounded-(--radius) bg-muted p-0.5">
+    <Tabs
+      class="flex-row rounded-(--radius-md) bg-muted p-0.5"
+      indicatorClass="inset-y-0.5 rounded-(--radius-sm) bg-card shadow-pill"
+    >
       <Each of={props.options}>
         {(option) => (
           <Tab
@@ -82,13 +92,13 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
                 props.onChange(option());
               }
             }}
-            class="group rounded-md px-2.5 py-1 hover:bg-accent selected:bg-card"
+            class="group rounded-(--radius-sm) px-2.5 py-1 transition-colors duration-150 ease-snappy hover:bg-accent/60"
             testID={props.testID === undefined ? undefined : `${props.testID}-${option()}`}
           >
             <Label
               variant="caption"
               tone="muted"
-              class="group-selected:text-foreground"
+              class="transition-colors duration-150 group-selected:font-medium group-selected:text-foreground"
             >
               {props.label(option())}
             </Label>
@@ -114,10 +124,16 @@ export interface PageTabsProps<T extends string> {
   testID?: string;
 }
 
-/** The tabs that switch a page's sections, the current one marked by an underline. */
+/**
+ * The tabs that switch a page's sections. The underline is the list's own
+ * indicator, so it slides from the tab left to the one picked.
+ */
 export function PageTabs<T extends string>(props: PageTabsProps<T>) {
   return (
-    <Tabs class={cx("flex-row gap-6 border-b border-border px-6", props.class)}>
+    <Tabs
+      class={cx("flex-row gap-6 border-b border-border px-6", props.class)}
+      indicatorClass="bottom-0 h-0.5 rounded-full bg-primary"
+    >
       <Each of={props.options}>
         {(option) => (
           <Tab
@@ -127,7 +143,7 @@ export function PageTabs<T extends string>(props: PageTabsProps<T>) {
                 props.onChange(option());
               }
             }}
-            class="group flex-col items-center gap-2 rounded-md px-2 pt-2"
+            class="group flex-col items-center gap-2 px-2 pt-2 pb-2.5"
             testID={props.testID === undefined ? undefined : `${props.testID}-${option()}`}
           >
             <View class="flex-row items-center gap-2">
@@ -139,17 +155,11 @@ export function PageTabs<T extends string>(props: PageTabsProps<T>) {
               <Label
                 variant="heading"
                 tone="muted"
-                class="group-selected:text-foreground"
+                class="transition-colors duration-150 group-hover:text-foreground group-selected:text-foreground"
               >
                 {props.label(option())}
               </Label>
             </View>
-            <View
-              class={cx(
-                "h-0.5 w-full rounded-full bg-primary",
-                option() === props.value ? "opacity-100" : "opacity-0",
-              )}
-            />
           </Tab>
         )}
       </Each>
@@ -176,7 +186,7 @@ export function Checkbox(props: CheckboxProps) {
       disabled={props.disabled === true}
       onChange={(event) => props.onChange(event.checked)}
       hitSlop={6}
-      indicatorClass="h-4 w-4 items-center justify-center rounded border border-input bg-card checked:border-primary checked:bg-primary indeterminate:border-primary indeterminate:bg-primary disabled:opacity-50"
+      indicatorClass="h-4 w-4 items-center justify-center rounded-(--radius-sm) border border-input bg-card transition-all duration-150 ease-snappy hover:border-primary/60 active:scale-90 checked:border-primary checked:bg-primary indeterminate:border-primary indeterminate:bg-primary disabled:opacity-50"
       indicator={
         <If when={props.checked || props.indeterminate === true}>
           {() => (
@@ -224,11 +234,16 @@ export function Switch(props: SwitchProps) {
       onChange={(event) => props.onChange(event.checked)}
       hitSlop={6}
       trackClass={cx(
-        "justify-center rounded-full border border-input bg-secondary checked:border-primary checked:bg-primary disabled:opacity-50",
+        "justify-center rounded-full border border-input bg-secondary transition-colors duration-150 ease-snappy",
+        "checked:border-primary checked:bg-primary disabled:opacity-50",
         switchTrackClass[size],
       )}
       thumbClass={cx(
-        "rounded-full border border-input bg-card transition-transform duration-150",
+        // The thumb stretches toward the side it is going while held, and
+        // settles on a spring once the switch flips.
+        "origin-left rounded-full border border-input bg-card shadow-pill",
+        "transition-transform duration-200 ease-spring-[420,28]",
+        "active:scale-x-125 checked:origin-right",
         switchThumbClass[size],
       )}
       accessibilityLabel={props.label}

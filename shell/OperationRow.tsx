@@ -14,7 +14,7 @@ export interface OperationRowProps {
 export function OperationRow(props: OperationRowProps) {
   const text = props.store.text;
   return (
-    <View class="flex-row items-center gap-2 px-2 py-1.5">
+    <View class="flex-row items-center gap-2 rounded-(--radius-md) px-2 py-1.5 transition-colors duration-150 hover:bg-accent/60">
       <View class="flex-1 gap-1">
         <View class="flex-row items-baseline gap-1.5">
           <Label variant="strong" lines={1}>
