@@ -11,7 +11,7 @@ use crate::core::library::install::TakeoverOrigin;
 use crate::core::metadata::{SkillMetadata, parse_skill_md_content};
 use crate::core::model::{InstalledSkill, SkillSource};
 
-pub(super) const MAX_ENTRIES: usize = 4096;
+pub(super) const MAX_ENTRIES: usize = 32768;
 pub(super) const MAX_CANDIDATES: usize = 256;
 pub(super) const MAX_SKILL_MD_BYTES: u64 = 1024 * 1024;
 pub(super) const MAX_ZIP_BYTES: u64 = 50 * 1024 * 1024;

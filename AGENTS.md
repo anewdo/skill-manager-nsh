@@ -6,10 +6,9 @@
 
 ## 技术栈
 
-- nsh / nsh-core `0.9.0`，TSX 原生 UI，不使用 React、Web DOM 或 Tauri API。
+- nsh / nsh-core `0.9.0`，TSX 原生 UI
 - Rust 2024；`src/api/` 负责 nsh 接口边界，`src/core/` 负责可测试的领域与基础设施逻辑。
 - SQLite（rusqlite）、serde / serde\_json、reqwest、Git CLI、SHA-256、ZIP、tokio broadcast。
-- TypeScript 通过 `nativeModule("skills-manager-nsh/native")` 调用 Rust。
 
 ## 项目结构
 
@@ -30,15 +29,12 @@ src/api/                   # native.rs：AppNative、JsError、blocking、Callba
 src/core/                  # 模型、Store、路径、队列；library/、local_import/ 按职责拆分
 src/core/sources/          # common.rs：来源共用类型与下载入口；GitHub、well-known、skills.sh、预览
 .nsh/types/                # nsh 自动生成的声明
-docs/plans/                # 已确认的产品与实施计划；当前路线图为 2026-11-11-roadmap.md
-docs/progress/             # 分模块实现状态与验证记录
-docs/todo/                 # 后续工作安排
 ```
 
 ## nsh 开发注意事项
 
 - Rust 的 `mod.rs` 只声明模块；共享类型、常量和函数放在 `common.rs` 或 `shared.rs`，调用方直接引用具体职责模块。
-- 以本机安装的 nsh 版本为准（当前 `0.9.0`），`nsh.json` 的 `"nsh"` 声明项目要求的最低版本
+- 以本机安装的 nsh 版本为准，`nsh.json` 的 `"nsh"` 声明项目要求的最低版本
 - 查询 nsh API 或行为时，先读 `docs/NSH-DOCS-LOOKUP.md`；优先 Context7 `/longbridge/nsh`，每项最多 4 次查询，不臆造 API 或文档地址
 - 原生服务通过 `#[module]` 注册；Rust snake\_case 方法会生成 TypeScript camelCase 名称
 - 修改原生接口后同步更新 `lib/api.ts` 和 `lib/types.ts`，运行 `nsh check` 并核对生成声明；`.nsh/types/` 不手工编辑
@@ -46,8 +42,7 @@ docs/todo/                 # 后续工作安排
 - Git、HTTP、哈希、ZIP 和批量文件 IO 不得占用 UI 引擎线程；操作事件使用 `Callback<JsonValue>.post(...)`。
 - 原生错误保留 `code`、`message`、`retryable` 和可选 `details`，前端通过字段处理，不解析错误字符串。
 - UI 使用 nsh 组件和 `signal` 响应式模型，不套用 React hooks 或浏览器全局对象。
-- 涉及 UI 的改动必须在 nsh debug 中实际操作黄金路径和边界情况；类型检查和模板测试不能代替功能验收。
-- UI验收测试要么交由用户做, 要么在真实宿主机上跑, 否则会报错
+- 除非难以手工触发, 否则一般UI测试交给用户; 纯UI层改动不编写, 不运行任何测试.
 
 ## UI 约定
 
@@ -59,29 +54,9 @@ docs/todo/                 # 后续工作安排
 - 对话框统一用 `Modal`，操作结果统一用 `store.notify` 的 Toast，进行中的操作统一显示在侧边栏底部的任务指示里。
 - `nsh test` 的无界面运行会读写真实的 `~/.skills-manager-nsh`。常驻测试只做不改变已保存设置和技能库的操作；会安装、删除或改设置的实机验收脚本放在 `temp/`，用完删除。
 
-## 核心业务约束
-
-- 只使用独立的 `~/.skills-manager-nsh/`，不得读取或修改原项目的 `~/.skills-manager` 数据
-- Preview 只在用户显式调用时联网；启动、打开详情和列表加载不得隐式触发预览下载
-- 拒绝路径逃逸、链接、特殊文件、危险 ZIP 条目、重复路径和超限归档
-- 文本内容身份统一 CRLF/LF 并忽略末尾一个换行；二进制保持字节精确，哈希候选必须再经完整文件树判同
-- 技能库是单一集合，目录为扁平的 `skills/<name>/`，名称全库唯一；来源只是 Skill 的属性，没有来源的 Skill 不能更新
-- 同 source lineage 走更新；同内容不同来源复用安装；同名不同内容使用数字后缀（`skill-2`、`skill-3`）
-- Deployment 记录是历史意图而非所有权证明：移除或覆盖 Deploy Target 中的任何内容前，必须用 `symlink_metadata` 确认磁盘现状与记录一致
-- 不得静默覆盖本地修改。目录 rename 后进入不可取消提交边界，数据库失败必须恢复文件系统状态
-- 仅在真实提交后发送技能库变更事件（`library-changed`）；UI 和设置页只展示已经实现的能力
-
 ## 验证与文档
 
-完成 Rust 或接口改动后运行：
-
-```bash
-cargo fmt --check
-cargo test
-cargo clippy --all-targets -- -D warnings
-nsh check
-nsh test
-```
+完成 Rust 或接口改动后记得运行fmt和clippy以及check
 
 > 测试尽量仅运行本次改动相关部分而非全量运行
 

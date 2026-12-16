@@ -349,6 +349,34 @@ fn the_drawer_reports_deployed_available_and_blocked_entries() {
 }
 
 #[test]
+fn an_unrecorded_library_link_blocks_a_new_deployment_and_stays_untouched() {
+    let env = env(DeployMode::Link);
+    add_skill(&env, "one", "demo");
+    let library = env.repo.skill_path("demo").unwrap();
+    fs::create_dir_all(&env.root).unwrap();
+    let existing = env.root.join("demo");
+    super::link::create(&library, &existing).unwrap();
+
+    let error = deploy(&env, "one", true).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(deployment_record(&env, "one").is_none());
+    assert!(is_link(&fs::symlink_metadata(&existing).unwrap()));
+    assert!(
+        env.store
+            .deployments_for_root(&env.root)
+            .unwrap()
+            .is_empty()
+    );
+    let drawer = service::drawer(&env.store, &env.repo, &env.home, &env.agent).unwrap();
+    let candidate = drawer
+        .candidates
+        .iter()
+        .find(|candidate| candidate.skill_id == "one")
+        .unwrap();
+    assert_eq!(candidate.state, CandidateState::Blocked);
+}
+
+#[test]
 fn an_unclear_marker_pauses_the_agent_and_blocks_writes() {
     let env = env(DeployMode::Link);
     add_skill(&env, "one", "demo");

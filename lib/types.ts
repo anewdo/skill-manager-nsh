@@ -90,7 +90,7 @@ export interface SkillSource {
   git_ref?: string;
   subpath?: string;
   url?: string;
-  /** 本地导入的规范化绝对路径：文件夹为 Skill 目录，ZIP 为归档文件。 */
+  /** 本地导入的规范化绝对路径：文件夹为 Skill 目录，ZIP 为压缩包路径。 */
   path?: string;
   digest?: string;
 }
@@ -263,7 +263,7 @@ export interface ImportCandidate {
   name: string;
   description: string | null;
   origin: ImportCandidateOrigin;
-  /** 文件夹绝对路径或包含归档内位置的 ZIP 展示路径。 */
+  /** 文件夹绝对路径，或带包内位置的 ZIP 压缩包路径。 */
   path: string;
 }
 

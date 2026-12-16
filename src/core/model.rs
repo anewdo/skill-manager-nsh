@@ -279,7 +279,7 @@ pub struct SkillSource {
     pub subpath: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// 本地导入来源的规范化绝对路径：文件夹为 Skill 目录，ZIP 为归档文件。
+    /// 本地导入来源的规范化绝对路径：文件夹为 Skill 目录，ZIP 为压缩包路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -63,9 +63,9 @@ pub(crate) fn stage_skill(
     for (count, entry) in walker.enumerate() {
         context.check_cancelled()?;
         if count > MAX_ENTRIES {
-            return Err(AppError::invalid_input(
-                "skill contains more than 4096 entries",
-            ));
+            return Err(AppError::invalid_input(format!(
+                "skill contains more than {MAX_ENTRIES} entries"
+            )));
         }
         let entry = entry.map_err(|error| AppError::new(ErrorCode::Io, error.to_string()))?;
         check_ancestors(entry.path())?;

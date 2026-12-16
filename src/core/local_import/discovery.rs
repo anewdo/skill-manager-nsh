@@ -188,9 +188,9 @@ fn scan(root: &Path) -> Result<ScanResult> {
         }
         count += 1;
         if count > MAX_ENTRIES {
-            return Err(AppError::invalid_input(
-                "source contains more than 4096 entries",
-            ));
+            return Err(AppError::invalid_input(format!(
+                "source contains more than {MAX_ENTRIES} entries"
+            )));
         }
         let relative = relative_path(root, entry.path())?;
         safe_relative_path(&relative)?;

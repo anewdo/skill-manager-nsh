@@ -8,7 +8,7 @@ use super::skill_path::{PathBudget, safe_relative_path};
 use super::sources::common::DownloadObserver;
 
 const MAX_EXTRACTED_BYTES: u64 = 100 * 1024 * 1024;
-const MAX_ARCHIVE_ENTRIES: usize = 4096;
+const MAX_ARCHIVE_ENTRIES: usize = 32768;
 
 pub(crate) fn extract_zip(
     bytes: &[u8],
