@@ -9,6 +9,7 @@ use super::common::{
     source_id,
 };
 use super::discovery::{discover_all_agent_sources, discover_source};
+use super::logging;
 use super::staging::stage_candidate;
 use crate::core::central_repo::CentralRepo;
 use crate::core::error::{AppError, ErrorCode, Result};
@@ -82,6 +83,7 @@ impl LocalImports {
             (snapshot(&session), garbage)
         };
         drop(garbage);
+        logging::discovery("add", &discovery);
         Ok(discovery)
     }
 
@@ -110,6 +112,7 @@ impl LocalImports {
             (snapshot(&session), garbage)
         };
         drop(garbage);
+        logging::discovery("scan-agents", &discovery);
         Ok(discovery)
     }
 
@@ -150,6 +153,7 @@ impl LocalImports {
             (snapshot(&session), garbage)
         };
         drop(garbage);
+        logging::discovery("rescan", &discovery);
         discovery
     }
 
@@ -331,6 +335,7 @@ impl LocalImportBatch {
                 error,
                 unmanaged_copy,
             };
+            logging::import_item(&item);
             report.items.push(item);
         }
         Ok(report)

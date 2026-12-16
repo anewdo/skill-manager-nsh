@@ -11,6 +11,7 @@ use crate::core::error::{AppError, Result};
 use crate::core::http;
 use crate::core::library;
 use crate::core::local_import::session::LocalImports;
+use crate::core::log;
 use crate::core::market;
 use crate::core::model::{
     InstalledSkill, OperationEvent, OperationKind, OperationLabel, Settings, SettingsPatch,
@@ -685,6 +686,7 @@ fn app_state() -> Result<Arc<AppState>> {
     APP_STATE
         .get_or_init(|| {
             let repo = CentralRepo::default_location()?;
+            log::init(repo.logs_dir());
             let store = Store::open(&repo)?;
             Ok(Arc::new(AppState {
                 repo,
