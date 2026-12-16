@@ -146,12 +146,24 @@ impl AppNative {
         .await
     }
 
-    /// 重新扫描手动文件夹根，并清除 ZIP 候选。
+    /// 只读扫描所有 Agent 的主 Skills 目录，刷新可接管的 Agent 候选。
+    pub async fn scan_agents_local_import() -> std::result::Result<JsonValue, JsError> {
+        run_json(|| {
+            let state = app_state()?;
+            let _guard = local_available(&state)?;
+            let home = paths::home_directory()?;
+            state.local_imports.scan_agents(&state.store, &home)
+        })
+        .await
+    }
+
+    /// 重新扫描手动文件夹根与所有 Agent 目录，并清除 ZIP 候选。
     pub async fn rescan_local_import() -> std::result::Result<JsonValue, JsError> {
         run_json(|| {
             let state = app_state()?;
             let _guard = local_available(&state)?;
-            Ok(state.local_imports.rescan(&state.repo))
+            let home = paths::home_directory()?;
+            Ok(state.local_imports.rescan(&state.repo, &state.store, &home))
         })
         .await
     }

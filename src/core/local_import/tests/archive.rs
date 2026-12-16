@@ -27,14 +27,32 @@ fn zip_snapshot_survives_original_deletion_and_partial_import_retries_release_it
     let retry = import(&session, &repo, &store, &ids(&session.snapshot()));
     assert_eq!(retry.items[0].status, ImportStatus::Added);
     assert!(session.snapshot().sources.is_empty());
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
     assert_eq!(store.list_skills().unwrap().len(), 2);
-    assert!(
-        store
-            .list_skills()
-            .unwrap()
-            .iter()
-            .all(|skill| skill.source.is_none())
+    assert!(store.list_skills().unwrap().iter().all(|skill| {
+        skill.source.as_ref().is_some_and(|source| {
+            source.source_type == crate::core::model::SourceType::Zip
+                && source.path.as_deref()
+                    == Some(crate::core::agents::paths::display(&path).as_str())
+        })
+    }));
+    let mut sources = store
+        .list_skills()
+        .unwrap()
+        .into_iter()
+        .map(|skill| {
+            let source = skill.source.unwrap();
+            (source.subpath.unwrap(), source.source_key)
+        })
+        .collect::<Vec<_>>();
+    sources.sort();
+    let key = crate::core::agents::paths::path_key(&path);
+    assert_eq!(
+        sources,
+        vec![
+            ("a".to_owned(), format!("zip:{key}#a")),
+            ("b".to_owned(), format!("zip:{key}#b")),
+        ]
     );
 }
 
@@ -59,10 +77,10 @@ fn replacing_zip_expires_old_candidates_and_waits_for_batch_owners_to_release() 
         })
         .unwrap();
     wait_terminal(&queue, &id);
-    assert!(!old_root.exists());
+    wait_path_gone(&old_root);
     assert_eq!(session.snapshot().candidates[0].name, "new");
     session.discard();
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
     assert!(zip.exists());
 }
 
@@ -74,7 +92,7 @@ fn dropping_a_session_releases_zip_resources_and_restart_has_no_candidates() {
     add(&session, &repo, &[&zip]);
     assert_eq!(staged(&repo).len(), 1);
     drop(session);
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
     assert!(LocalImports::default().snapshot().candidates.is_empty());
     assert!(zip.exists());
 }
@@ -112,7 +130,7 @@ fn unsafe_zip_sources_are_rejected_without_losing_other_candidates_or_temp_files
                 .iter()
                 .any(|issue| issue.error.code == ErrorCode::UnsafePath)
         );
-        assert!(staged(&repo).is_empty());
+        wait_staged_empty(&repo);
     }
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     writer
@@ -120,7 +138,7 @@ fn unsafe_zip_sources_are_rejected_without_losing_other_candidates_or_temp_files
         .unwrap();
     fs::write(&zip, writer.finish().unwrap().into_inner()).unwrap();
     assert_eq!(ids(&add(&session, &repo, &[&zip])), ids(&safe));
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
     archive(
         &zip,
         &[
@@ -143,7 +161,7 @@ fn unsafe_zip_sources_are_rejected_without_losing_other_candidates_or_temp_files
             .iter()
             .any(|issue| issue.error.code == ErrorCode::InvalidSkill)
     );
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
 }
 
 #[test]
@@ -163,7 +181,7 @@ fn unselected_zip_candidates_stay_available_until_the_last_item_is_imported() {
     assert_eq!(session.snapshot().candidates[0].name, "second");
     assert_eq!(staged(&repo).len(), 1);
     import(&session, &repo, &store, &ids(&session.snapshot()));
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
     assert_eq!(fs::read(zip).unwrap(), original);
 }
 
@@ -183,7 +201,7 @@ fn oversized_archive_entries_and_archives_with_too_many_entries_are_rejected() {
     let result = add(&session, &repo, &[&zip]);
     assert!(result.candidates.is_empty());
     assert_eq!(result.sources[0].status, "failed");
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..=MAX_ENTRIES {
         writer
@@ -194,5 +212,5 @@ fn oversized_archive_entries_and_archives_with_too_many_entries_are_rejected() {
     let result = add(&session, &repo, &[&zip]);
     assert!(result.candidates.is_empty());
     assert_eq!(result.sources[0].status, "failed");
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
 }

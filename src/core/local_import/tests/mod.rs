@@ -1,3 +1,4 @@
+mod agent;
 mod archive;
 mod cancellation;
 mod common;

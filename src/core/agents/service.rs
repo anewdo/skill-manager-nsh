@@ -11,16 +11,13 @@ use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::AgentRecord;
 use crate::core::store::Store;
 
-pub fn list(store: &Store, repo: &CentralRepo, home: &Path) -> Result<Vec<AgentSummary>> {
+pub fn resolved_all(store: &Store, home: &Path) -> Result<Vec<ResolvedAgent>> {
     let records = store.agent_records()?;
-    let settings = store.settings()?;
-    let hidden = settings.hidden_agents;
-    let order = settings.agent_order;
-    let mut summaries = Vec::new();
+    let order = store.settings()?.agent_order;
+    let mut agents = Vec::new();
 
     for adapter in registry::FIRST_BATCH.iter() {
-        let agent = detect::resolve_builtin(adapter, home);
-        summaries.push(summary(&agent, &hidden, store, repo)?);
+        agents.push(detect::resolve_builtin(adapter, home));
     }
 
     let mut custom: Vec<&AgentRecord> = records
@@ -34,11 +31,19 @@ pub fn list(store: &Store, repo: &CentralRepo, home: &Path) -> Result<Vec<AgentS
             .then_with(|| left.key.cmp(&right.key))
     });
     for record in custom {
-        let agent = detect::resolve_custom(record);
-        summaries.push(summary(&agent, &hidden, store, repo)?);
+        agents.push(detect::resolve_custom(record));
     }
 
-    summaries.sort_by_key(|agent| rank(&order, &agent.key));
+    agents.sort_by_key(|agent| rank(&order, &agent.key));
+    Ok(agents)
+}
+
+pub fn list(store: &Store, repo: &CentralRepo, home: &Path) -> Result<Vec<AgentSummary>> {
+    let hidden = store.settings()?.hidden_agents;
+    let mut summaries = Vec::new();
+    for agent in resolved_all(store, home)? {
+        summaries.push(summary(&agent, &hidden, store, repo)?);
+    }
     Ok(summaries)
 }
 

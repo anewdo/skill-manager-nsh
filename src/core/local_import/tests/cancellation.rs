@@ -34,7 +34,7 @@ fn cancellation_during_commit_finishes_current_item_and_cancels_remaining_items(
     assert_eq!(report.items[1].status, ImportStatus::Cancelled);
     assert_eq!(store.list_skills().unwrap().len(), 1);
     assert_eq!(session.snapshot().candidates[0].name, "second");
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn cancellation_before_the_first_item_keeps_all_candidates_and_originals() {
     assert_eq!(ids(&session.snapshot()), ids(&discovery));
     assert!(store.list_skills().unwrap().is_empty());
     assert!(root.join("SKILL.md").exists());
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn cancelling_queued_import_does_not_run_the_batch() {
     wait_terminal(&queue, &barrier);
     assert_eq!(ids(&session.snapshot()), ids(&discovery));
     assert!(store.list_skills().unwrap().is_empty());
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn cancelling_a_queued_zip_batch_releases_its_lease_before_the_worker_is_availab
         .unwrap();
     assert_eq!(queue.cancel(&id).unwrap().state, OperationState::Cancelled);
     session.discard();
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
     continue_tx.send(()).unwrap();
     wait_terminal(&queue, &blocker);
     assert!(store.list_skills().unwrap().is_empty());

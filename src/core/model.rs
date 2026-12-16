@@ -32,12 +32,25 @@ pub enum SourceType {
     GitHub,
     #[serde(rename = "well_known")]
     WellKnown,
+    #[serde(rename = "folder")]
+    Folder,
+    #[serde(rename = "zip")]
+    Zip,
 }
 
 string_enum!(SourceType, {
     GitHub => "github",
-    WellKnown => "well_known"
+    WellKnown => "well_known",
+    Folder => "folder",
+    Zip => "zip"
 });
+
+impl SourceType {
+    /// Whether this source can be downloaded or updated from a remote.
+    pub fn is_remote(self) -> bool {
+        matches!(self, Self::GitHub | Self::WellKnown)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,8 +279,17 @@ pub struct SkillSource {
     pub subpath: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// 本地导入来源的规范化绝对路径：文件夹为 Skill 目录，ZIP 为归档文件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+}
+
+impl SkillSource {
+    pub fn is_remote(&self) -> bool {
+        self.source_type.is_remote()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

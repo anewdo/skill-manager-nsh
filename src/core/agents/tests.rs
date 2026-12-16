@@ -58,6 +58,7 @@ fn local_skill(id: &str, root: &str) -> InstalledSkill {
         git_ref: Some("main".to_owned()),
         subpath: Some(root.to_owned()),
         url: None,
+        path: None,
         digest: None,
     });
     skill

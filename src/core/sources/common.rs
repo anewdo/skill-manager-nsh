@@ -84,6 +84,10 @@ pub fn download(
         SourceType::WellKnown => {
             well_known::download(source, &network.proxy, &repo.staging_dir(), observer)
         }
+        SourceType::Folder | SourceType::Zip => Err(AppError::new(
+            crate::core::error::ErrorCode::Unsupported,
+            "local import sources have no remote download",
+        )),
     }
 }
 
@@ -135,6 +139,10 @@ pub(crate) fn canonical_source(source: SkillSource) -> Result<SkillSource> {
             Ok(canonical)
         }
         SourceType::WellKnown => well_known::canonical_source(&source),
+        SourceType::Folder | SourceType::Zip => Err(AppError::new(
+            crate::core::error::ErrorCode::Unsupported,
+            "local import sources do not participate in remote updates",
+        )),
     }
 }
 
@@ -153,6 +161,7 @@ mod tests {
             git_ref: None,
             subpath: Some("nested/skill".to_string()),
             url: Some("https://attacker.invalid/owner/repo.git".to_string()),
+            path: None,
             digest: None,
         };
         let canonical = canonical_source(source).unwrap();

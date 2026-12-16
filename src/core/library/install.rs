@@ -1,25 +1,44 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use chrono::Utc;
 use serde::Serialize;
+use serde_json::json;
 use uuid::Uuid;
 
 use super::common::{
     cleanup_parent_directories, create_parent_directories, deployed_error, ensure_target_missing,
     progress, target_conflict,
 };
+use crate::core::agents::common::is_link;
+use crate::core::agents::paths as agent_paths;
 use crate::core::central_repo::CentralRepo;
 use crate::core::content_identity::{content_hash, files_identical};
+use crate::core::deploy::baseline;
+use crate::core::deploy::common::{BACKUP_PREFIX, STAGING_PREFIX};
+use crate::core::deploy::service as deploy_service;
 use crate::core::error::{AppError, ErrorCode, Result};
-use crate::core::model::{InstalledSkill, LocalState, OperationProgress, SkillSource, UpdateState};
+use crate::core::model::{
+    DeployMode, DeploymentRecord, InstalledSkill, LocalState, OperationProgress, SkillSource,
+    UpdateState,
+};
 use crate::core::naming::{allocate_name, root_key};
 use crate::core::network::NetworkSettings;
 use crate::core::operations::OperationContext;
 use crate::core::sources::common::{DownloadedSkill, canonical_source, download};
 use crate::core::sources::github::common::GitVerification;
 use crate::core::store::Store;
+
+/// The Agent source directory one Agent-scan candidate is taken over from.
+#[derive(Clone)]
+pub(crate) struct TakeoverOrigin {
+    pub(crate) agent_key: String,
+    pub(crate) home: PathBuf,
+    pub(crate) agent_root: PathBuf,
+    pub(crate) source_root: PathBuf,
+    pub(crate) source_dir_name: String,
+}
 
 /// An install result plus a note about a same-named copy the app does not manage.
 #[derive(Debug, Serialize)]
@@ -28,12 +47,6 @@ pub struct InstallOutcome {
     pub(super) skill: InstalledSkill,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) unmanaged_copy: Option<String>,
-}
-
-/// A library directory that has no database record yet.
-struct UnmanagedRoot {
-    name: String,
-    identical: bool,
 }
 
 pub fn install_from_source(
@@ -105,9 +118,11 @@ pub(super) fn install_with_download(
     Ok((outcome.skill, outcome.unmanaged_copy))
 }
 
+#[derive(Debug)]
 pub(crate) struct CommitOutcome {
     pub skill: InstalledSkill,
     pub reused: bool,
+    pub updated: bool,
     pub unmanaged_copy: Option<String>,
 }
 
@@ -132,34 +147,61 @@ pub(crate) fn commit_prepared(
         source.digest = downloaded.digest.clone();
         source
     });
-    if let Some(skill) = find_identical(repo, &existing, &downloaded.skill_root, &hash)? {
+    if let Some(local) = source.as_ref().filter(|source| !source.is_remote())
+        && let Some(existing_skill) = existing.iter().find(|skill| {
+            skill
+                .source
+                .as_ref()
+                .is_some_and(|installed| installed.source_key == local.source_key)
+        })
+    {
+        let library_path = repo.skill_path(&existing_skill.root_relpath)?;
+        let identical = existing_skill.baseline_hash.as_deref() == Some(hash.as_str())
+            && fs::symlink_metadata(&library_path).is_ok()
+            && files_identical(&downloaded.skill_root, &library_path)?;
+        if identical {
+            context.check_cancelled()?;
+            let failures = deploy_service::overwrite_copies(store, repo, existing_skill, context)?;
+            if !failures.is_empty() {
+                return Err(super::update::copy_sync_error(&failures));
+            }
+            return Ok(CommitOutcome {
+                skill: existing_skill.clone(),
+                reused: true,
+                updated: false,
+                unmanaged_copy: None,
+            });
+        }
+        return update_local_skill(LocalReimport {
+            repo,
+            store,
+            downloaded,
+            existing: existing_skill,
+            source: local,
+            hash: &hash,
+            context,
+            commit_progress,
+        });
+    }
+    if let Some(mut skill) = find_identical(repo, &existing, &downloaded.skill_root, &hash)? {
         context.check_cancelled()?;
+        if let Some(local) = source.as_ref().filter(|source| !source.is_remote())
+            && skill.source.is_none()
+        {
+            let updated_at = Utc::now().timestamp_millis();
+            store.update_skill_source(&skill.id, Some(local), updated_at)?;
+            skill.source = Some(local.clone());
+            skill.updated_at = updated_at;
+            context.library_changed();
+        }
         return Ok(CommitOutcome {
             skill,
             reused: true,
+            updated: false,
             unmanaged_copy: None,
         });
     }
-    let (unmanaged, occupied) =
-        inspect_library_roots(repo, &existing, &skill_name, &downloaded.skill_root, &hash)?;
-    if let Some(adoptable) = unmanaged.iter().find(|root| root.identical) {
-        context.progress(commit_progress)?;
-        let skill = adopt_unmanaged_root(
-            store,
-            adoptable,
-            &skill_name,
-            downloaded,
-            source.as_ref(),
-            &hash,
-        )?;
-        context.library_changed();
-        return Ok(CommitOutcome {
-            skill,
-            reused: false,
-            unmanaged_copy: None,
-        });
-    }
-    let unmanaged_copy = unmanaged.first().map(|root| root.name.clone());
+    let (unmanaged_copy, occupied) = inspect_library_roots(repo, &existing, &skill_name)?;
 
     let relative_root = allocate_name(&skill_name, &occupied)?;
     context.progress(commit_progress)?;
@@ -226,27 +268,104 @@ pub(crate) fn commit_prepared(
     Ok(CommitOutcome {
         skill,
         reused: false,
+        updated: false,
         unmanaged_copy,
     })
 }
 
-/// Takes an unmanaged library directory into the database when its files
-/// match the download, so the same skill is not stored twice.
-fn adopt_unmanaged_root(
-    store: &Store,
-    root: &UnmanagedRoot,
-    skill_name: &str,
-    downloaded: &DownloadedSkill,
-    source: Option<&SkillSource>,
-    hash: &str,
-) -> Result<InstalledSkill> {
+struct LocalReimport<'a> {
+    repo: &'a CentralRepo,
+    store: &'a Store,
+    downloaded: &'a DownloadedSkill,
+    existing: &'a InstalledSkill,
+    source: &'a SkillSource,
+    hash: &'a str,
+    context: &'a OperationContext,
+    commit_progress: OperationProgress,
+}
+
+fn update_local_skill(job: LocalReimport<'_>) -> Result<CommitOutcome> {
+    let LocalReimport {
+        repo,
+        store,
+        downloaded,
+        existing,
+        source,
+        hash,
+        context,
+        commit_progress,
+    } = job;
+    context.check_cancelled()?;
+    context.progress(commit_progress)?;
+    let target = repo.skill_path(&existing.root_relpath)?;
+    let created_parents = create_parent_directories(&target)?;
+    let backup_relpath = format!("local-reimport-{}", Uuid::new_v4());
+    let backup_path = repo.staging_path(&backup_relpath)?;
+    let backup = match fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => {
+            ensure_target_missing(&backup_path, &backup_relpath)?;
+            if let Err(error) = fs::rename(&target, &backup_path) {
+                cleanup_parent_directories(&created_parents);
+                return Err(error.into());
+            }
+            Some(backup_path)
+        }
+        Ok(_) => {
+            cleanup_parent_directories(&created_parents);
+            return Err(AppError::unsafe_path(
+                "library skill path is not a real directory",
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            cleanup_parent_directories(&created_parents);
+            return Err(error.into());
+        }
+    };
+
+    if let Err(error) = fs::rename(&downloaded.skill_root, &target) {
+        let restored = match &backup {
+            Some(backup_path) => fs::rename(backup_path, &target).map_err(|rollback| {
+                AppError::internal(format!(
+                    "placing reimported files failed ({error}); restoring the previous files also failed ({rollback}); original files remain at {}",
+                    backup_path.display()
+                ))
+            }),
+            None => Ok(()),
+        };
+        cleanup_parent_directories(&created_parents);
+        restored?;
+        return Err(error.into());
+    }
+
     let now = Utc::now().timestamp_millis();
+    if let Err(error) = store.update_skill_local_reimport(
+        &existing.id,
+        source,
+        downloaded.revision.as_deref(),
+        hash,
+        now,
+    ) {
+        let moved_new = fs::rename(&target, &downloaded.skill_root);
+        let restored = match &backup {
+            Some(backup_path) => fs::rename(backup_path, &target),
+            None => Ok(()),
+        };
+        if moved_new.is_err() || restored.is_err() {
+            return Err(AppError::internal(format!(
+                "database update failed ({error}); restoring the previous skill failed; files remain at {}",
+                target.display()
+            )));
+        }
+        cleanup_parent_directories(&created_parents);
+        return Err(error);
+    }
+
+    if let Some(backup_path) = backup {
+        let _ = fs::remove_dir_all(&backup_path);
+    }
     let skill = InstalledSkill {
-        id: Uuid::new_v4().to_string(),
-        display_name: skill_name.to_string(),
-        root_relpath: root.name.clone(),
-        root_key: root_key(&root.name),
-        source: source.cloned(),
+        source: Some(source.clone()),
         installed_revision: downloaded.revision.clone(),
         remote_revision: None,
         baseline_hash: Some(hash.to_string()),
@@ -254,25 +373,31 @@ fn adopt_unmanaged_root(
         local_state: LocalState::Clean,
         update_state: UpdateState::Unknown,
         update_checked_at: None,
-        created_at: now,
         updated_at: now,
         last_error: None,
+        ..existing.clone()
     };
-    let verification = GitVerification::from_download(&skill, downloaded, hash);
-    store.insert_verified_skill(&skill, verification.as_ref())?;
-    Ok(skill)
+    context.library_changed();
+    let failures = deploy_service::overwrite_copies(store, repo, &skill, context)?;
+    if failures.is_empty() {
+        Ok(CommitOutcome {
+            skill,
+            reused: false,
+            updated: true,
+            unmanaged_copy: None,
+        })
+    } else {
+        Err(super::update::copy_sync_error(&failures))
+    }
 }
 
-/// Scans the library directory for entries without a database record:
-/// names that collide with the incoming skill stay available for adoption, and
-/// every entry name is reported as occupied so a new install never overwrites one.
+/// Reports the first unmanaged same-named library directory and every occupied
+/// name so new installs get a free suffix.
 fn inspect_library_roots(
     repo: &CentralRepo,
     existing: &[InstalledSkill],
     skill_name: &str,
-    downloaded_root: &Path,
-    hash: &str,
-) -> Result<(Vec<UnmanagedRoot>, BTreeSet<String>)> {
+) -> Result<(Option<String>, BTreeSet<String>)> {
     let managed = existing
         .iter()
         .map(|skill| skill.root_key.clone())
@@ -282,7 +407,7 @@ fn inspect_library_roots(
     let entries = match fs::read_dir(repo.skills_root()) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((unmanaged, occupied));
+            return Ok((None, occupied));
         }
         Err(error) => return Err(error.into()),
     };
@@ -298,13 +423,10 @@ fn inspect_library_roots(
         if !file_type.is_dir() || file_type.is_symlink() {
             continue;
         }
-        let path = entry.path();
-        let identical = content_hash(&path).is_ok_and(|local| local == hash)
-            && files_identical(downloaded_root, &path).unwrap_or(false);
-        unmanaged.push(UnmanagedRoot { name, identical });
+        unmanaged.push(name);
     }
-    unmanaged.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok((unmanaged, occupied))
+    unmanaged.sort();
+    Ok((unmanaged.into_iter().next(), occupied))
 }
 
 /// Whether `candidate` is the skill name or one of its numeric suffixes.
@@ -364,6 +486,9 @@ fn clear_missing_lineage(
     Ok(())
 }
 fn reject_existing_lineage(existing: &[InstalledSkill], source: &SkillSource) -> Result<()> {
+    if !source.is_remote() {
+        return Ok(());
+    }
     if let Some(skill) = existing.iter().find(|skill| {
         skill
             .source
@@ -400,4 +525,267 @@ fn find_identical(
         }
     }
     Ok(None)
+}
+
+enum LibraryPlan {
+    Reuse {
+        skill: InstalledSkill,
+    },
+    New {
+        skill: InstalledSkill,
+        library_path: PathBuf,
+    },
+}
+
+impl LibraryPlan {
+    fn skill(&self) -> &InstalledSkill {
+        match self {
+            Self::Reuse { skill } | Self::New { skill, .. } => skill,
+        }
+    }
+
+    fn inserts_record(&self) -> bool {
+        !matches!(self, Self::Reuse { .. })
+    }
+}
+
+fn takeover_source_changed(origin: &TakeoverOrigin, message: &str) -> AppError {
+    AppError::new(ErrorCode::Conflict, message).with_details(json!({
+        "reason": "source_changed",
+        "agent": origin.agent_key,
+        "path": agent_paths::display(&origin.source_root),
+        "rescanRequired": true,
+    }))
+}
+
+fn valid_takeover_dir_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    ) && !name.starts_with(BACKUP_PREFIX)
+        && !name.starts_with(STAGING_PREFIX)
+}
+
+fn new_installed_skill(
+    downloaded: &DownloadedSkill,
+    relative_root: String,
+    display_root_key: String,
+    source: Option<SkillSource>,
+    hash: &str,
+) -> InstalledSkill {
+    let now = Utc::now().timestamp_millis();
+    InstalledSkill {
+        id: Uuid::new_v4().to_string(),
+        display_name: downloaded.metadata.name.clone(),
+        root_relpath: relative_root,
+        root_key: display_root_key,
+        source,
+        installed_revision: downloaded.revision.clone(),
+        remote_revision: None,
+        baseline_hash: Some(hash.to_string()),
+        current_hash: Some(hash.to_string()),
+        local_state: LocalState::Clean,
+        update_state: UpdateState::Unknown,
+        update_checked_at: None,
+        created_at: now,
+        updated_at: now,
+        last_error: None,
+    }
+}
+
+/// Takes an Agent-scanned Skill into the library and replaces its source
+/// directory with a deployment in the same local commit.
+pub(crate) fn commit_takeover(
+    repo: &CentralRepo,
+    store: &Store,
+    downloaded: &DownloadedSkill,
+    origin: &TakeoverOrigin,
+    context: &OperationContext,
+    commit_progress: OperationProgress,
+) -> Result<CommitOutcome> {
+    context.check_cancelled()?;
+
+    // Everything the scan saw is checked again before any write.
+    let agent = crate::core::agents::service::resolve(store, &origin.agent_key, &origin.home)?;
+    let root = agent_paths::normalize(&agent.skills_path);
+    if !agent_paths::same_path(&root, &origin.agent_root) {
+        return Err(takeover_source_changed(
+            origin,
+            "the agent skills directory changed; rescan and select again",
+        ));
+    }
+    if !valid_takeover_dir_name(&origin.source_dir_name) {
+        return Err(takeover_source_changed(
+            origin,
+            "the source directory name is not valid",
+        ));
+    }
+    let source_root = root.join(&origin.source_dir_name);
+    if !agent_paths::same_path(&source_root, &origin.source_root) {
+        return Err(takeover_source_changed(
+            origin,
+            "the source directory changed; rescan and select again",
+        ));
+    }
+    let inspection = deploy_service::inspect_pending(store, repo, &origin.agent_key)?;
+    if inspection.paused {
+        return Err(AppError::new(
+            ErrorCode::Conflict,
+            "this agent is paused until its unfinished deployment is checked",
+        )
+        .with_details(json!({
+            "reason": "deployment_paused",
+            "agent": origin.agent_key,
+            "notes": inspection.notes,
+        })));
+    }
+    let metadata = fs::symlink_metadata(&source_root)
+        .map_err(|_| takeover_source_changed(origin, "the source directory is missing"))?;
+    if is_link(&metadata) || !metadata.is_dir() {
+        return Err(takeover_source_changed(
+            origin,
+            "the source directory is not a real directory",
+        ));
+    }
+    let snapshot_hash = baseline::compute(&downloaded.skill_root).map_err(|error| {
+        takeover_source_changed(origin, &format!("the staged skill is unreadable: {error}"))
+    })?;
+    let current_hash = baseline::compute(&source_root).map_err(|error| {
+        takeover_source_changed(
+            origin,
+            &format!("the source directory cannot be checked: {error}"),
+        )
+    })?;
+    if snapshot_hash != current_hash {
+        return Err(takeover_source_changed(
+            origin,
+            "the source directory changed; rescan and select again",
+        ));
+    }
+
+    let hash = content_hash(&downloaded.skill_root)?;
+    let skill_name = downloaded.metadata.name.clone();
+    let existing = store.list_skills()?;
+    let (unmanaged_copy, occupied) = inspect_library_roots(repo, &existing, &skill_name)?;
+    let plan = if let Some(skill) = find_identical(repo, &existing, &downloaded.skill_root, &hash)?
+    {
+        let library_path = repo.skill_path(&skill.root_relpath)?;
+        deploy_service::validate_source(&library_path)?;
+        LibraryPlan::Reuse { skill }
+    } else {
+        let relative_root = allocate_name(&skill_name, &occupied)?;
+        let final_root_key = root_key(&relative_root);
+        if existing
+            .iter()
+            .any(|skill| skill.root_key == final_root_key)
+        {
+            return Err(target_conflict(&relative_root));
+        }
+        let library_path = repo.skill_path(&relative_root)?;
+        ensure_target_missing(&library_path, &relative_root)?;
+        let skill = new_installed_skill(downloaded, relative_root, final_root_key, None, &hash);
+        LibraryPlan::New {
+            skill,
+            library_path,
+        }
+    };
+
+    let dir_name = origin.source_dir_name.as_str();
+    let dir_key = agent_paths::name_key(dir_name);
+    let final_path = root.join(dir_name);
+    if let Some(target) = deploy_service::target_for_root(store, &root)?
+        && let Some(other) = store
+            .deployment_records_for_target(&target.id)?
+            .into_iter()
+            .find(|record| record.dir_key == dir_key || record.skill_id == plan.skill().id)
+    {
+        return Err(deploy_service::refusal(
+            "name_taken",
+            Some(&final_path),
+            &origin.agent_key,
+            &plan.skill().id,
+            DeployMode::Copy,
+            None,
+            format!(
+                "this agent already has a deployment record for {dir_name} ({})",
+                other.skill_id
+            ),
+        ));
+    }
+
+    context.progress(commit_progress)?;
+    deploy_service::ensure_root(&root)?;
+    let target = store.ensure_global_target(&origin.agent_key, &root)?;
+    let created_parents = match &plan {
+        LibraryPlan::New {
+            skill,
+            library_path,
+        } => {
+            let created_parents = create_parent_directories(library_path)?;
+            if let Err(error) = ensure_target_missing(library_path, &skill.root_relpath) {
+                cleanup_parent_directories(&created_parents);
+                return Err(error);
+            }
+            if let Err(error) = fs::rename(&downloaded.skill_root, library_path) {
+                cleanup_parent_directories(&created_parents);
+                return Err(error.into());
+            }
+            created_parents
+        }
+        LibraryPlan::Reuse { .. } => Vec::new(),
+    };
+
+    let record = DeploymentRecord {
+        target_id: target.id.clone(),
+        target_root: target.root_path.clone(),
+        skill_id: plan.skill().id.clone(),
+        dir_name: dir_name.to_owned(),
+        dir_key,
+        mode: DeployMode::Copy,
+        deployed_hash: Some(snapshot_hash),
+    };
+    let verification = if plan.inserts_record() {
+        GitVerification::from_download(
+            plan.skill(),
+            downloaded,
+            plan.skill().baseline_hash.as_deref().unwrap(),
+        )
+    } else {
+        None
+    };
+    let skill_insert: Option<(&InstalledSkill, Option<&GitVerification>)> = if plan.inserts_record()
+    {
+        Some((plan.skill(), verification.as_ref()))
+    } else {
+        None
+    };
+    if let Err(error) = store.commit_takeover(skill_insert, &record) {
+        if let LibraryPlan::New { library_path, .. } = &plan {
+            let moved_new = fs::rename(library_path, &downloaded.skill_root);
+            if moved_new.is_err() {
+                return Err(AppError::internal(format!(
+                    "database insert failed ({error}); restoring the library files failed; new files remain at {}",
+                    library_path.display()
+                )));
+            }
+            cleanup_parent_directories(&created_parents);
+        }
+        return Err(error);
+    }
+
+    if plan.inserts_record() {
+        context.library_changed();
+    }
+    context.deployment_changed();
+    let (skill, reused) = match plan {
+        LibraryPlan::Reuse { skill } => (skill, true),
+        LibraryPlan::New { skill, .. } => (skill, false),
+    };
+    Ok(CommitOutcome {
+        skill,
+        reused,
+        updated: false,
+        unmanaged_copy,
+    })
 }

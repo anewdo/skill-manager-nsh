@@ -114,6 +114,7 @@ fn github_source(source: &str, skill_id: &str) -> Result<SkillSource> {
         git_ref: None,
         subpath: None,
         url: Some(format!("https://github.com/{repository}.git")),
+        path: None,
         digest: None,
     })
 }
@@ -131,6 +132,7 @@ fn well_known_source(domain: &str, skill_id: &str) -> Result<SkillSource> {
         git_ref: None,
         subpath: None,
         url: Some(format!("https://skills.sh/site/{domain}/{skill_id}")),
+        path: None,
         digest: None,
     })
 }
@@ -390,6 +392,11 @@ fn marketplace_skill(
             .clone()
             .expect("GitHub lineage contains a repository"),
         SourceType::WellKnown => source.trim().to_ascii_lowercase(),
+        SourceType::Folder | SourceType::Zip => {
+            return Err(invalid_response(
+                "skills.sh entries must have a remote source",
+            ));
+        }
     };
     Ok(MarketplaceSkill {
         id: lineage.source_key.clone(),

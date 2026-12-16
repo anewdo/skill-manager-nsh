@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tempfile::TempDir;
 
 use crate::core::error::{AppError, ErrorCode, Result};
+use crate::core::library::install::TakeoverOrigin;
 use crate::core::metadata::{SkillMetadata, parse_skill_md_content};
-use crate::core::model::InstalledSkill;
+use crate::core::model::{InstalledSkill, SkillSource};
 
 pub(super) const MAX_ENTRIES: usize = 4096;
 pub(super) const MAX_CANDIDATES: usize = 256;
@@ -22,6 +22,7 @@ pub(super) const MAX_SKILL_BYTES: u64 = 100 * 1024 * 1024;
 pub enum LocalSourceKind {
     Folder,
     Zip,
+    Agent,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -29,6 +30,7 @@ pub enum LocalSourceKind {
 pub enum LocalOrigin {
     Folder { source_id: String, label: String },
     Zip { source_id: String, label: String },
+    Agent { source_id: String, label: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -67,8 +69,43 @@ pub(super) struct PendingCandidate {
     pub(super) view: LocalCandidate,
     pub(super) root: PathBuf,
     pub(super) metadata: SkillMetadata,
+    pub(super) record_source: Option<SkillSource>,
+    pub(super) takeover: Option<TakeoverOrigin>,
     // 批次快照持有同一资源，替换或丢弃会话不会提前删除运行中的 ZIP。
-    pub(super) _archive: Option<Arc<TempDir>>,
+    pub(super) _archive: Option<Arc<ArchiveDir>>,
+}
+
+pub(super) struct ArchiveDir {
+    path: PathBuf,
+}
+
+impl ArchiveDir {
+    pub(super) fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for ArchiveDir {
+    fn drop(&mut self) {
+        let path = self.path.clone();
+        if fs::remove_dir_all(&path).is_ok() || !path.exists() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("local-import-cleanup".to_owned())
+            .spawn(move || {
+                for _ in 0..20 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    if fs::remove_dir_all(&path).is_ok() || !path.exists() {
+                        return;
+                    }
+                }
+            });
+    }
 }
 
 pub(super) struct SourceSession {
@@ -92,6 +129,7 @@ pub(super) struct Session {
 pub enum ImportStatus {
     Added,
     Existing,
+    Updated,
     Failed,
     Cancelled,
 }
@@ -104,6 +142,8 @@ pub struct LocalImportItem {
     pub status: ImportStatus,
     pub skill: Option<InstalledSkill>,
     pub error: Option<AppError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmanaged_copy: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

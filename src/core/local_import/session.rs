@@ -1,17 +1,18 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::common::{
     DiscoveryIssue, ImportStatus, LocalDiscovery, LocalImportItem, LocalImportReport, LocalSource,
-    LocalSourceKind, PendingCandidate, Session, check_ancestors, display_path, source_id,
+    LocalSourceKind, PendingCandidate, Session, SourceSession, check_ancestors, display_path,
+    source_id,
 };
-use super::discovery::discover_source;
+use super::discovery::{discover_all_agent_sources, discover_source};
 use super::staging::stage_candidate;
 use crate::core::central_repo::CentralRepo;
 use crate::core::error::{AppError, ErrorCode, Result};
-use crate::core::library::install::commit_prepared;
+use crate::core::library::install::{commit_prepared, commit_takeover};
 use crate::core::model::OperationProgress;
 use crate::core::operations::OperationContext;
 use crate::core::store::Store;
@@ -39,77 +40,117 @@ impl LocalImports {
                 "at least one local path is required",
             ));
         }
-        let mut session = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        session.issues.clear();
-        for input in inputs {
-            let result = input_path(input).and_then(|path| {
-                check_ancestors(&path)?;
-                let path = path.canonicalize()?;
-                let metadata = fs::symlink_metadata(&path)?;
-                let kind = if metadata.is_dir() {
-                    LocalSourceKind::Folder
-                } else if metadata.is_file()
-                    && path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-                {
-                    LocalSourceKind::Zip
-                } else {
-                    return Err(AppError::invalid_input("choose a folder or a ZIP archive"));
-                };
-                let id = source_id(&path);
-                let existing = session.sources.iter().position(|source| source.id == id);
-                let old_digest =
-                    existing.and_then(|index| session.sources[index].digest.as_deref());
-                if let Some(source) = discover_source(repo, &path, kind, old_digest) {
-                    for previous in &mut session.sources {
-                        previous.candidates.retain(|old| {
-                            !source
-                                .candidates
-                                .iter()
-                                .any(|new| old.root == new.root && old.view.id != new.view.id)
-                        });
-                    }
-                    if let Some(index) = existing {
-                        session.sources[index] = source;
+        let (discovery, garbage) = {
+            let mut session = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            session.issues.clear();
+            let mut garbage = Vec::new();
+            for input in inputs {
+                let result = input_path(input).and_then(|path| {
+                    check_ancestors(&path)?;
+                    let path = path.canonicalize()?;
+                    let metadata = fs::symlink_metadata(&path)?;
+                    let kind = if metadata.is_dir() {
+                        LocalSourceKind::Folder
+                    } else if metadata.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                    {
+                        LocalSourceKind::Zip
                     } else {
-                        session.sources.push(source);
+                        return Err(AppError::invalid_input("choose a folder or a ZIP archive"));
+                    };
+                    let id = source_id(&path);
+                    let existing = session.sources.iter().position(|source| source.id == id);
+                    let old_digest =
+                        existing.and_then(|index| session.sources[index].digest.as_deref());
+                    if let Some(source) = discover_source(repo, &path, kind, old_digest) {
+                        garbage.extend(insert_source(&mut session, source));
                     }
-                }
-                Ok(())
-            });
-            if let Err(error) = result {
-                session.issues.push(DiscoveryIssue {
-                    path: input.clone(),
-                    error,
+                    Ok(())
                 });
+                if let Err(error) = result {
+                    session.issues.push(DiscoveryIssue {
+                        path: input.clone(),
+                        error,
+                    });
+                }
             }
-        }
-        Ok(snapshot(&session))
+            (snapshot(&session), garbage)
+        };
+        drop(garbage);
+        Ok(discovery)
     }
 
-    pub fn rescan(&self, repo: &CentralRepo) -> LocalDiscovery {
-        let mut session = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let folders: Vec<_> = session
-            .sources
-            .iter()
-            .filter(|source| source.kind == LocalSourceKind::Folder)
-            .map(|source| source.path.clone())
-            .collect();
-        session.sources.clear();
-        session.issues.clear();
-        for path in folders {
-            if let Some(source) = discover_source(repo, &path, LocalSourceKind::Folder, None) {
-                session.sources.push(source);
+    /// 只读扫描所有已知 Agent 的主 Skills 目录，替换会话中的 Agent 候选。
+    pub fn scan_agents(&self, store: &Store, home: &Path) -> Result<LocalDiscovery> {
+        let sources = discover_all_agent_sources(store, home)?;
+        let (discovery, garbage) = {
+            let mut session = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            session.issues.clear();
+            let mut garbage = Vec::new();
+            let mut kept = Vec::with_capacity(session.sources.len());
+            for source in session.sources.drain(..) {
+                if source.kind == LocalSourceKind::Agent {
+                    garbage.extend(source.candidates);
+                } else {
+                    kept.push(source);
+                }
             }
-        }
-        snapshot(&session)
+            session.sources = kept;
+            for source in sources {
+                garbage.extend(insert_source(&mut session, source));
+            }
+            (snapshot(&session), garbage)
+        };
+        drop(garbage);
+        Ok(discovery)
+    }
+
+    pub fn rescan(&self, repo: &CentralRepo, store: &Store, home: &Path) -> LocalDiscovery {
+        let (discovery, garbage) = {
+            let mut session = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let folders: Vec<_> = session
+                .sources
+                .iter()
+                .filter(|source| source.kind == LocalSourceKind::Folder)
+                .map(|source| source.path.clone())
+                .collect();
+            let old = std::mem::take(&mut session.sources);
+            let mut garbage = Vec::new();
+            for source in old {
+                garbage.extend(source.candidates);
+            }
+            session.issues.clear();
+            for path in folders {
+                if let Some(source) = discover_source(repo, &path, LocalSourceKind::Folder, None) {
+                    session.sources.push(source);
+                }
+            }
+            match discover_all_agent_sources(store, home) {
+                Ok(sources) => {
+                    for source in sources {
+                        garbage.extend(insert_source(&mut session, source));
+                    }
+                }
+                Err(error) => session.issues.push(DiscoveryIssue {
+                    path: display_path(home),
+                    error,
+                }),
+            }
+            (snapshot(&session), garbage)
+        };
+        drop(garbage);
+        discovery
     }
 
     pub fn discard(&self) {
@@ -157,19 +198,60 @@ impl LocalImports {
     }
 
     fn forget(&self, id: &str) {
-        let mut session = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for source in &mut session.sources {
-            source
-                .candidates
-                .retain(|candidate| candidate.view.id != id);
-        }
-        session.sources.retain(|source| {
-            source.kind == LocalSourceKind::Folder || !source.candidates.is_empty()
-        });
+        let garbage = {
+            let mut session = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut garbage = Vec::new();
+            for source in &mut session.sources {
+                let mut kept = Vec::with_capacity(source.candidates.len());
+                for candidate in source.candidates.drain(..) {
+                    if candidate.view.id == id {
+                        garbage.push(candidate);
+                    } else {
+                        kept.push(candidate);
+                    }
+                }
+                source.candidates = kept;
+            }
+            session.sources.retain(|source| {
+                source.kind == LocalSourceKind::Folder || !source.candidates.is_empty()
+            });
+            garbage
+        };
+        drop(garbage);
     }
+}
+
+fn insert_source(session: &mut Session, source: SourceSession) -> Vec<PendingCandidate> {
+    let mut removed = Vec::new();
+    for previous in &mut session.sources {
+        let mut kept = Vec::with_capacity(previous.candidates.len());
+        for old in previous.candidates.drain(..) {
+            if source
+                .candidates
+                .iter()
+                .any(|new| old.root == new.root && old.view.id != new.view.id)
+            {
+                removed.push(old);
+            } else {
+                kept.push(old);
+            }
+        }
+        previous.candidates = kept;
+    }
+    if let Some(index) = session
+        .sources
+        .iter()
+        .position(|existing| existing.id == source.id)
+    {
+        let old = std::mem::replace(&mut session.sources[index], source);
+        removed.extend(old.candidates);
+    } else {
+        session.sources.push(source);
+    }
+    removed
 }
 
 impl LocalImportBatch {
@@ -197,21 +279,36 @@ impl LocalImportBatch {
                 let job_repo = repo.clone();
                 let job_store = store.clone();
                 let installing = progress("installing", false);
-                context.run_local(move |lane| {
-                    commit_prepared(&job_repo, &job_store, &prepared, None, &lane, installing)
+                let record_source = candidate.record_source.clone();
+                let takeover = candidate.takeover.clone();
+                context.run_local(move |lane| match takeover {
+                    Some(takeover) => commit_takeover(
+                        &job_repo, &job_store, &prepared, &takeover, &lane, installing,
+                    ),
+                    None => commit_prepared(
+                        &job_repo,
+                        &job_store,
+                        &prepared,
+                        record_source,
+                        &lane,
+                        installing,
+                    ),
                 })
             });
-            let (status, skill, error) = match result {
+            let (status, skill, error, unmanaged_copy) = match result {
                 Ok(outcome) => {
                     self.session.forget(&candidate.view.id);
                     (
                         if outcome.reused {
                             ImportStatus::Existing
+                        } else if outcome.updated {
+                            ImportStatus::Updated
                         } else {
                             ImportStatus::Added
                         },
                         Some(outcome.skill),
                         None,
+                        outcome.unmanaged_copy,
                     )
                 }
                 Err(error) => (
@@ -222,16 +319,19 @@ impl LocalImportBatch {
                     },
                     None,
                     Some(error),
+                    None,
                 ),
             };
-            report.items.push(LocalImportItem {
+            let item = LocalImportItem {
                 candidate_id: candidate.view.id.clone(),
                 name: candidate.view.name.clone(),
                 path: candidate.view.path.clone(),
                 status,
                 skill,
                 error,
-            });
+                unmanaged_copy,
+            };
+            report.items.push(item);
         }
         Ok(report)
     }

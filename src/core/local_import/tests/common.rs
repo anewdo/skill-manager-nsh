@@ -86,6 +86,26 @@ pub(super) fn staged(repo: &CentralRepo) -> Vec<PathBuf> {
         .collect()
 }
 
+pub(super) fn wait_staged_empty(repo: &CentralRepo) {
+    for _ in 0..80 {
+        if staged(repo).is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("staged files remain: {:?}", staged(repo));
+}
+
+pub(super) fn wait_path_gone(path: &Path) {
+    for _ in 0..80 {
+        if !path.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("path still exists: {}", path.display());
+}
+
 pub(super) fn archive(path: &Path, entries: &[(&str, &[u8])]) {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, bytes) in entries {

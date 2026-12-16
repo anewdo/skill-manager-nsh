@@ -736,7 +736,7 @@ fn unsafe_candidate_does_not_block_other_selected_skills() {
 }
 
 #[test]
-fn same_content_preserves_a_local_skills_absent_source() {
+fn same_content_preserves_a_local_skills_folder_source() {
     use crate::core::local_import::session::LocalImports;
     use crate::core::operations::test_context;
     let (remote, url) = fixture();
@@ -771,5 +771,16 @@ fn same_content_preserves_a_local_skills_absent_source() {
         report.items[0].skill.as_ref().unwrap().id,
         local_report.items[0].skill.as_ref().unwrap().id
     );
-    assert!(report.items[0].skill.as_ref().unwrap().source.is_none());
+    let source = report.items[0]
+        .skill
+        .as_ref()
+        .unwrap()
+        .source
+        .as_ref()
+        .unwrap();
+    assert_eq!(source.source_type, crate::core::model::SourceType::Folder);
+    assert_eq!(
+        source.path.as_deref(),
+        Some(crate::core::agents::paths::display(&remote.path().join("skills/one")).as_str())
+    );
 }

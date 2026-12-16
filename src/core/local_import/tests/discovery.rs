@@ -17,7 +17,7 @@ fn discovery_appends_deduplicates_and_reports_invalid_metadata_without_writing()
     assert_eq!(ids(&first), ids(&second));
     assert_eq!(second.sources.len(), 2);
     assert!(store.list_skills().unwrap().is_empty());
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
     assert!(
         fs::read_to_string(root.join("SKILL.md"))
             .unwrap()
@@ -27,7 +27,7 @@ fn discovery_appends_deduplicates_and_reports_invalid_metadata_without_writing()
 
 #[test]
 fn discovery_distinguishes_empty_invalid_and_failed_sources_and_accepts_file_urls() {
-    let (temp, repo, _, session) = setup();
+    let (temp, repo, store, session) = setup();
     let empty = temp.path().join("empty");
     let invalid = temp.path().join("invalid");
     fs::create_dir(&empty).unwrap();
@@ -58,7 +58,7 @@ fn discovery_distinguishes_empty_invalid_and_failed_sources_and_accepts_file_url
     fs::remove_dir(&empty).unwrap();
     assert!(
         session
-            .rescan(&repo)
+            .rescan(&repo, &store, &temp.path().join("home"))
             .sources
             .iter()
             .any(|source| source.status == "failed")
@@ -75,12 +75,12 @@ fn rescan_discards_zip_candidates_and_retains_manual_folder_roots() {
     let discovery = add(&session, &repo, &[&folder, &zip]);
     assert_eq!(discovery.candidates.len(), 2);
     assert_eq!(staged(&repo).len(), 1);
-    let after = session.rescan(&repo);
+    let after = session.rescan(&repo, &store, &temp.path().join("home"));
     assert_eq!(after.candidates.len(), 1);
     assert_eq!(after.candidates[0].name, "folder");
     assert_eq!(after.sources.len(), 1);
     assert_eq!(after.sources[0].kind, LocalSourceKind::Folder);
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
     assert!(zip.exists());
     assert!(store.list_skills().unwrap().is_empty());
 }
@@ -96,7 +96,7 @@ fn discovery_limits_report_failure_instead_of_truncating_candidates() {
     assert!(result.candidates.is_empty());
     assert_eq!(result.sources[0].status, "failed");
     assert_eq!(result.issues[0].error.code, ErrorCode::InvalidInput);
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
 }
 
 #[cfg(any(windows, unix))]
@@ -110,7 +110,10 @@ fn folder_links_are_skipped_during_discovery_and_copy_without_losing_valid_skill
     write_skill(&outside, "external", "sentinel");
     directory_link(&outside, &root.join("linked"));
     directory_link(&outside, &root.join("a/linked"));
-    directory_link(&temp.path().join("missing"), &root.join("broken"));
+    let missing = temp.path().join("missing");
+    fs::create_dir_all(&missing).unwrap();
+    directory_link(&missing, &root.join("broken"));
+    fs::remove_dir_all(&missing).unwrap();
     let discovery = add(&session, &repo, &[&root]);
     assert!(discovery.issues.is_empty());
     assert_eq!(discovery.sources[0].status, "ready");
@@ -141,7 +144,7 @@ fn folder_links_are_skipped_during_discovery_and_copy_without_losing_valid_skill
             .unwrap()
             .ends_with("sentinel")
     );
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
 }
 
 #[test]

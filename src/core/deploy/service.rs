@@ -775,6 +775,27 @@ pub fn refresh_copies(
     skill: &InstalledSkill,
     context: &OperationContext,
 ) -> Result<Vec<CopySyncFailure>> {
+    refresh_copies_with(store, repo, skill, context, false)
+}
+
+/// Replaces every deployed copy with the library's current files, including
+/// copies that were changed locally.
+pub fn overwrite_copies(
+    store: &Store,
+    repo: &CentralRepo,
+    skill: &InstalledSkill,
+    context: &OperationContext,
+) -> Result<Vec<CopySyncFailure>> {
+    refresh_copies_with(store, repo, skill, context, true)
+}
+
+fn refresh_copies_with(
+    store: &Store,
+    repo: &CentralRepo,
+    skill: &InstalledSkill,
+    context: &OperationContext,
+    allow_modified: bool,
+) -> Result<Vec<CopySyncFailure>> {
     let source = repo.skill_path(&skill.root_relpath)?;
     let source_hash = baseline::compute(&source)?;
     let mut failures = Vec::new();
@@ -783,7 +804,7 @@ pub fn refresh_copies(
         if record.mode != DeployMode::Copy {
             continue;
         }
-        match refresh_copy(store, &source, &source_hash, &record) {
+        match refresh_copy(store, &source, &source_hash, &record, allow_modified) {
             Ok(true) => changed = true,
             Ok(false) => {}
             Err(failure) => failures.push(failure),
@@ -801,11 +822,9 @@ fn refresh_copy(
     source: &Path,
     source_hash: &str,
     record: &DeploymentRecord,
+    allow_modified: bool,
 ) -> std::result::Result<bool, CopySyncFailure> {
     let final_path = Path::new(&record.target_root).join(&record.dir_name);
-    if record.deployed_hash.as_deref() == Some(source_hash) {
-        return Ok(false);
-    }
     match fs::symlink_metadata(&final_path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Ok(_) => {}
@@ -816,25 +835,32 @@ fn refresh_copy(
             ));
         }
     }
-    let Some(expected) = record.deployed_hash.as_deref() else {
-        return Err(sync_failure(
-            &final_path,
-            "the copy has no baseline to check it against".to_owned(),
-        ));
-    };
-    match baseline::matches(&final_path, expected) {
-        Ok(true) => {}
-        Ok(false) => {
+    if record.deployed_hash.as_deref() == Some(source_hash)
+        && (!allow_modified || baseline::matches(&final_path, source_hash).unwrap_or(false))
+    {
+        return Ok(false);
+    }
+    if !allow_modified {
+        let Some(expected) = record.deployed_hash.as_deref() else {
             return Err(sync_failure(
                 &final_path,
-                "the copy was changed after it was deployed; it is kept".to_owned(),
+                "the copy has no baseline to check it against".to_owned(),
             ));
-        }
-        Err(error) => {
-            return Err(sync_failure(
-                &final_path,
-                format!("checking it failed: {error}"),
-            ));
+        };
+        match baseline::matches(&final_path, expected) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(sync_failure(
+                    &final_path,
+                    "the copy was changed after it was deployed; it is kept".to_owned(),
+                ));
+            }
+            Err(error) => {
+                return Err(sync_failure(
+                    &final_path,
+                    format!("checking it failed: {error}"),
+                ));
+            }
         }
     }
 
@@ -1243,14 +1269,14 @@ fn candidate_for(
     }
 }
 
-fn target_for_root(store: &Store, root: &Path) -> Result<Option<DeployTargetRecord>> {
+pub(crate) fn target_for_root(store: &Store, root: &Path) -> Result<Option<DeployTargetRecord>> {
     Ok(store
         .deploy_targets()?
         .into_iter()
         .find(|target| paths::same_path(Path::new(&target.root_path), root)))
 }
 
-fn validate_source(source: &Path) -> Result<()> {
+pub(crate) fn validate_source(source: &Path) -> Result<()> {
     match fs::symlink_metadata(source) {
         Ok(metadata) if metadata.is_dir() && !crate::core::agents::common::is_link(&metadata) => {
             Ok(())
@@ -1274,7 +1300,7 @@ fn validate_source(source: &Path) -> Result<()> {
 }
 
 /// Creates the Skills root on the first deployment, and nothing else.
-fn ensure_root(root: &Path) -> Result<()> {
+pub(crate) fn ensure_root(root: &Path) -> Result<()> {
     match fs::symlink_metadata(root) {
         Ok(metadata) if crate::core::agents::common::is_link(&metadata) => {
             match fs::metadata(root) {
@@ -1317,19 +1343,19 @@ fn ensure_root(root: &Path) -> Result<()> {
     }
 }
 
-struct PendingSpec<'a> {
-    operation: PendingOperation,
-    agent_key: &'a str,
-    target_id: &'a str,
-    skill_id: &'a str,
-    dir_name: &'a str,
-    mode: DeployMode,
-    final_path: &'a Path,
-    staging_path: Option<&'a Path>,
-    backup_path: Option<&'a Path>,
+pub(crate) struct PendingSpec<'a> {
+    pub(crate) operation: PendingOperation,
+    pub(crate) agent_key: &'a str,
+    pub(crate) target_id: &'a str,
+    pub(crate) skill_id: &'a str,
+    pub(crate) dir_name: &'a str,
+    pub(crate) mode: DeployMode,
+    pub(crate) final_path: &'a Path,
+    pub(crate) staging_path: Option<&'a Path>,
+    pub(crate) backup_path: Option<&'a Path>,
 }
 
-fn new_pending(spec: PendingSpec<'_>) -> PendingDeployment {
+pub(crate) fn new_pending(spec: PendingSpec<'_>) -> PendingDeployment {
     PendingDeployment {
         id: Uuid::new_v4().to_string(),
         operation: spec.operation,
@@ -1358,7 +1384,7 @@ fn unchanged(agent_key: &str, skill_id: &str, mode: Option<DeployMode>) -> Deplo
     }
 }
 
-fn refusal(
+pub(crate) fn refusal(
     reason: &str,
     path: Option<&Path>,
     agent_key: &str,
@@ -1397,7 +1423,7 @@ fn link_failure(agent_key: &str, skill_id: &str, final_path: &Path, message: &st
     }))
 }
 
-fn keep_site(
+pub(crate) fn keep_site(
     store: &Store,
     pending: &PendingDeployment,
     message: &str,

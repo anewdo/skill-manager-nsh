@@ -118,7 +118,7 @@ fn same_lineage_conflicts_before_download_without_overwriting_files() {
 }
 
 #[test]
-fn adopts_an_unmanaged_copy_with_identical_content() {
+fn installs_with_a_suffix_and_reports_an_unmanaged_same_named_directory() {
     let (_temp, repo, store) = setup();
     let orphan = repo.skills_root().join("demo");
     write_skill(&orphan, "demo", "same");
@@ -132,30 +132,6 @@ fn adopts_an_unmanaged_copy_with_identical_content() {
 
     assert_eq!(snapshot.state, OperationState::Succeeded);
     let value = snapshot.result.unwrap();
-    assert!(value.get("unmanaged_copy").is_none());
-    let skill: InstalledSkill = serde_json::from_value(value).unwrap();
-    assert_eq!(skill.root_relpath, "demo");
-    assert_eq!(skill.local_state, LocalState::Clean);
-    assert_eq!(skill.baseline_hash, Some(content_hash(&orphan).unwrap()));
-    assert_eq!(store.list_skills().unwrap().len(), 1);
-    assert_eq!(store.skill(&skill.id).unwrap(), Some(skill));
-}
-
-#[test]
-fn installs_with_a_suffix_when_an_unmanaged_copy_differs() {
-    let (_temp, repo, store) = setup();
-    let orphan = repo.skills_root().join("demo");
-    write_skill(&orphan, "demo", "local copy");
-
-    let snapshot = run_install(
-        &repo,
-        &store,
-        source("owner/repo"),
-        downloaded(&repo, "demo", "from market"),
-    );
-
-    assert_eq!(snapshot.state, OperationState::Succeeded);
-    let value = snapshot.result.unwrap();
     assert_eq!(
         value.get("unmanaged_copy").and_then(|copy| copy.as_str()),
         Some("demo")
@@ -163,10 +139,10 @@ fn installs_with_a_suffix_when_an_unmanaged_copy_differs() {
     let skill: InstalledSkill = serde_json::from_value(value).unwrap();
     assert_eq!(skill.root_relpath, "demo-2");
     let orphan_content = fs::read_to_string(orphan.join("SKILL.md")).unwrap();
-    assert!(orphan_content.contains("local copy"));
+    assert!(orphan_content.contains("same"));
     let installed_content =
         fs::read_to_string(skill_path(&repo, "demo-2").join("SKILL.md")).unwrap();
-    assert!(installed_content.contains("from market"));
+    assert!(installed_content.contains("same"));
 }
 
 #[test]

@@ -475,7 +475,7 @@ fn finish_update(
 }
 
 /// The library and its links are current; these copies are not.
-fn copy_sync_error(failures: &[CopySyncFailure]) -> AppError {
+pub(super) fn copy_sync_error(failures: &[CopySyncFailure]) -> AppError {
     let paths: Vec<&str> = failures
         .iter()
         .map(|failure| failure.path.as_str())

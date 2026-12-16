@@ -372,6 +372,7 @@ impl UrlImportBatch {
                 status,
                 skill,
                 error,
+                unmanaged_copy: None,
             });
         }
         self.imports.forget(&self.session_id, &completed);

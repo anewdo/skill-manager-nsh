@@ -1,6 +1,7 @@
 use super::common::*;
 use crate::core::content_identity::content_hash;
-use crate::core::model::{LocalState, OperationEventKind};
+use crate::core::deploy::baseline;
+use crate::core::model::{DeployMode, DeploymentRecord, LocalState, OperationEventKind};
 
 #[test]
 fn imports_source_free_content_and_reuses_it_without_duplicate_events() {
@@ -26,7 +27,16 @@ fn imports_source_free_content_and_reuses_it_without_duplicate_events() {
     assert_eq!(report.items.len(), 1);
     assert_eq!(report.items[0].status, ImportStatus::Added);
     let skill = report.items[0].skill.as_ref().unwrap();
-    assert!(skill.source.is_none());
+    let source = skill.source.as_ref().unwrap();
+    assert_eq!(source.source_type, crate::core::model::SourceType::Folder);
+    assert_eq!(
+        source.path.as_deref(),
+        Some(crate::core::agents::paths::display(&root).as_str())
+    );
+    assert_eq!(
+        source.source_key,
+        format!("folder:{}", crate::core::agents::paths::path_key(&root))
+    );
     assert!(skill.installed_revision.is_none());
     assert_eq!(skill.local_state, LocalState::Clean);
     assert_eq!(skill.baseline_hash, skill.current_hash);
@@ -54,7 +64,81 @@ fn imports_source_free_content_and_reuses_it_without_duplicate_events() {
     assert_eq!(report.items[0].status, ImportStatus::Existing);
     assert_eq!(report.items[0].skill.as_ref().unwrap().id, skill.id);
     assert_eq!(store.list_skills().unwrap().len(), 1);
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
+}
+
+#[test]
+fn local_import_records_its_source_on_an_identical_entry_without_a_source() {
+    let (temp, repo, store, session) = setup();
+    let root = temp.path().join("input");
+    write_skill(&root, "demo", "one");
+    let discovery = add(&session, &repo, &[&root]);
+    let first = import(&session, &repo, &store, &ids(&discovery));
+    let skill = first.items[0].skill.clone().unwrap();
+    store.update_skill_source(&skill.id, None, 2).unwrap();
+
+    let discovery = add(&session, &repo, &[&root]);
+    let second = import(&session, &repo, &store, &ids(&discovery));
+    assert_eq!(second.items[0].status, ImportStatus::Existing);
+    let stored = store.skill(&skill.id).unwrap().unwrap();
+    let source = stored.source.as_ref().unwrap();
+    assert_eq!(source.source_type, crate::core::model::SourceType::Folder);
+    assert_eq!(
+        source.path.as_deref(),
+        Some(crate::core::agents::paths::display(&root).as_str())
+    );
+}
+
+#[test]
+fn reimporting_a_changed_folder_updates_the_existing_skill_and_overwrites_deployed_copies() {
+    let (temp, repo, store, session) = setup();
+    let root = temp.path().join("input");
+    write_skill(&root, "demo", "one");
+    let discovery = add(&session, &repo, &[&root]);
+    let first = import(&session, &repo, &store, &ids(&discovery));
+    let skill = first.items[0].skill.clone().unwrap();
+    let library_path = repo.skill_path("demo").unwrap();
+
+    let target_root = temp.path().join("agent").join("skills");
+    let target = store.ensure_global_target("codex", &target_root).unwrap();
+    let deployed_path = target_root.join("demo");
+    write_skill(&deployed_path, "demo", "old deployed copy");
+    let record = DeploymentRecord {
+        target_id: target.id.clone(),
+        target_root: target.root_path.clone(),
+        skill_id: skill.id.clone(),
+        dir_name: "demo".to_owned(),
+        dir_key: crate::core::agents::paths::name_key("demo"),
+        mode: DeployMode::Copy,
+        deployed_hash: Some(baseline::compute(&library_path).unwrap()),
+    };
+    store.commit_deployment_add(&record, "no-pending").unwrap();
+    write_skill(&library_path, "demo", "manual library edit");
+    write_skill(&root, "demo", "two");
+
+    let discovery = add(&session, &repo, &[&root]);
+    let report = import(&session, &repo, &store, &ids(&discovery));
+
+    assert_eq!(report.items[0].status, ImportStatus::Updated);
+    assert_eq!(report.items[0].skill.as_ref().unwrap().id, skill.id);
+    assert_eq!(store.list_skills().unwrap().len(), 1);
+    assert!(
+        fs::read_to_string(library_path.join("SKILL.md"))
+            .unwrap()
+            .ends_with("two")
+    );
+    assert!(
+        fs::read_to_string(deployed_path.join("SKILL.md"))
+            .unwrap()
+            .ends_with("two")
+    );
+    let updated = store.deployment_records_for_skill(&skill.id).unwrap();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(
+        updated[0].deployed_hash.as_deref(),
+        Some(baseline::compute(&library_path).unwrap().as_str())
+    );
+    wait_staged_empty(&repo);
 }
 
 #[test]
@@ -102,7 +186,7 @@ fn metadata_changes_require_rescan_while_body_changes_use_current_files() {
     );
     assert!(store.list_skills().unwrap().is_empty());
     assert_eq!(ids(&session.snapshot()), ids(&original));
-    let rescanned = session.rescan(&repo);
+    let rescanned = session.rescan(&repo, &store, &temp.path().join("home"));
     assert_ne!(ids(&rescanned), ids(&original));
     assert!(session.prepare(&ids(&original)).is_err());
     write_skill(&root, "changed", "最新正文");
@@ -113,7 +197,7 @@ fn metadata_changes_require_rescan_while_body_changes_use_current_files() {
             .unwrap()
             .ends_with("最新正文")
     );
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
 }
 
 #[test]
@@ -129,7 +213,7 @@ fn a_missing_root_fails_only_its_item_and_successful_candidates_are_removed() {
     assert_eq!(report.items[1].status, ImportStatus::Added);
     assert_eq!(session.snapshot().candidates.len(), 1);
     assert_eq!(store.list_skills().unwrap().len(), 1);
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
 }
 
 #[test]
@@ -159,7 +243,7 @@ fn database_failure_rolls_back_one_item_continues_and_emits_only_for_commits() {
     assert!(!repo.skill_path("bad").unwrap().exists());
     assert_eq!(store.list_skills().unwrap().len(), 1);
     assert_eq!(session.snapshot().candidates[0].name, "bad");
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
     let mut changes = 0;
     while let Ok(event) = events.try_recv() {
         if event.kind == OperationEventKind::LibraryChanged {
@@ -191,7 +275,7 @@ fn a_candidate_root_replaced_by_a_link_cannot_be_imported() {
             .unwrap()
             .ends_with("sentinel")
     );
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
 }
 
 #[test]
@@ -205,6 +289,6 @@ fn a_skill_containing_the_repository_staging_directory_cannot_import_itself() {
         report.items[0].error.as_ref().unwrap().code,
         ErrorCode::UnsafePath
     );
-    assert!(staged(&repo).is_empty());
+    wait_staged_empty(&repo);
     assert!(store.list_skills().unwrap().is_empty());
 }

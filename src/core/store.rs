@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -105,6 +106,60 @@ impl Store {
              SET current_hash = ?1, local_state = ?2, updated_at = ?3
              WHERE id = ?4",
             params![current_hash, local_state.as_str(), updated_at, id],
+        )?;
+        if affected == 0 {
+            return Err(skill_not_found());
+        }
+        Ok(())
+    }
+
+    pub fn update_skill_source(
+        &self,
+        id: &str,
+        source: Option<&SkillSource>,
+        updated_at: i64,
+    ) -> Result<()> {
+        let (source_type, source_key, source_json) = source_columns(source)?;
+        let affected = self.conn()?.execute(
+            "UPDATE skills
+             SET source_type = ?1, source_key = ?2, source_json = ?3, updated_at = ?4
+             WHERE id = ?5",
+            params![source_type, source_key, source_json, updated_at, id],
+        )?;
+        if affected == 0 {
+            return Err(skill_not_found());
+        }
+        Ok(())
+    }
+
+    pub fn update_skill_local_reimport(
+        &self,
+        id: &str,
+        source: &SkillSource,
+        installed_revision: Option<&str>,
+        content_hash: &str,
+        updated_at: i64,
+    ) -> Result<()> {
+        let (source_type, source_key, source_json) = source_columns(Some(source))?;
+        let affected = self.conn()?.execute(
+            "UPDATE skills
+             SET source_type = ?1, source_key = ?2, source_json = ?3,
+                 installed_revision = ?4, remote_revision = NULL,
+                 baseline_hash = ?5, current_hash = ?5, local_state = ?6,
+                 update_state = ?7, update_checked_at = NULL, last_error = NULL,
+                 updated_at = ?8, git_verification = NULL
+             WHERE id = ?9",
+            params![
+                source_type,
+                source_key,
+                source_json,
+                installed_revision,
+                content_hash,
+                LocalState::Clean.as_str(),
+                UpdateState::Unknown.as_str(),
+                updated_at,
+                id,
+            ],
         )?;
         if affected == 0 {
             return Err(skill_not_found());
@@ -442,6 +497,29 @@ impl Store {
         Ok(())
     }
 
+    /// Deployment directory keys grouped by their target root's normalized path key.
+    pub fn deployment_dir_keys_by_root(&self) -> Result<HashMap<String, HashSet<String>>> {
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT d.dir_key, t.root_path
+             FROM deployments d
+             JOIN deploy_targets t ON t.id = d.target_id",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut grouped: HashMap<String, HashSet<String>> = HashMap::new();
+        for (dir_key, root_path) in rows {
+            grouped
+                .entry(super::agents::paths::path_key(Path::new(&root_path)))
+                .or_default()
+                .insert(dir_key);
+        }
+        Ok(grouped)
+    }
+
     /// Deployments whose target is the given directory. Reading only.
     pub fn deployments_for_root(&self, root: &Path) -> Result<Vec<AgentDeploymentRecord>> {
         let conn = self.conn()?;
@@ -612,6 +690,40 @@ impl Store {
         transaction.execute(
             "DELETE FROM pending_deployments WHERE id = ?1",
             [pending_id],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Commits a taken-over Skill (when new) and its Deployment record in one
+    /// local transaction.
+    pub fn commit_takeover(
+        &self,
+        skill: Option<(&InstalledSkill, Option<&GitVerification>)>,
+        record: &DeploymentRecord,
+    ) -> Result<()> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        if let Some((skill, verification)) = skill {
+            insert_skill_on(&transaction, skill, verification)?;
+        }
+        transaction.execute(
+            "INSERT OR IGNORE INTO target_skills (target_id, skill_id) VALUES (?1, ?2)",
+            params![record.target_id, record.skill_id],
+        )?;
+        transaction.execute(
+            "INSERT INTO deployments
+                (target_id, skill_id, dir_name, dir_key, mode, deployed_hash, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![
+                record.target_id,
+                record.skill_id,
+                record.dir_name,
+                record.dir_key,
+                record.mode.as_str(),
+                record.deployed_hash,
+                now_millis(),
+            ],
         )?;
         transaction.commit()?;
         Ok(())
@@ -1017,6 +1129,7 @@ mod tests {
                 git_ref: Some("main".to_owned()),
                 subpath: Some("skills/demo".to_owned()),
                 url: None,
+                path: None,
                 digest: None,
             }),
             installed_revision: Some("abc123".to_owned()),
