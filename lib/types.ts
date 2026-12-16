@@ -1,4 +1,4 @@
-export type SourceType = "github" | "well_known";
+export type SourceType = "github" | "well_known" | "folder" | "zip";
 export type LocalState = "unknown" | "clean" | "modified" | "missing";
 export type UpdateState = "unknown" | "up_to_date" | "available" | "check_failed";
 export type UpdateConflictPolicy = "reject" | "overwrite";
@@ -90,6 +90,8 @@ export interface SkillSource {
   git_ref?: string;
   subpath?: string;
   url?: string;
+  /** 本地导入的规范化绝对路径：文件夹为 Skill 目录，ZIP 为归档文件。 */
+  path?: string;
   digest?: string;
 }
 
@@ -249,7 +251,7 @@ export interface SkillPreview {
 
 /** Where a candidate for import was found. */
 export type ImportCandidateOrigin = {
-  kind: "folder" | "zip";
+  kind: "folder" | "zip" | "agent";
   source_id: string;
   label: string;
 };
@@ -268,7 +270,7 @@ export interface ImportCandidate {
 export interface LocalImportSource {
   id: string;
   path: string;
-  kind: "folder" | "zip";
+  kind: "folder" | "zip" | "agent";
   status: "ready" | "empty" | "invalid" | "failed";
   candidate_count: number;
 }
@@ -279,7 +281,7 @@ export interface LocalDiscovery {
   issues: { path: string; error: AppError }[];
 }
 
-export type ImportStatus = "added" | "existing" | "failed" | "cancelled";
+export type ImportStatus = "added" | "existing" | "updated" | "failed" | "cancelled";
 
 export interface LocalImportItem {
   candidate_id: string;
@@ -288,6 +290,7 @@ export interface LocalImportItem {
   status: ImportStatus;
   skill: InstalledSkill | null;
   error: AppError | null;
+  unmanaged_copy?: string | null;
 }
 
 export interface LocalImportReport {

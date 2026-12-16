@@ -36,11 +36,6 @@ export function localImportRows(
 ): LocalImportRow[] {
   const rows: LocalImportRow[] = [];
   for (const group of groups) {
-    if (group.candidates.length === 1) {
-      const candidate = group.candidates[0];
-      rows.push({ id: candidate.id, candidate });
-      continue;
-    }
     rows.push({ id: group.key, group });
     if (!collapsed.has(group.key)) {
       rows.push(...group.candidates.map((candidate) => ({ id: candidate.id, candidate })));
@@ -56,7 +51,7 @@ export function localImportRows(
 }
 
 export function summarizeImport(report: LocalImportReport, text: TextFn): string {
-  const counts = { added: 0, existing: 0, failed: 0, cancelled: 0 };
+  const counts = { added: 0, existing: 0, updated: 0, failed: 0, cancelled: 0 };
   for (const item of report.items) counts[item.status] += 1;
   return text("import.local.summary", counts);
 }
@@ -74,7 +69,10 @@ export function groupCandidates(
     if (group === undefined) {
       groups.set(key, {
         key,
-        label: text("import.origin.custom"),
+        label:
+          candidate.origin.kind === "agent"
+            ? candidate.origin.label
+            : text("import.origin.custom"),
         roots: [root],
         candidates: [candidate],
       });

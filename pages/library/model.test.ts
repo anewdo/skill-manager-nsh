@@ -5,6 +5,7 @@ import {
   cardColumnsFor,
   filterCounts,
   filterSkills,
+  hasRemoteSource,
   selectedSkills,
   skillById,
   someSelected,
@@ -119,12 +120,29 @@ test("finds a skill by id", () => {
   expect(skillById(entries, "missing")).toBeNull();
 });
 
-test("labels the source with its repository", () => {
+test("labels remote and local import sources", () => {
   expect(sourceLabel(skill("one").source)).toBe("owner/repo");
   expect(sourceLabel(null)).toBe("");
-  expect(sourceLabel({ source_type: "well_known", source_key: "well-known:example.com/x" })).toBe(
-    "well-known:example.com/x",
-  );
+  expect(hasRemoteSource(skill("one").source)).toBe(true);
+  const wellKnown = { source_type: "well_known" as const, source_key: "well-known:example.com/x" };
+  expect(sourceLabel(wellKnown)).toBe("well-known:example.com/x");
+  expect(hasRemoteSource(wellKnown)).toBe(true);
+  const folder = {
+    source_type: "folder" as const,
+    source_key: "folder:c:\\skills\\demo",
+    path: "c:\\skills\\demo",
+  };
+  expect(hasRemoteSource(folder)).toBe(false);
+  expect(sourceLabel(folder)).toBe("c:\\skills\\demo");
+  const zip = {
+    source_type: "zip" as const,
+    source_key: "zip:c:\\bundle.zip#nested",
+    path: "c:\\bundle.zip",
+    subpath: "nested",
+  };
+  expect(hasRemoteSource(zip)).toBe(false);
+  expect(sourceLabel(zip)).toBe("c:\\bundle.zip!/nested");
+  expect(hasRemoteSource(null)).toBe(false);
 });
 
 test("picks the card columns from the window width", () => {

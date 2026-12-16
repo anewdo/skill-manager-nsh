@@ -13,7 +13,7 @@ import { formatBytes, skillBody } from "../../../lib/format";
 import type { AppStore } from "../../../store";
 import type { LibraryController } from "../controller";
 import { localStateKeys, updateStateKeys } from "../labels";
-import { isUpdateAvailable, sourceLabel } from "../model";
+import { hasRemoteSource, isUpdateAvailable, sourceLabel } from "../model";
 
 /** One Installed Skill in full: its states, where it is, and its SKILL.md. */
 export function SkillDetailModal(props: { store: AppStore; controller: LibraryController }) {
@@ -28,7 +28,11 @@ export function SkillDetailModal(props: { store: AppStore; controller: LibraryCo
       open={c.detailOpen()}
       size="lg"
       title={c.detailSkill()?.display_name ?? text("library.detail.title")}
-      subtitle={sourceLabel(c.detailSkill()?.source ?? null) || text("library.source.local")}
+      subtitle={
+        hasRemoteSource(c.detailSkill()?.source ?? null)
+          ? sourceLabel(c.detailSkill()?.source ?? null)
+          : text("library.source.local")
+      }
       closeLabel={text("common.close")}
       onClose={c.closeDetail}
       onClosed={c.detailClosed}
@@ -50,7 +54,7 @@ export function SkillDetailModal(props: { store: AppStore; controller: LibraryCo
                 disabled={renameLocked()}
                 onPress={() => c.openRename(skill())}
               />
-              <If when={skill().source !== null}>
+              <If when={hasRemoteSource(skill().source)}>
                 {() => (
                   <Button
                     label={text("library.checkOne")}
@@ -115,7 +119,7 @@ export function SkillDetailModal(props: { store: AppStore; controller: LibraryCo
                 {(source) => (
                   <Field label={text("library.detail.source")}>
                     <Label class="flex-1" selectable>
-                      {source().source_key}
+                      {hasRemoteSource(source()) ? source().source_key : sourceLabel(source())}
                     </Label>
                   </Field>
                 )}

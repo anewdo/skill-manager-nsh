@@ -17,6 +17,7 @@ import {
   allSelected,
   filterCounts,
   filterSkills,
+  hasRemoteSource,
   selectedSkills,
   skillById,
   someSelected,
@@ -300,7 +301,7 @@ export function createLibraryController(store: AppStore) {
   function checkAll(): void {
     checkUpdates(
       skills()
-        .filter((skill) => skill.source !== null)
+        .filter((skill) => hasRemoteSource(skill.source))
         .map((skill) => skill.id),
     );
   }

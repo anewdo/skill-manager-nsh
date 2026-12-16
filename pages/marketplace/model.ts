@@ -1,8 +1,8 @@
-import type { InstalledSkill, MarketplaceSkill, SourceType } from "../../lib/types";
+import type { InstalledSkill, MarketplaceSkill } from "../../lib/types";
 
 export const SEARCH_LIMIT = 60;
 
-export type SourceFilter = "all" | SourceType;
+export type SourceFilter = "all" | "github" | "well_known";
 
 export const sourceFilters: SourceFilter[] = ["all", "github", "well_known"];
 
@@ -29,7 +29,11 @@ export function githubOwner(entry: MarketplaceSkill): string | null {
 export function installedLineages(skills: readonly InstalledSkill[]): Set<string> {
   const keys = new Set<string>();
   for (const skill of skills) {
-    if (skill.source && skill.local_state !== "missing") {
+    if (
+      skill.source &&
+      (skill.source.source_type === "github" || skill.source.source_type === "well_known") &&
+      skill.local_state !== "missing"
+    ) {
       keys.add(skill.source.source_key);
       if (skill.source.marketplace_skill_id !== undefined) {
         keys.add(`github:${skill.source.repository}/${skill.source.marketplace_skill_id}`);

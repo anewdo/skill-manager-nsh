@@ -39,6 +39,7 @@ function matchesQuery(skill: InstalledSkill, term: string): boolean {
     skill.source?.repository,
     skill.source?.git_ref,
     skill.source?.subpath,
+    skill.source?.path,
   ];
   return values.some((value) => value !== undefined && value.toLowerCase().includes(term));
 }
@@ -97,10 +98,27 @@ export function skillById(
   return skills.find((skill) => skill.id === id) ?? null;
 }
 
+/** Whether a source can be checked or updated remotely. */
+export function hasRemoteSource(source: SkillSource | null): boolean {
+  return (
+    source !== null &&
+    (source.source_type === "github" || source.source_type === "well_known")
+  );
+}
+
 /** Where a skill came from, in short; empty for a skill without a source. */
 export function sourceLabel(source: SkillSource | null): string {
   if (source === null) {
     return "";
+  }
+  if (source.source_type === "folder" || source.source_type === "zip") {
+    if (source.path === undefined) {
+      return source.source_key;
+    }
+    if (source.source_type === "zip" && source.subpath && source.subpath !== ".") {
+      return `${source.path}!/${source.subpath}`;
+    }
+    return source.path;
   }
   return source.repository ?? source.source_key;
 }

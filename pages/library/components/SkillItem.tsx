@@ -4,7 +4,7 @@ import { Badge, Button, Card, Checkbox, IconButton, Label, ListRow } from "../..
 import type { DeploymentAgent, InstalledSkill } from "../../../lib/types";
 import type { TextFn } from "../../../store";
 import { localStateKeys, localStateTone, updateStateKeys, updateStateTone } from "../labels";
-import { isUpdateAvailable, sourceLabel } from "../model";
+import { hasRemoteSource, isUpdateAvailable, sourceLabel } from "../model";
 
 export interface SkillItemProps {
   skill: InstalledSkill;
@@ -120,7 +120,9 @@ function SkillActions(props: SkillItemProps) {
 }
 
 function origin(skill: InstalledSkill, text: TextFn): string {
-  return skill.source === null ? text("library.source.local") : sourceLabel(skill.source);
+  return hasRemoteSource(skill.source) && skill.source !== null
+    ? sourceLabel(skill.source)
+    : text("library.source.local");
 }
 
 /** A skill as one line of the list view. Pressing its texts opens the detail. */

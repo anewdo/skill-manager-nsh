@@ -57,9 +57,22 @@ export function createImportController(store: AppStore) {
   const localBusy = computed(() => localLoading() || localPendingId() !== null);
   const localReport = signal<LocalImportReport | null>(null);
   const localReportOpen = signal(false);
+  let agentPathsScanned = false;
   const localSummary = computed(() => {
     const report = localReport();
     return report === null ? null : summarizeImport(report, text);
+  });
+  const localFailures = computed(() => {
+    const report = localReport();
+    if (report === null) return [];
+    return report.items
+      .filter((item) => item.status === "failed")
+      .map((item) => ({
+        id: item.candidate_id,
+        name: item.name,
+        reason:
+          item.error === null ? text("import.local.unknownError") : store.errorText(item.error),
+      }));
   });
   const localHasZip = computed(() => localDiscovery().sources.some((source) => source.kind === "zip"));
   const localSelected = computed(
@@ -118,6 +131,12 @@ export function createImportController(store: AppStore) {
     void discoverLocal(api.rescanLocalImport, true);
   }
 
+  effect(() => {
+    if (tab() !== "local" || agentPathsScanned) return;
+    agentPathsScanned = true;
+    void discoverLocal(api.scanAgentsLocalImport, false);
+  });
+
   function discardLocal(): void {
     void discoverLocal(api.discardLocalImport, true);
   }
@@ -172,6 +191,17 @@ export function createImportController(store: AppStore) {
         : report.items.some((item) => item.status === "cancelled") ? "info" : "success",
       summarizeImport(report, text),
     );
+    for (const item of report.items) {
+      if (item.unmanaged_copy && item.skill) {
+        store.notify(
+          "info",
+          text("install.unmanagedCopy", {
+            copy: item.unmanaged_copy,
+            installed: item.skill.root_relpath,
+          }),
+        );
+      }
+    }
     try {
       localDiscovery.set(await api.localImportSnapshot());
       await store.refreshSkills();
@@ -238,6 +268,7 @@ export function createImportController(store: AppStore) {
     localReport,
     localReportOpen,
     localSummary,
+    localFailures,
     localHasZip,
     localRows,
     localSelectedIds,

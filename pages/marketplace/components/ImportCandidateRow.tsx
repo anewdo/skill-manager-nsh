@@ -29,7 +29,13 @@ export function ImportCandidateRow(props: ImportCandidateRowProps) {
           <Label variant="strong" lines={1} class="flex-1">
             {props.candidate.name}
           </Label>
-          <Badge label={props.text("import.origin.custom")} />
+          <Badge
+            label={
+              props.candidate.origin.kind === "agent"
+                ? props.candidate.origin.label
+                : props.text("import.origin.custom")
+            }
+          />
         </View>
         <If when={props.candidate.description}>
           {(description) => (

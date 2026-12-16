@@ -45,7 +45,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
           icon="refresh"
           variant="ghost"
           busy={c.localLoading()}
-          disabled={c.localBusy() || c.localDiscovery().sources.length === 0}
+          disabled={c.localBusy()}
           onPress={c.rescanLocal}
           testID="import-local-scan"
         />
@@ -107,7 +107,11 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
           </If>
           <If when={c.localSummary()}>
             {(summary) => (
-              <Banner tone="info" message={summary()} testID="import-local-summary">
+              <Banner
+                tone={c.localFailures().length > 0 ? "warning" : "info"}
+                message={summary()}
+                testID="import-local-summary"
+              >
                 <Button
                   label={text("import.local.results")}
                   size="sm"
@@ -118,6 +122,18 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
               </Banner>
             )}
           </If>
+          <Each of={c.localFailures()}>
+            {(failure) => (
+              <Banner
+                tone="danger"
+                message={text("import.local.failure", {
+                  name: failure().name,
+                  reason: failure().reason,
+                })}
+                testID={`import-local-failure-${failure().id}`}
+              />
+            )}
+          </Each>
           <If when={c.localDiscovery().sources.length > 0 || c.localDiscovery().issues.length > 0}>
             {() => (
               <View class="flex-row justify-end">
@@ -260,6 +276,16 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                       {text("import.local.finalSkill", {
                         name: skill().display_name,
                         path: skill().root_relpath,
+                      })}
+                    </Label>
+                  )}
+                </If>
+                <If when={item().unmanaged_copy}>
+                  {(copy) => (
+                    <Label variant="caption" tone="warning">
+                      {text("install.unmanagedCopy", {
+                        copy: copy(),
+                        installed: item().skill?.root_relpath ?? "",
                       })}
                     </Label>
                   )}

@@ -35,6 +35,7 @@ interface NativeModules {
     importUrlCandidates(sessionId: string, ids: unknown): unknown;
     chooseLocalImport(kind: string): Promise<unknown>;
     discoverLocalImport(paths: unknown): Promise<unknown>;
+    scanAgentsLocalImport(): Promise<unknown>;
     rescanLocalImport(): Promise<unknown>;
     localImportSnapshot(): Promise<unknown>;
     discardLocalImport(): Promise<unknown>;
@@ -100,6 +101,10 @@ export async function chooseLocalImport(kind: "folder" | "zip"): Promise<LocalDi
 
 export async function discoverLocalImport(paths: string[]): Promise<LocalDiscovery> {
   return await AppNative.discoverLocalImport(paths) as LocalDiscovery;
+}
+
+export async function scanAgentsLocalImport(): Promise<LocalDiscovery> {
+  return await AppNative.scanAgentsLocalImport() as LocalDiscovery;
 }
 
 export async function rescanLocalImport(): Promise<LocalDiscovery> {
