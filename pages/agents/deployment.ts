@@ -1,4 +1,5 @@
 import type {
+  DeployMode,
   DeploymentCandidate,
   DeploymentReason,
   DeploymentOutcome,
@@ -61,19 +62,32 @@ export function switchState(
   return { checked, disabled: false, reason: null };
 }
 
+/** The mode a row shows: its deployment's mode, its own choice, then the default. */
+export function effectiveMode(
+  candidate: DeploymentCandidate,
+  override: DeployMode | undefined,
+  defaultMode: DeployMode,
+): DeployMode {
+  return candidate.mode ?? override ?? defaultMode;
+}
+
 /** What one drawer row shows, kept in the list's data rather than row state. */
 export interface DeploymentRowView {
   key: string;
   candidate: DeploymentCandidate;
   switch: SwitchState;
+  mode: DeployMode;
+  modeDisabled: boolean;
 }
 
 export function rowsFor(
   candidates: readonly DeploymentCandidate[],
   agentKey: string,
   optimistic: Readonly<Record<string, boolean>>,
+  modeOverrides: Readonly<Record<string, DeployMode>>,
   pending: ReadonlySet<string>,
   paused: boolean,
+  defaultMode: DeployMode,
 ): DeploymentRowView[] {
   return candidates.map((candidate) => {
     const key = candidateKey(agentKey, candidate.skill_id);
@@ -81,6 +95,12 @@ export function rowsFor(
       key,
       candidate,
       switch: switchState(candidate, optimistic[key], pending.has(key), paused),
+      mode: effectiveMode(candidate, modeOverrides[key], defaultMode),
+      modeDisabled:
+        pending.has(key) ||
+        paused ||
+        candidate.state === "blocked" ||
+        candidate.state === "deployed",
     };
   });
 }
@@ -119,6 +139,15 @@ export function clearAgentOptimistic(
   return next;
 }
 
+/** Keeps the row's chosen deployment mode across deploying and retracting. */
+export function setModeOverride(
+  values: Readonly<Record<string, DeployMode>>,
+  key: string,
+  value: DeployMode,
+): Record<string, DeployMode> {
+  return { ...values, [key]: value };
+}
+
 /** Applies a committed outcome to the cached drawer before the next read. */
 export function applyOutcome(
   candidates: readonly DeploymentCandidate[],
@@ -129,6 +158,7 @@ export function applyOutcome(
       ? {
           ...candidate,
           state: outcome.enabled ? "deployed" : "available",
+          mode: outcome.enabled ? outcome.mode : undefined,
           reason: undefined,
           detail: undefined,
         }

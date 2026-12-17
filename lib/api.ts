@@ -8,6 +8,7 @@ import type {
   AgentWriteResult,
   CacheClearReport,
   DeploymentDrawer,
+  DeployMode,
   SkillDeploymentSummary,
   LocalDiscovery,
   ConnectivityCheck,
@@ -61,7 +62,12 @@ interface NativeModules {
     updateAgent(agentKey: string, patch: unknown): Promise<unknown>;
     deleteAgent(agentKey: string): Promise<unknown>;
     deploymentDrawer(agentKey: string): Promise<unknown>;
-    setSkillDeployment(agentKey: string, skillId: string, enabled: boolean): unknown;
+    setSkillDeployment(
+      agentKey: string,
+      skillId: string,
+      enabled: boolean,
+      mode: DeployMode,
+    ): unknown;
     deploymentSummary(): Promise<unknown>;
     clearCache(): Promise<unknown>;
     testConnectivity(): Promise<unknown>;
@@ -236,8 +242,9 @@ export function setSkillDeployment(
   agentKey: string,
   skillId: string,
   enabled: boolean,
+  mode: DeployMode,
 ): string {
-  return AppNative.setSkillDeployment(agentKey, skillId, enabled) as string;
+  return AppNative.setSkillDeployment(agentKey, skillId, enabled, mode) as string;
 }
 
 export async function deploymentSummary(): Promise<SkillDeploymentSummary[]> {

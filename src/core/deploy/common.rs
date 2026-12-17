@@ -32,6 +32,9 @@ pub struct DeploymentCandidate {
     pub skill_id: String,
     pub display_name: String,
     pub state: CandidateState,
+    /// How the Skill is deployed now; absent while it is not deployed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<DeployMode>,
     /// A structured reason for a blocked entry: `name_conflict`, `file_conflict`,
     /// `foreign_link`, `dangling_link`, `unreadable`, `special_file`,
     /// `skill_missing`, `name_taken` or `paused`.

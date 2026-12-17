@@ -100,8 +100,10 @@ test("rows read the optimistic value of the row they belong to", () => {
     [candidate("one"), candidate("two", { state: "deployed" })],
     "claude",
     { "claude::one": true },
+    {},
     new Set(["claude::two"]),
     false,
+    "link",
   );
   expect(rows[0].switch.checked).toBe(true);
   expect(rows[0].switch.disabled).toBe(false);
@@ -109,17 +111,55 @@ test("rows read the optimistic value of the row they belong to", () => {
   expect(rows[1].switch.disabled).toBe(true);
 });
 
+test("rows default to the saved mode and follow a per-skill choice", () => {
+  const rows = rowsFor(
+    [
+      candidate("one"),
+      candidate("two", { state: "deployed", mode: "copy" }),
+      candidate("three"),
+    ],
+    "claude",
+    {},
+    { "claude::three": "copy" },
+    new Set(),
+    false,
+    "link",
+  );
+  expect(rows[0].mode).toBe("link");
+  expect(rows[1].mode).toBe("copy");
+  expect(rows[2].mode).toBe("copy");
+  expect(rows[2].modeDisabled).toBe(false);
+  expect(rows[1].modeDisabled).toBe(true);
+});
+
+test("retracting keeps the mode the row was deployed with", () => {
+  const retracted = applyOutcome(
+    [candidate("one", { state: "deployed", mode: "copy" })],
+    {
+      agent_key: "claude",
+      skill_id: "one",
+      enabled: false,
+      mode: "copy",
+      changed: true,
+    },
+  );
+  expect(retracted[0].state).toBe("available");
+  expect(retracted[0].mode).toBeUndefined();
+});
+
 test("a committed outcome updates only the Skill it names", () => {
   const changed = applyOutcome(
-    [candidate("one"), candidate("two")],
+    [candidate("one"), candidate("two", { state: "deployed", mode: "link" })],
     {
       agent_key: "claude",
       skill_id: "one",
       enabled: true,
-      mode: "link",
+      mode: "copy",
       changed: true,
     },
   );
   expect(changed[0].state).toBe("deployed");
-  expect(changed[1].state).toBe("available");
+  expect(changed[0].mode).toBe("copy");
+  expect(changed[1].state).toBe("deployed");
+  expect(changed[1].mode).toBe("link");
 });

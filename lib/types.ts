@@ -435,6 +435,8 @@ export interface DeploymentCandidate {
   skill_id: string;
   display_name: string;
   state: DeploymentCandidateState;
+  /** How the Skill is deployed now; absent while it is not deployed. */
+  mode?: DeployMode;
   reason?: DeploymentReason;
   /** The path or link target behind a blocked entry. */
   detail?: string;

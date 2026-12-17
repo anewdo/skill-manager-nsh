@@ -6,6 +6,7 @@ import type {
   AgentDirectorySnapshot,
   AgentSkillPreview,
   AppError,
+  DeployMode,
   DeploymentCandidate,
   DeploymentDrawer,
   DeploymentOutcome,
@@ -24,8 +25,10 @@ import {
   candidateKey,
   clearAgentOptimistic,
   clearOptimistic,
+  effectiveMode,
   filterCandidates,
   rowsFor,
+  setModeOverride,
   setOptimistic,
   switchState,
 } from "./deployment";
@@ -80,6 +83,8 @@ export function createAgentsController(store: AppStore) {
   const drawerQuery = signal("");
   /** A row's own value while its write is on the local lane. */
   const optimistic = signal<Readonly<Record<string, boolean>>>({});
+  /** A row's chosen deployment mode, before or while it is deployed. */
+  const modeOverrides = signal<Readonly<Record<string, DeployMode>>>({});
   const deployPending = signal<ReadonlySet<string>>(new Set());
   const deploymentOperations = signal<Readonly<Record<string, DeploymentRequest>>>({});
   const drawerSequences = new Map<string, number>();
@@ -106,6 +111,7 @@ export function createAgentsController(store: AppStore) {
     const key = drawerKey();
     return key === null ? false : drawerLoading().has(key);
   });
+  const defaultDeployMode = () => store.settings()?.deploy_mode ?? "link";
   const deployRows = computed(() => {
     const key = drawerKey();
     if (key === null) {
@@ -115,8 +121,10 @@ export function createAgentsController(store: AppStore) {
       deployFiltered(),
       key,
       optimistic(),
+      modeOverrides(),
       deployPending(),
       drawer()?.paused === true,
+      defaultDeployMode(),
     );
   });
 
@@ -326,6 +334,10 @@ export function createAgentsController(store: AppStore) {
       return;
     }
     applyDrawerOutcome(request.agentKey, outcome);
+    if (outcome.mode !== undefined) {
+      // Retracting keeps the mode it was deployed with as the row's choice.
+      modeOverrides.set(setModeOverride(modeOverrides(), request.rowKey, outcome.mode));
+    }
     store.notify(
       "success",
       request.next
@@ -348,18 +360,28 @@ export function createAgentsController(store: AppStore) {
     }
   }
 
+  /** Reads the row's current candidate from the drawer rather than a row closure. */
+  function currentCandidate(agentKey: string, skillId: string): DeploymentCandidate | null {
+    const current = drawers()[agentKey];
+    if (current === undefined) {
+      return null;
+    }
+    return current.candidates.find((candidate) => candidate.skill_id === skillId) ?? null;
+  }
+
   /** Flips one switch and lets the shared operation indicator track the write. */
   function toggleDeployment(candidate: DeploymentCandidate, next: boolean): void {
     const agentKey = drawerKey();
     if (agentKey === null) {
       return;
     }
-    const key = candidateKey(agentKey, candidate.skill_id);
+    const fresh = currentCandidate(agentKey, candidate.skill_id) ?? candidate;
+    const key = candidateKey(agentKey, fresh.skill_id);
     if (deployPending().has(key)) {
       return;
     }
     const current = switchState(
-      candidate,
+      fresh,
       optimistic()[key],
       false,
       drawer()?.paused ?? false,
@@ -368,19 +390,49 @@ export function createAgentsController(store: AppStore) {
       return;
     }
 
+    const mode = effectiveMode(fresh, modeOverrides()[key], defaultDeployMode());
     optimistic.set(setOptimistic(optimistic(), key, next));
     setKeyActive(deployPending, key, true);
     try {
-      const operationId = api.setSkillDeployment(agentKey, candidate.skill_id, next);
+      const operationId = api.setSkillDeployment(agentKey, fresh.skill_id, next, mode);
       deploymentOperations.set({
         ...deploymentOperations(),
-        [operationId]: { agentKey, rowKey: key, name: candidate.display_name, next },
+        [operationId]: { agentKey, rowKey: key, name: fresh.display_name, next },
       });
     } catch (error) {
       optimistic.set(clearOptimistic(optimistic(), key));
       setKeyActive(deployPending, key, false);
       reportDeploymentFailure(agentKey, toAppError(error));
     }
+  }
+
+  /** Picks one row's deployment mode; a deployed row stays as it was deployed. */
+  function setDeploymentMode(candidate: DeploymentCandidate, mode: DeployMode): void {
+    const agentKey = drawerKey();
+    if (agentKey === null) {
+      return;
+    }
+    const fresh = currentCandidate(agentKey, candidate.skill_id);
+    if (fresh === null) {
+      return;
+    }
+    const key = candidateKey(agentKey, fresh.skill_id);
+    if (deployPending().has(key) || fresh.state === "deployed") {
+      return;
+    }
+    if (effectiveMode(fresh, modeOverrides()[key], defaultDeployMode()) === mode) {
+      return;
+    }
+    const current = switchState(
+      fresh,
+      optimistic()[key],
+      false,
+      drawer()?.paused ?? false,
+    );
+    if (current.disabled) {
+      return;
+    }
+    modeOverrides.set(setModeOverride(modeOverrides(), key, mode));
   }
 
   effect(() => {
@@ -561,5 +613,6 @@ export function createAgentsController(store: AppStore) {
     closeDrawer,
     refreshDrawer,
     toggleDeployment,
+    setDeploymentMode,
   };
 }

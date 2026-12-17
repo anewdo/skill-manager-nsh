@@ -102,9 +102,27 @@ fn deploy(
     skill_id: &str,
     enabled: bool,
 ) -> crate::core::error::Result<super::common::DeploymentOutcome> {
+    deploy_with_mode(env, skill_id, enabled, None)
+}
+
+fn deploy_with_mode(
+    env: &Env,
+    skill_id: &str,
+    enabled: bool,
+    mode: Option<DeployMode>,
+) -> crate::core::error::Result<super::common::DeploymentOutcome> {
     let context = operations::test_context(false);
     service::set(
-        &env.store, &env.repo, &env.home, &env.agent, skill_id, enabled, &context,
+        &env.store,
+        &env.repo,
+        &env.home,
+        service::DeploymentRequest {
+            agent_key: &env.agent,
+            skill_id,
+            enabled,
+            mode,
+        },
+        &context,
     )
 }
 
@@ -259,6 +277,63 @@ fn adding_a_copy_saves_the_baseline_and_refuses_to_remove_a_changed_copy() {
     assert!(outcome.changed);
     assert!(fs::symlink_metadata(&deployed).is_err());
     assert!(deployment_record(&env, "one").is_none());
+}
+
+#[test]
+fn a_skill_can_override_the_default_deployment_mode() {
+    let env = env(DeployMode::Link);
+    add_skill(&env, "one", "demo");
+
+    let outcome = deploy_with_mode(&env, "one", true, Some(DeployMode::Copy)).unwrap();
+    assert!(outcome.changed);
+    assert_eq!(outcome.mode, Some(DeployMode::Copy));
+    assert_eq!(
+        deployment_record(&env, "one").unwrap().mode,
+        DeployMode::Copy
+    );
+    assert!(!is_link(
+        &fs::symlink_metadata(env.root.join("demo")).unwrap()
+    ));
+    let drawer = service::drawer(&env.store, &env.repo, &env.home, &env.agent).unwrap();
+    assert_eq!(drawer.candidates[0].mode, Some(DeployMode::Copy));
+}
+
+#[test]
+fn switching_a_deployed_skills_mode_replaces_its_deployment() {
+    let env = env(DeployMode::Copy);
+    add_skill(&env, "one", "demo");
+    deploy(&env, "one", true).unwrap();
+
+    let outcome = deploy_with_mode(&env, "one", true, Some(DeployMode::Link)).unwrap();
+    assert!(outcome.changed);
+    assert_eq!(outcome.mode, Some(DeployMode::Link));
+    assert_eq!(
+        deployment_record(&env, "one").unwrap().mode,
+        DeployMode::Link
+    );
+    assert!(is_link(
+        &fs::symlink_metadata(env.root.join("demo")).unwrap()
+    ));
+
+    // A virtualized volume can hide the junction target from the process; the
+    // delegation itself is still a real reparse point.
+    let source = env.repo.skill_path("demo").unwrap();
+    if super::authorize::classify(&env.root.join("demo"), Some(&source)) != EntryState::LinkToSkill
+    {
+        return;
+    }
+
+    let outcome = deploy_with_mode(&env, "one", true, Some(DeployMode::Copy)).unwrap();
+    assert!(outcome.changed);
+    assert_eq!(outcome.mode, Some(DeployMode::Copy));
+    assert_eq!(
+        deployment_record(&env, "one").unwrap().mode,
+        DeployMode::Copy
+    );
+    assert!(!is_link(
+        &fs::symlink_metadata(env.root.join("demo")).unwrap()
+    ));
+    assert!(env.root.join("demo/SKILL.md").is_file());
 }
 
 #[test]
@@ -818,7 +893,16 @@ fn deployment_writes_wait_for_the_local_lane() {
         queue
             .run_local(move |context| {
                 let outcome = service::set(
-                    &job_store, &job_repo, &job_home, &job_agent, "one", true, &context,
+                    &job_store,
+                    &job_repo,
+                    &job_home,
+                    service::DeploymentRequest {
+                        agent_key: &job_agent,
+                        skill_id: "one",
+                        enabled: true,
+                        mode: None,
+                    },
+                    &context,
                 )?;
                 deploy_log.lock().unwrap().push("deploy");
                 Ok(outcome)

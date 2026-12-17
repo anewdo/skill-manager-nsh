@@ -439,8 +439,19 @@ fn updating_a_deployed_skill_refreshes_its_copy() {
         ))
         .unwrap();
     let context = crate::core::operations::test_context(false);
-    crate::core::deploy::service::set(&store, &repo, &home, "test_agent", "one", true, &context)
-        .unwrap();
+    crate::core::deploy::service::set(
+        &store,
+        &repo,
+        &home,
+        crate::core::deploy::service::DeploymentRequest {
+            agent_key: "test_agent",
+            skill_id: "one",
+            enabled: true,
+            mode: None,
+        },
+        &context,
+    )
+    .unwrap();
     let copy = agent_root.join("demo");
     assert!(
         fs::read_to_string(copy.join("SKILL.md"))

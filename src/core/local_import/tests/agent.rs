@@ -120,9 +120,12 @@ fn agent_scan_only_returns_unmanaged_physical_skill_folders_and_ignores_links() 
         &env.store,
         &env.repo,
         &env.home,
-        AGENT,
-        &managed.id,
-        true,
+        deploy_service::DeploymentRequest {
+            agent_key: AGENT,
+            skill_id: &managed.id,
+            enabled: true,
+            mode: None,
+        },
         &test_context(false),
     )
     .unwrap();

@@ -13,6 +13,7 @@ import {
   Notices,
   Page,
   PageHeader,
+  Segmented,
   SkeletonCards,
   Switch,
   TextField,
@@ -23,6 +24,7 @@ import type {
   AgentDirectoryEntry,
   AgentEntryKind,
   AgentManagedSource,
+  DeployMode,
   DeploymentCandidate,
   DeploymentReason,
 } from "../../lib/types";
@@ -49,6 +51,13 @@ const deployReasonKeys: Record<DeploymentReason, MessageKey> = {
   paused: "agents.deploy.reason.paused",
 };
 
+
+const deployModes: readonly DeployMode[] = ["link", "copy"];
+
+const deployModeKeys: Record<DeployMode, MessageKey> = {
+  link: "agents.deploy.mode.link",
+  copy: "agents.deploy.mode.copy",
+};
 
 const kindIcons: Record<AgentEntryKind, IconName> = {
   skill: "package",
@@ -110,20 +119,23 @@ function EntryCard(props: {
   );
 }
 
-/** One library Skill in the deployment drawer, with its single switch. */
+/** One library Skill in the deployment drawer, with its mode and switch. */
 function DeploymentRow(props: {
   text: TextFn;
   row: DeploymentRowView;
   onToggle: (candidate: DeploymentCandidate, next: boolean) => void;
+  onModeChange: (candidate: DeploymentCandidate, mode: DeployMode) => void;
 }) {
-  const candidate = props.row.candidate;
-  const reason = props.row.switch.reason;
-  const note = (() => {
-    if (reason !== null) {
-      return props.text(deployReasonKeys[reason]);
+  const candidate = () => props.row.candidate;
+  const reason = () => props.row.switch.reason;
+  const note = () => {
+    const current = candidate();
+    const currentReason = reason();
+    if (currentReason !== null) {
+      return props.text(deployReasonKeys[currentReason]);
     }
-    if (candidate.state === "deployed" && candidate.detail !== undefined) {
-      switch (candidate.detail) {
+    if (current.state === "deployed" && current.detail !== undefined) {
+      switch (current.detail) {
         case "deployment_missing":
           return props.text("agents.deploy.anomalyMissing");
         case "entry_differs":
@@ -131,27 +143,43 @@ function DeploymentRow(props: {
         case "skill_files_missing":
           return props.text("agents.deploy.anomalySkillMissing");
         default:
-          return props.text("agents.deploy.anomaly", { detail: candidate.detail });
+          return props.text("agents.deploy.anomaly", { detail: current.detail });
       }
     }
-    return "\u00A0";
-  })();
+    return null;
+  };
 
   return (
     <View class="flex-row items-center gap-3 px-1 py-2.5">
       <View class="flex-1 gap-0.5">
-        <Label lines={1}>{candidate.display_name}</Label>
-        <Label variant="caption" tone={reason !== null ? "warning" : "muted"} lines={1}>
-          {note}
-        </Label>
+        <Label lines={1}>{candidate().display_name}</Label>
+        <If when={note()}>
+          {(noteText) => (
+            <Label
+              variant="caption"
+              tone={reason() !== null ? "warning" : "muted"}
+              lines={1}
+            >
+              {noteText()}
+            </Label>
+          )}
+        </If>
       </View>
+      <Segmented
+        options={deployModes}
+        value={props.row.mode}
+        label={(option) => props.text(deployModeKeys[option])}
+        disabled={props.row.modeDisabled}
+        onChange={(mode) => props.onModeChange(candidate(), mode)}
+        testID={`deploy-mode-${candidate().skill_id}`}
+      />
       <Switch
         checked={props.row.switch.checked}
         disabled={props.row.switch.disabled}
         size="sm"
-        label={candidate.display_name}
-        onChange={(checked) => props.onToggle(candidate, checked)}
-        testID={`deploy-switch-${candidate.skill_id}`}
+        label={candidate().display_name}
+        onChange={(checked) => props.onToggle(candidate(), checked)}
+        testID={`deploy-switch-${candidate().skill_id}`}
       />
     </View>
   );
@@ -443,6 +471,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                     text={text}
                     row={row()}
                     onToggle={(candidate, next) => void c.toggleDeployment(candidate, next)}
+                    onModeChange={(candidate, mode) => c.setDeploymentMode(candidate, mode)}
                   />
                 )}
               </List>

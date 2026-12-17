@@ -14,8 +14,8 @@ use crate::core::local_import::session::LocalImports;
 use crate::core::log;
 use crate::core::market;
 use crate::core::model::{
-    InstalledSkill, OperationEvent, OperationKind, OperationLabel, Settings, SettingsPatch,
-    SkillSource, UpdateConflictPolicy,
+    DeployMode, InstalledSkill, OperationEvent, OperationKind, OperationLabel, Settings,
+    SettingsPatch, SkillSource, UpdateConflictPolicy,
 };
 use crate::core::operations::OperationQueue;
 use crate::core::settings;
@@ -526,18 +526,24 @@ impl AppNative {
         agent_key: String,
         skill_id: String,
         enabled: bool,
+        mode: String,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
         let home = paths::home_directory().map_err(js_error)?;
+        let mode = DeployMode::parse(&mode)
+            .map_err(|_| js_error(AppError::invalid_input("invalid deployment mode")))?;
         let operation = operations()
             .enqueue(OperationKind::Deploy, move |context| {
                 deploy::service::set(
                     &state.store,
                     &state.repo,
                     &home,
-                    &agent_key,
-                    &skill_id,
-                    enabled,
+                    deploy::service::DeploymentRequest {
+                        agent_key: &agent_key,
+                        skill_id: &skill_id,
+                        enabled,
+                        mode: Some(mode),
+                    },
                     &context,
                 )
             })

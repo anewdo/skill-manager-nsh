@@ -77,20 +77,29 @@ pub fn drawer(
     })
 }
 
+/// What one deployment write asks for: which Skill, on or off, and optionally
+/// the mode for this Skill instead of the saved default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeploymentRequest<'a> {
+    pub agent_key: &'a str,
+    pub skill_id: &'a str,
+    pub enabled: bool,
+    pub mode: Option<DeployMode>,
+}
+
 /// Deploys or retracts one Skill for one Agent.
 ///
-/// The caller runs it on the local lane. Everything is read again here: the
-/// drawer's snapshot never authorizes a write.
+/// Switching the mode of a deployed Skill replaces its deployment. The caller
+/// runs it on the local lane. Everything is read again here: the drawer's
+/// snapshot never authorizes a write.
 pub fn set(
     store: &Store,
     repo: &CentralRepo,
     home: &Path,
-    agent_key: &str,
-    skill_id: &str,
-    enabled: bool,
+    request: DeploymentRequest<'_>,
     context: &OperationContext,
 ) -> Result<DeploymentOutcome> {
-    let inspection = inspect_pending(store, repo, agent_key)?;
+    let inspection = inspect_pending(store, repo, request.agent_key)?;
     if inspection.paused {
         return Err(AppError::new(
             ErrorCode::Conflict,
@@ -98,21 +107,22 @@ pub fn set(
         )
         .with_details(json!({
             "reason": "deployment_paused",
-            "agent": agent_key,
+            "agent": request.agent_key,
             "notes": inspection.notes,
         })));
     }
 
-    let agent = agent_service::resolve(store, agent_key, home)?;
+    let agent = agent_service::resolve(store, request.agent_key, home)?;
     let root = agent.skills_path;
     let skill = store
-        .skill(skill_id)?
+        .skill(request.skill_id)?
         .ok_or_else(|| AppError::new(ErrorCode::NotFound, "skill was not found"))?;
 
-    if enabled {
-        add(store, repo, agent_key, &root, &skill, context)
+    if request.enabled {
+        let mode = request.mode.unwrap_or(store.settings()?.deploy_mode);
+        add(store, repo, request.agent_key, &root, &skill, mode, context)
     } else {
-        remove(store, repo, agent_key, &root, &skill, context)
+        remove(store, repo, request.agent_key, &root, &skill, context)
     }
 }
 
@@ -122,9 +132,9 @@ fn add(
     agent_key: &str,
     root: &Path,
     skill: &InstalledSkill,
+    mode: DeployMode,
     context: &OperationContext,
 ) -> Result<DeploymentOutcome> {
-    let mode = store.settings()?.deploy_mode;
     let source = repo.skill_path(&skill.root_relpath)?;
     validate_source(&source)?;
 
@@ -135,12 +145,23 @@ fn add(
             "the skill directory name is empty",
         ));
     }
-    let dir_key = paths::name_key(&dir_name);
-    let final_path = root.join(&dir_name);
 
     // Check everything before writing, including the Target row itself.
-    if let Some(target) = target_for_root(store, root)? {
-        if let Some(record) = store.deployment_record(&target.id, &skill.id)? {
+    let existing = match target_for_root(store, root)? {
+        Some(target) => store.deployment_record(&target.id, &skill.id)?,
+        None => None,
+    };
+    let new_deployment = NewDeployment {
+        store,
+        agent_key,
+        root,
+        skill_id: &skill.id,
+        source: &source,
+        dir_name: &dir_name,
+        context,
+    };
+    if let Some(record) = existing {
+        if record.mode == mode {
             return Ok(DeploymentOutcome {
                 agent_key: agent_key.to_owned(),
                 skill_id: skill.id.clone(),
@@ -151,57 +172,91 @@ fn add(
                 warning_path: None,
             });
         }
-        if let Some(other) = store
+        ensure_removable(&record, agent_key, Some(&source))?;
+        remove_record(store, agent_key, &record, Some(&source), context)?;
+        return match deploy_new(&new_deployment, mode) {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                // A failed switch leaves the Skill deployed the way it was.
+                let _ = deploy_new(&new_deployment, record.mode);
+                Err(error)
+            }
+        };
+    }
+
+    deploy_new(&new_deployment, mode)
+}
+
+struct NewDeployment<'a> {
+    store: &'a Store,
+    agent_key: &'a str,
+    root: &'a Path,
+    skill_id: &'a str,
+    source: &'a Path,
+    dir_name: &'a str,
+    context: &'a OperationContext,
+}
+
+fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOutcome> {
+    let dir_key = paths::name_key(spec.dir_name);
+    let final_path = spec.root.join(spec.dir_name);
+
+    if let Some(target) = target_for_root(spec.store, spec.root)?
+        && let Some(other) = spec
+            .store
             .deployment_records_for_target(&target.id)?
             .into_iter()
             .find(|record| record.dir_key == dir_key)
-        {
-            return Err(refusal(
-                "name_taken",
-                Some(&final_path),
-                agent_key,
-                &skill.id,
-                mode,
-                None,
-                format!(
-                    "another skill already uses the name {dir_name} for this agent: {}",
-                    other.skill_id
-                ),
-            ));
-        }
+    {
+        return Err(refusal(
+            "name_taken",
+            Some(&final_path),
+            spec.agent_key,
+            spec.skill_id,
+            mode,
+            None,
+            format!(
+                "another skill already uses the name {} for this agent: {}",
+                spec.dir_name, other.skill_id
+            ),
+        ));
     }
 
-    match authorize::classify(&final_path, Some(&source)) {
+    match authorize::classify(&final_path, Some(spec.source)) {
         EntryState::Missing => {}
         state => {
             let (reason, detail) = authorize::blocked_reason(&state);
             return Err(refusal(
                 reason,
                 Some(&final_path),
-                agent_key,
-                &skill.id,
+                spec.agent_key,
+                spec.skill_id,
                 mode,
                 None,
                 match detail {
-                    Some(detail) => format!("the name {dir_name} is taken: {detail}"),
-                    None => format!("the name {dir_name} is already taken in this agent"),
+                    Some(detail) => {
+                        format!("the name {} is taken: {detail}", spec.dir_name)
+                    }
+                    None => {
+                        format!("the name {} is already taken in this agent", spec.dir_name)
+                    }
                 },
             ));
         }
     }
 
-    ensure_root(root)?;
-    let target = store.ensure_global_target(agent_key, root)?;
+    ensure_root(spec.root)?;
+    let target = spec.store.ensure_global_target(spec.agent_key, spec.root)?;
     let request = AddRequest {
-        store,
-        agent_key,
-        skill_id: &skill.id,
-        source: &source,
-        root,
+        store: spec.store,
+        agent_key: spec.agent_key,
+        skill_id: spec.skill_id,
+        source: spec.source,
+        root: spec.root,
         final_path: &final_path,
-        dir_name: &dir_name,
+        dir_name: spec.dir_name,
         target: &target,
-        context,
+        context: spec.context,
     };
     match mode {
         DeployMode::Link => add_link(&request),
@@ -1224,6 +1279,7 @@ fn candidate_for(
             skill_id: skill.id.clone(),
             display_name: skill.display_name.clone(),
             state: CandidateState::Deployed,
+            mode: Some(record.mode),
             reason: None,
             detail,
         };
@@ -1233,6 +1289,7 @@ fn candidate_for(
             skill_id: skill.id.clone(),
             display_name: skill.display_name.clone(),
             state: CandidateState::Blocked,
+            mode: None,
             reason: Some("skill_missing".to_owned()),
             detail: source.ok().map(|path| paths::display(&path)),
         };
@@ -1243,6 +1300,7 @@ fn candidate_for(
             skill_id: skill.id.clone(),
             display_name: skill.display_name.clone(),
             state: CandidateState::Blocked,
+            mode: None,
             reason: Some("name_taken".to_owned()),
             detail: Some(other.clone()),
         };
@@ -1253,6 +1311,7 @@ fn candidate_for(
             skill_id: skill.id.clone(),
             display_name: skill.display_name.clone(),
             state: CandidateState::Available,
+            mode: None,
             reason: None,
             detail: None,
         },
@@ -1262,6 +1321,7 @@ fn candidate_for(
                 skill_id: skill.id.clone(),
                 display_name: skill.display_name.clone(),
                 state: CandidateState::Blocked,
+                mode: None,
                 reason: Some(reason.to_owned()),
                 detail: detail.or_else(|| Some(paths::display(&final_path))),
             }

@@ -116,6 +116,7 @@ export interface SegmentedProps<T extends string> {
   label: (option: T) => string;
   /** The user picked another option than `value`. */
   onChange: (option: T) => void;
+  disabled?: boolean;
   /** Each option's test id is this, a dash and the option. */
   testID?: string;
 }
@@ -128,7 +129,10 @@ export interface SegmentedProps<T extends string> {
 export function Segmented<T extends string>(props: SegmentedProps<T>) {
   return (
     <Tabs
-      class="flex-row rounded-(--radius-md) bg-muted p-0.5"
+      class={cx(
+        "flex-row rounded-(--radius-md) bg-muted p-0.5",
+        props.disabled === true ? "opacity-50" : undefined,
+      )}
       indicatorClass="inset-y-0.5 rounded-(--radius-sm) bg-card shadow-pill"
     >
       <Each of={props.options}>
@@ -136,6 +140,9 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
           <Tab
             selected={option() === props.value}
             onPress={() => {
+              if (props.disabled === true) {
+                return;
+              }
               if (option() !== props.value) {
                 props.onChange(option());
               }
