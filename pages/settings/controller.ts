@@ -11,6 +11,7 @@ import type {
   Theme,
 } from "../../lib/types";
 import type { AppStore } from "../../store";
+import { normalizeMirrorUrl } from "./model";
 
 export type SettingsController = ReturnType<typeof createSettingsController>;
 
@@ -46,7 +47,7 @@ export function createSettingsController(store: AppStore) {
     proxyMode.set(current.proxy.mode);
     customUrl.set(current.proxy.custom_url ?? "");
     mirrorEnabled.set(current.github_mirror.enabled);
-    mirrorUrl.set(current.github_mirror.url);
+    mirrorUrl.set(normalizeMirrorUrl(current.github_mirror.url));
   });
 
   async function persist(patch: SettingsPatch): Promise<boolean> {
@@ -147,24 +148,13 @@ export function createSettingsController(store: AppStore) {
     }
   }
 
-  function editMirrorUrl(value: string): void {
+  async function setMirrorUrl(value: string): Promise<void> {
+    const previous = mirrorUrl();
     mirrorUrl.set(value);
     saveError.set(null);
-  }
-
-  /** Saves the mirror domain when it differs from the saved one. */
-  async function saveMirrorUrl(): Promise<boolean> {
-    const url = mirrorUrl().trim();
-    if (url === "") {
-      saveError.set(text("settings.mirror.required"));
-      return false;
+    if (!(await persist({ github_mirror: { url: value } }))) {
+      mirrorUrl.set(previous);
     }
-    const saved = store.settings()?.github_mirror;
-    const normalized = url.includes("://") ? url : `https://${url}`;
-    if (saved?.url === normalized.replace(/\/+$/, "")) {
-      return true;
-    }
-    return await persist({ github_mirror: { url } });
   }
 
   async function loadDataDirectory(): Promise<void> {
@@ -195,8 +185,7 @@ export function createSettingsController(store: AppStore) {
     editCustomUrl,
     saveCustomUrl,
     setMirrorEnabled,
-    editMirrorUrl,
-    saveMirrorUrl,
+    setMirrorUrl,
     testBusy,
     testChecks,
     testError,

@@ -9,6 +9,7 @@ import {
   PageHeader,
   Section,
   Segmented,
+  SelectField,
   SettingRow,
   Switch,
   TextField,
@@ -17,10 +18,10 @@ import type { MessageKey } from "../../i18n";
 import type { ConnectivityTarget, DeployMode, Language, ProxyMode, Theme } from "../../lib/types";
 import type { AppStore } from "../../store";
 import { createSettingsController } from "./controller";
+import { DEPLOY_MODES, MIRROR_OPTIONS } from "./model";
 
 const languages: Language[] = ["zh_cn", "en"];
 const themes: Theme[] = ["system", "light", "dark"];
-const deployModes: DeployMode[] = ["link", "copy"];
 const proxyModes: ProxyMode[] = ["system", "none", "custom"];
 
 const languageKeys: Record<Language, MessageKey> = {
@@ -138,20 +139,14 @@ export function SettingsPage(props: { store: AppStore }) {
               <If when={c.mirrorEnabled()}>
                 {() => (
                   <SettingRow label={text("settings.mirror.url")}>
-                    <View class="w-[320px] gap-1">
-                      <TextField
-                        class="w-full"
-                        value={c.mirrorUrl()}
-                        placeholder={text("settings.mirror.urlPlaceholder")}
-                        onChange={c.editMirrorUrl}
-                        onBlur={() => void c.saveMirrorUrl()}
-                        onSubmit={() => void c.saveMirrorUrl()}
-                        testID="settings-github-mirror-url"
-                      />
-                      <Label variant="caption" tone="muted">
-                        {text("settings.mirror.urlHint")}
-                      </Label>
-                    </View>
+                    <SelectField
+                      class="w-[320px]"
+                      options={MIRROR_OPTIONS}
+                      value={c.mirrorUrl()}
+                      label={text("settings.mirror.url")}
+                      onChange={(value) => void c.setMirrorUrl(value)}
+                      testID="settings-github-mirror-url"
+                    />
                   </SettingRow>
                 )}
               </If>
@@ -214,7 +209,7 @@ export function SettingsPage(props: { store: AppStore }) {
                 hint={text("settings.sync.hint")}
               >
                 <Segmented
-                  options={deployModes}
+                  options={DEPLOY_MODES}
                   value={c.deployMode()}
                   label={(option) => text(syncModeKeys[option])}
                   onChange={(option) => void c.setDeployMode(option)}

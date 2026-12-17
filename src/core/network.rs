@@ -1,9 +1,18 @@
-use reqwest::Url;
-
 use super::error::{AppError, Result};
 use super::model::{GithubMirror, ProxySettings, Settings};
 
 const GITHUB_PREFIX: &str = "https://github.com/";
+
+/// The GitHub acceleration mirrors offered in the settings.
+pub const GITHUB_MIRRORS: [&str; 5] = [
+    "https://gh-proxy.com",
+    "https://ghfast.top",
+    "https://ghproxy.net",
+    "https://ghproxy.cc",
+    "https://hub.gitmirror.com",
+];
+
+pub const DEFAULT_GITHUB_MIRROR: &str = GITHUB_MIRRORS[0];
 
 /// Everything a remote download needs from the settings: the proxy that carries
 /// the traffic and the mirror that fronts GitHub.
@@ -22,41 +31,26 @@ impl Settings {
     }
 }
 
-/// Validates the mirror and stores it with an explicit scheme and no trailing slash.
+/// Whether a mirror URL is one of the offered mirrors, ignoring a trailing slash.
+pub fn is_known_github_mirror(url: &str) -> bool {
+    let trimmed = url.trim().trim_end_matches('/');
+    GITHUB_MIRRORS.contains(&trimmed)
+}
+
+/// Validates that the mirror is one of the offered mirrors and stores its canonical URL.
 pub fn normalize_github_mirror(mirror: &GithubMirror) -> Result<GithubMirror> {
-    let raw = mirror.url.trim();
-    if raw.is_empty() {
-        return Err(AppError::invalid_input("GitHub mirror URL is required"));
-    }
-    let with_scheme = if raw.contains("://") {
-        raw.to_string()
-    } else {
-        format!("https://{raw}")
+    let raw = mirror.url.trim().trim_end_matches('/');
+    let canonical = GITHUB_MIRRORS
+        .iter()
+        .find(|candidate| **candidate == raw || candidate.trim_start_matches("https://") == raw);
+    let Some(url) = canonical else {
+        return Err(AppError::invalid_input(
+            "GitHub mirror must be one of the offered mirrors",
+        ));
     };
-    let parsed = Url::parse(&with_scheme)
-        .map_err(|_| AppError::invalid_input("GitHub mirror URL is invalid"))?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err(AppError::invalid_input(
-            "GitHub mirror must be an HTTP(S) URL with a host",
-        ));
-    }
-    if parsed.host_str() == Some("github.com") {
-        return Err(AppError::invalid_input(
-            "GitHub mirror must not be github.com itself",
-        ));
-    }
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err(AppError::invalid_input(
-            "GitHub mirror URL must not carry credentials, a query or a fragment",
-        ));
-    }
     Ok(GithubMirror {
         enabled: mirror.enabled,
-        url: with_scheme.trim_end_matches('/').to_string(),
+        url: (*url).to_string(),
     })
 }
 

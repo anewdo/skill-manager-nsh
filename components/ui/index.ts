@@ -20,7 +20,15 @@ export {
   type BadgeProps,
   type Tone,
 } from "./feedback";
-export { Checkbox, PageTabs, Segmented, Switch, TextField } from "./controls";
+export {
+  Checkbox,
+  PageTabs,
+  Segmented,
+  SelectField,
+  Switch,
+  TextField,
+  type SelectOption,
+} from "./controls";
 export {
   Card,
   Field,

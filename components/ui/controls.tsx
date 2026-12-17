@@ -2,6 +2,7 @@ import { View } from "nsh";
 import {
   Checkbox as BaseCheckbox,
   Input,
+  Select,
   Switch as BaseSwitch,
   Tab,
   Tabs,
@@ -58,6 +59,53 @@ export function TextField(props: TextFieldProps) {
         )}
       </If>
     </View>
+  );
+}
+
+export interface SelectOption<T extends string> {
+  value: T;
+  label: string;
+}
+
+export interface SelectFieldProps<T extends string> {
+  options: readonly SelectOption<T>[];
+  value: T;
+  /** What screen readers call the choice. */
+  label: string;
+  /** Layout classes only: its width or `flex-1`. */
+  class?: string;
+  testID?: string;
+  onChange: (value: T) => void;
+}
+
+/** One value chosen from a list, shown in a dropdown at its trigger. */
+export function SelectField<T extends string>(props: SelectFieldProps<T>) {
+  const selected = () => props.options.find((option) => option.value === props.value);
+  return (
+    <Select
+      items={props.options.map((option) => ({ value: option.value, title: option.label }))}
+      value={props.value}
+      onChange={({ value }) => props.onChange(value as T)}
+      accessibilityLabel={props.label}
+      offset={4}
+      popupClass="rounded-(--radius-md) border border-border bg-popover p-1 shadow-overlay"
+      itemClass="rounded-(--radius-sm) px-2 py-1.5 text-sm text-foreground focus:bg-accent focus:text-accent-foreground"
+      trigger={
+        <View
+          class={cx(
+            "h-(--control-h) flex-row items-center justify-between gap-2 rounded-(--radius-md) border border-input bg-card px-2.5",
+            "transition-colors duration-150 ease-snappy hover:border-muted-foreground/40",
+            props.class,
+          )}
+        >
+          <Label variant="body" lines={1} class="flex-1">
+            {selected()?.label ?? ""}
+          </Label>
+          <Icon name="chevronDown" size={14} />
+        </View>
+      }
+      testID={props.testID}
+    />
   );
 }
 
