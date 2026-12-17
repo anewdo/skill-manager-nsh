@@ -32,6 +32,7 @@ export {
 export {
   Card,
   Field,
+  ListGroup,
   ListRow,
   Notices,
   Page,

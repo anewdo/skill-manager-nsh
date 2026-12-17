@@ -24,22 +24,17 @@ export interface ImportGroup {
 export interface LocalImportRow {
   id: string;
   group?: ImportGroup;
-  candidate?: ImportCandidate;
   issue?: { path: string; error: AppError };
   source?: LocalImportSource;
 }
 
 export function localImportRows(
   groups: ImportGroup[],
-  collapsed: ReadonlySet<string>,
   discovery: LocalDiscovery,
 ): LocalImportRow[] {
   const rows: LocalImportRow[] = [];
   for (const group of groups) {
     rows.push({ id: group.key, group });
-    if (!collapsed.has(group.key)) {
-      rows.push(...group.candidates.map((candidate) => ({ id: candidate.id, candidate })));
-    }
   }
   for (const source of discovery.sources) {
     if (source.status === "empty" || source.status === "invalid") {

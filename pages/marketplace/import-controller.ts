@@ -82,9 +82,7 @@ export function createImportController(store: AppStore) {
   const localSomeSelected = computed(() => someSelected(localCandidates(), localSelectedIds()));
   const localGroups = computed(() => groupCandidates(localCandidates(), text));
   const collapsedGroups = signal<ReadonlySet<string>>(new Set<string>());
-  const localRows = computed(() =>
-    localImportRows(localGroups(), collapsedGroups(), localDiscovery()),
-  );
+  const localRows = computed(() => localImportRows(localGroups(), localDiscovery()));
 
   function selectTab(next: MarketplaceTab): void {
     tab.set(next);

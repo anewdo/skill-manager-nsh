@@ -97,8 +97,10 @@ export function Card(props: CardProps) {
 export interface ListRowProps {
   /** With it the row takes presses and shows it under the pointer. */
   onPress?: () => void;
-  /** Inside another card: a row without a card of its own. */
+  /** Inside another box: a row without a card of its own. */
   plain?: boolean;
+  /** A flat box in the same frame, without the shadows of a card. */
+  flat?: boolean;
   testID?: string;
   children?: JSX.Element;
 }
@@ -110,10 +112,30 @@ export function ListRow(props: ListRowProps) {
       class={cx(
         "flex-row items-center gap-3 transition-all duration-150 ease-snappy",
         props.plain === true
-          ? "rounded-(--radius-md) px-2 py-2 hover:bg-accent/60"
-          : "rounded-(--radius-md) border border-border bg-card px-4 py-2.5 shadow-card hover:border-primary/35 hover:shadow-raised",
+          ? "px-4 py-2.5 hover:bg-accent/60"
+          : cx(
+              "rounded-(--radius-md) border border-border bg-card px-4 py-2.5 hover:border-primary/35",
+              props.flat === true ? undefined : "shadow-card hover:shadow-raised",
+            ),
       )}
       onPress={props.onPress === undefined ? undefined : () => props.onPress?.()}
+      testID={props.testID}
+    >
+      {props.children}
+    </View>
+  );
+}
+
+export interface ListGroupProps {
+  testID?: string;
+  children?: JSX.Element;
+}
+
+/** A plain box around rows that belong together: the flat row frame, with no gap between them. */
+export function ListGroup(props: ListGroupProps) {
+  return (
+    <View
+      class="overflow-hidden rounded-(--radius-md) border border-border bg-card"
       testID={props.testID}
     >
       {props.children}

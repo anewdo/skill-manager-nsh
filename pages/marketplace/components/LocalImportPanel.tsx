@@ -1,4 +1,5 @@
 import { List, View } from "nsh";
+import { AgentBrand } from "../../../components/agent-brand";
 import { Icon } from "../../../components/icon";
 import {
   Badge,
@@ -7,6 +8,7 @@ import {
   Checkbox,
   EmptyState,
   Label,
+  ListGroup,
   ListRow,
   Modal,
   Notices,
@@ -16,12 +18,16 @@ import {
 import type { LocalImportItem } from "../../../lib/types";
 import type { AppStore } from "../../../store";
 import type { ImportController } from "../import-controller";
-import type { LocalImportRow } from "../import-model";
+import type { ImportGroup, LocalImportRow } from "../import-model";
 import { ImportCandidateRow } from "./ImportCandidateRow";
 
 export function LocalImportPanel(props: { store: AppStore; controller: ImportController }) {
   const text = props.store.text;
   const c = props.controller;
+  const groupAgentKey = (group: ImportGroup): string | null => {
+    if (group.candidates[0]?.origin.kind !== "agent") return null;
+    return props.store.agents().find((agent) => agent.display_name === group.label)?.key ?? null;
+  };
 
   return (
     <View
@@ -172,16 +178,22 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
             testID="import-local-list"
           >
             {(row) => (
-              <View>
+              <View class="gap-1">
                 <If when={row().group}>
                   {(group) => (
-                    <ListRow
-                      onPress={() => c.toggleGroup(group().key)}
-                      testID={`import-local-group-${group().key}`}
-                    >
-                      <Icon name="folder" size={18} />
-                      <View class="flex-1 gap-0.5">
-                        <View class="flex-row items-center gap-2">
+                    <>
+                      <ListRow
+                        flat
+                        onPress={() => c.toggleGroup(group().key)}
+                        testID={`import-local-group-${group().key}`}
+                      >
+                        <If
+                          when={groupAgentKey(group())}
+                          else={<Icon name="folder" size={18} />}
+                        >
+                          {(key) => <AgentBrand agentKey={key()} size={20} />}
+                        </If>
+                        <View class="flex-1 flex-row items-center gap-2">
                           <Label variant="strong">{group().label}</Label>
                           <Badge
                             label={text("import.local.groupCount", {
@@ -189,28 +201,34 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                             })}
                           />
                         </View>
-                        <Label variant="caption" tone="muted" lines={1}>
+                        <Label variant="caption" tone="muted" lines={1} class="max-w-[50%]">
                           {group().roots.length === 1
                             ? (group().roots[0] ?? "")
                             : text("import.local.groupRoots", { count: group().roots.length })}
                         </Label>
-                      </View>
-                      <Icon
-                        name={c.collapsedGroups().has(group().key) ? "chevronRight" : "chevronDown"}
-                      />
-                    </ListRow>
-                  )}
-                </If>
-                <If when={row().candidate}>
-                  {(candidate) => (
-                    <ImportCandidateRow
-                      candidate={candidate()}
-                      selected={c.localSelectedIds().has(candidate().id)}
-                      disabled={c.localBusy()}
-                      text={text}
-                      plain
-                      onToggle={(checked) => c.toggleLocal(candidate().id, checked)}
-                    />
+                        <Icon
+                          name={c.collapsedGroups().has(group().key) ? "chevronRight" : "chevronDown"}
+                        />
+                      </ListRow>
+                      <If when={!c.collapsedGroups().has(group().key)}>
+                        {() => (
+                          <ListGroup testID={`import-local-group-items-${group().key}`}>
+                            <Each of={group().candidates} key={(candidate) => candidate.id}>
+                              {(candidate) => (
+                                <ImportCandidateRow
+                                  candidate={candidate()}
+                                  selected={c.localSelectedIds().has(candidate().id)}
+                                  disabled={c.localBusy()}
+                                  text={text}
+                                  plain
+                                  onToggle={(checked) => c.toggleLocal(candidate().id, checked)}
+                                />
+                              )}
+                            </Each>
+                          </ListGroup>
+                        )}
+                      </If>
+                    </>
                   )}
                 </If>
                 <If when={row().source}>
