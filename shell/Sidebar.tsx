@@ -28,19 +28,17 @@ const navEntries: NavEntry[] = [
   { page: "settings", icon: "settings", label: "nav.settings" },
 ];
 
-/**
- * One navigation row. The row itself stays quiet; the list's indicator is
- * what marks the current page, so the mark travels between rows.
- */
+/** One navigation row; the selected row paints its own pill. */
 const navRowClass =
-  "group w-full flex-row items-center gap-2.5 rounded-(--radius-md) px-3 py-2 " +
-  "transition-colors duration-150 ease-snappy";
+  "group w-full flex-row items-center gap-2.5 rounded-(--radius-md) px-3 py-2";
 
 /** The row under the pointer answers; the selected one is left to its pill. */
 const navHoverClass = "hover:bg-sidebar-accent/60";
 
+const navSelectedClass = "selected:bg-primary selected:shadow-pill";
+
 const navLabelClass =
-  "transition-colors duration-150 group-selected:font-medium group-selected:text-primary-foreground";
+  "group-selected:font-medium group-selected:text-primary-foreground";
 
 export interface SidebarProps {
   store: AppStore;
@@ -67,10 +65,7 @@ export function Sidebar(props: SidebarProps) {
       </View>
 
       <View class="gap-2">
-        <Tabs
-          class="flex-col gap-0.5"
-          indicatorClass="inset-x-0 rounded-(--radius-md) bg-primary shadow-pill"
-        >
+        <Tabs class="flex-col gap-0.5">
           <Each of={navEntries}>
             {(entry) => {
               const selected = () => props.current === entry().page;
@@ -78,7 +73,11 @@ export function Sidebar(props: SidebarProps) {
                 <Tab
                   selected={selected()}
                   onPress={() => props.onNavigate(entry().page)}
-                  class={cx(navRowClass, selected() ? undefined : navHoverClass)}
+                  class={cx(
+                    navRowClass,
+                    navSelectedClass,
+                    selected() ? undefined : navHoverClass,
+                  )}
                   testID={`nav-${entry().page}`}
                 >
                   <Icon
@@ -98,13 +97,9 @@ export function Sidebar(props: SidebarProps) {
         <View class="gap-0.5 border-t border-sidebar-border pt-2" testID="workspace-section">
           <Collapsible
             open={!collapsed()}
-            reveal
             content={
               <Scroll class="max-h-[280px]">
-                <Tabs
-                  class="flex-col gap-0.5"
-                  indicatorClass="inset-x-0 rounded-(--radius-md) bg-primary shadow-pill"
-                >
+                <Tabs class="flex-col gap-0.5">
                   <Each of={visibleAgents()} key={(agent) => agent.key}>
                     {(agent) => {
                       const selected = () =>
@@ -118,7 +113,8 @@ export function Sidebar(props: SidebarProps) {
                             props.onNavigate("agents");
                           }}
                           class={cx(
-                            "group w-full flex-row items-center gap-2.5 rounded-(--radius-md) px-3 py-1.5 transition-colors duration-150 ease-snappy",
+                            "group w-full flex-row items-center gap-2.5 rounded-(--radius-md) px-3 py-1.5",
+                            navSelectedClass,
                             selected() ? undefined : navHoverClass,
                           )}
                           testID={`nav-agent-${agent().key}`}
@@ -148,7 +144,7 @@ export function Sidebar(props: SidebarProps) {
             }
           >
             <BaseButton
-              class="w-full flex-row items-center gap-2.5 rounded-(--radius-md) px-3 py-2 transition-colors duration-150 ease-snappy hover:bg-sidebar-accent/60"
+              class="w-full flex-row items-center gap-2.5 rounded-(--radius-md) px-3 py-2 hover:bg-sidebar-accent/60"
               accessibilityLabel={collapsed() ? text("agents.expand") : text("agents.collapse")}
               onPress={() => props.store.setAgentsCollapsed(!collapsed())}
               testID="agents-toggle"
@@ -167,10 +163,7 @@ export function Sidebar(props: SidebarProps) {
                 name="chevronRight"
                 size={14}
                 color="muted-foreground"
-                class={cx(
-                  "transition-transform duration-200 ease-snappy",
-                  collapsed() ? "rotate-0" : "rotate-90",
-                )}
+                class={collapsed() ? "rotate-0" : "rotate-90"}
               />
             </BaseButton>
           </Collapsible>

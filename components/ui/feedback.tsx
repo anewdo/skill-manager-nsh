@@ -198,18 +198,24 @@ export interface BadgeProps {
 }
 
 export function Badge(props: BadgeProps) {
-  const tone = props.tone ?? "neutral";
   return (
     <View
       class={cx(
         "flex-row items-center gap-1.5 rounded-full border px-2 py-0.5",
-        badgeClass[tone],
+        badgeClass[props.tone ?? "neutral"],
       )}
     >
       <If when={props.dot === true}>
-        {() => <View class={cx("h-1.5 w-1.5 rounded-full", badgeDotClass[tone])} />}
+        {() => (
+          <View
+            class={cx(
+              "h-1.5 w-1.5 rounded-full",
+              badgeDotClass[props.tone ?? "neutral"],
+            )}
+          />
+        )}
       </If>
-      <Label variant="caption" tone={toneLabel[tone]}>
+      <Label variant="caption" tone={toneLabel[props.tone ?? "neutral"]}>
         {props.label}
       </Label>
     </View>

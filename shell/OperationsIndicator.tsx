@@ -1,4 +1,4 @@
-import { computed, effect, signal, Scroll, View } from "nsh";
+import { computed, linkedSignal, Scroll, View } from "nsh";
 import { Button as BaseButton, Popover } from "nsh/base";
 import { Icon } from "../components/icon";
 import { Button, Label, Spinner } from "../components/ui";
@@ -13,8 +13,6 @@ import { OperationRow } from "./OperationRow";
  */
 export function OperationsIndicator(props: { store: AppStore }) {
   const text = props.store.text;
-  const open = signal(false);
-
   const rows = computed<OperationSnapshot[]>(() => {
     const queue = props.store.downloads.queue();
     const active = props.store.activeOperation();
@@ -24,11 +22,11 @@ export function OperationsIndicator(props: { store: AppStore }) {
   });
   const running = computed(() => rows().some((row) => row.state !== "failed"));
   const hasFailed = computed(() => rows().some((row) => row.state === "failed"));
-
-  effect(() => {
-    if (rows().length === 0) {
-      open.set(false);
-    }
+  const hasRows = computed(() => rows().length > 0);
+  // Resets closed whenever the queue empties or starts again; while it holds rows its own presses own it.
+  const open = linkedSignal<boolean>(() => {
+    hasRows();
+    return false;
   });
 
   return (
