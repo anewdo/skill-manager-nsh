@@ -24,7 +24,7 @@ export interface ModalProps {
   /** It is gone, after its exit: drop what it showed. */
   onClosed?: () => void;
   /** Its buttons, right-aligned under the content. */
-  footer: JSX.Element;
+  footer?: JSX.Element;
   children?: JSX.Element;
 }
 
@@ -65,9 +65,13 @@ export function Modal(props: ModalProps) {
           />
         </View>
         {props.children}
-        <View class="flex-row items-center justify-end gap-2 border-t border-border pt-4">
-          {props.footer}
-        </View>
+        <If when={props.footer}>
+          {(footer) => (
+            <View class="flex-row items-center justify-end gap-2 border-t border-border pt-4">
+              {footer()}
+            </View>
+          )}
+        </If>
       </View>
     </Dialog>
   );

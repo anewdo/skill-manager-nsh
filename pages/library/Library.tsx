@@ -16,8 +16,9 @@ import {
 import type { InstalledSkill } from "../../lib/types";
 import type { AppStore } from "../../store";
 import { LibraryDialogs } from "./components/LibraryDialogs";
-import { SkillDetailModal } from "./components/SkillDetailModal";
+import { SkillPreviewModal } from "./components/SkillPreviewModal";
 import { SkillCard, SkillListRow, type SkillItemProps } from "./components/SkillItem";
+import { SkillStatusModal } from "./components/SkillStatusModal";
 import { createLibraryController } from "./controller";
 import { filterKeys, viewModeKeys } from "./labels";
 import { cardColumnsFor, statusFilters, viewModes } from "./model";
@@ -37,7 +38,7 @@ export function LibraryPage(props: LibraryPageProps) {
     if (!id) return;
     const skill = props.store.skills().find((skill) => skill.id === id);
     if (skill !== undefined) {
-      c.openDetail(skill);
+      c.openPreview(skill);
       props.onFocusHandled?.();
     }
   });
@@ -45,11 +46,13 @@ export function LibraryPage(props: LibraryPageProps) {
   /** What every item gets besides its skill and whether it is selected. */
   const itemProps: Omit<
     SkillItemProps,
-    "skill" | "selected" | "busy" | "updating" | "description" | "deployed"
+    "skill" | "selected" | "selecting" | "busy" | "updating" | "checking" | "description" | "deployed"
   > = {
     text,
     onToggle: (skill, checked) => c.toggle(skill.id, checked),
-    onDetail: c.openDetail,
+    onDetail: c.openPreview,
+    onStatus: c.openStatus,
+    onCheck: c.checkOne,
     onRename: c.openRename,
     onUpdate: c.requestUpdate,
     onDelete: (skill) => c.requestDelete([skill.id]),
@@ -74,23 +77,15 @@ export function LibraryPage(props: LibraryPageProps) {
           label={text("library.checkAll")}
           icon="refresh"
           busy={c.checking()}
-          disabled={c.busy() || c.skills().length === 0}
+          disabled={c.checksBlocked() || c.skills().length === 0}
           onPress={c.checkAll}
           testID="library-check-all"
         />
       </PageHeader>
 
       <Toolbar>
-        <Checkbox
-          checked={c.allFilteredSelected()}
-          indeterminate={c.someFilteredSelected()}
-          disabled={c.busy() || c.filtered().length === 0}
-          label={text("library.selectAll")}
-          onChange={c.toggleAll}
-          testID="library-select-all"
-        />
         <If
-          when={c.selected().length > 0}
+          when={c.selecting()}
           else={
             <Segmented
               options={statusFilters}
@@ -102,13 +97,22 @@ export function LibraryPage(props: LibraryPageProps) {
           }
         >
           {() => (
-            <View class="flex-row items-center gap-1">
+            <View class="flex-row items-center gap-2">
+              <Checkbox
+                checked={c.allFilteredSelected()}
+                indeterminate={c.someFilteredSelected()}
+                disabled={c.busy() || c.filtered().length === 0}
+                label={text("library.selectAll")}
+                onChange={c.toggleAll}
+                testID="library-select-all"
+              />
               <Label tone="muted">
                 {text("library.selectedCount", { count: c.selected().length })}
               </Label>
               <IconButton
                 icon="close"
                 label={text("library.clearSelection")}
+                disabled={c.selected().length === 0}
                 onPress={c.clearSelection}
               />
               <Button
@@ -116,7 +120,7 @@ export function LibraryPage(props: LibraryPageProps) {
                 icon="trash"
                 variant="danger"
                 size="sm"
-                disabled={c.busy()}
+                disabled={c.busy() || c.selected().length === 0}
                 onPress={() => c.requestDelete(c.selected().map((skill) => skill.id))}
                 testID="library-delete-selected"
               />
@@ -124,6 +128,15 @@ export function LibraryPage(props: LibraryPageProps) {
           )}
         </If>
         <View class="flex-1" />
+        <Button
+          label={c.selecting() ? text("library.selectDone") : text("library.select")}
+          icon={c.selecting() ? "check" : "circleCheck"}
+          variant={c.selecting() ? "soft" : "secondary"}
+          size="sm"
+          disabled={c.skills().length === 0}
+          onPress={c.toggleSelecting}
+          testID="library-select-mode"
+        />
         <Segmented
           options={viewModes}
           value={c.view()}
@@ -193,8 +206,10 @@ export function LibraryPage(props: LibraryPageProps) {
                 {...itemProps}
                 skill={skill()}
                 selected={c.selectedIds().has(skill().id)}
+                selecting={c.selecting()}
                 busy={c.busy()}
                 updating={c.updatingId() === skill().id}
+                checking={c.checkingIds().has(skill().id)}
                 description={props.store.descriptions()[skill().id] ?? null}
                 deployed={props.store.deployments()[skill().id] ?? []}
               />
@@ -218,8 +233,10 @@ export function LibraryPage(props: LibraryPageProps) {
                 {...itemProps}
                 skill={skill()}
                 selected={c.selectedIds().has(skill().id)}
+                selecting={c.selecting()}
                 busy={c.busy()}
                 updating={c.updatingId() === skill().id}
+                checking={c.checkingIds().has(skill().id)}
                 description={props.store.descriptions()[skill().id] ?? null}
                 deployed={props.store.deployments()[skill().id] ?? []}
               />
@@ -228,7 +245,8 @@ export function LibraryPage(props: LibraryPageProps) {
         )}
       </If>
 
-      <SkillDetailModal store={props.store} controller={c} />
+      <SkillPreviewModal store={props.store} controller={c} />
+      <SkillStatusModal store={props.store} controller={c} />
       <LibraryDialogs store={props.store} controller={c} />
     </Page>
   );

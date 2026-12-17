@@ -46,8 +46,10 @@ export function createLibraryController(store: AppStore) {
   const filter = signal<StatusFilter>("all");
   const view = signal<ViewMode>("list");
   const selectedIds = signal<ReadonlySet<string>>(new Set());
+  const selecting = signal(false);
 
   const detailId = signal<string | null>(null);
+  const detailMode = signal<"preview" | "status" | null>(null);
   const detail = signal<SkillDetail | null>(null);
   const detailLoading = signal(false);
   const detailError = signal<AppError | null>(null);
@@ -62,6 +64,10 @@ export function createLibraryController(store: AppStore) {
   const pendingId = signal<string | null>(null);
   /** The Skill whose update this page started and has not reported yet. */
   const updatingId = signal<string | null>(null);
+  /** The operation of the whole-library update check this page started. */
+  const globalCheckOp = signal<string | null>(null);
+  /** Each Skill's own update check operation, by Skill id, until it is reported. */
+  const oneCheckOps = signal<Readonly<Record<string, string>>>({});
 
   const skills = store.skills;
   const filtered = computed(() => filterSkills(skills(), query(), filter()));
@@ -75,8 +81,18 @@ export function createLibraryController(store: AppStore) {
     const active = store.activeOperation();
     return active !== null && libraryKinds.includes(active.kind);
   });
-  /** An update check runs or waits: its buttons show a spinner in place of their icon. */
-  const checking = computed(() => store.activeOperation()?.kind === "check_updates");
+  /** A library operation other than a check runs or waits: checks wait for it. */
+  const checksBlocked = computed(() => {
+    const active = store.activeOperation();
+    return (
+      active !== null &&
+      (active.kind === "apply_update" || active.kind === "delete" || active.kind === "rename")
+    );
+  });
+  /** The whole-library check runs or waits: its button shows a spinner in place of its icon. */
+  const checking = computed(() => globalCheckOp() !== null);
+  /** The Skills whose own checks run or wait: their buttons show spinners. */
+  const checkingIds = computed(() => new Set(Object.keys(oneCheckOps())));
   const detailSkill = computed(() => detail()?.skill ?? skillById(skills(), detailId()));
   const deleteItems = computed(() => {
     const ids = deleteIds();
@@ -139,6 +155,15 @@ export function createLibraryController(store: AppStore) {
     selectedIds.set(new Set());
   }
 
+  function toggleSelecting(): void {
+    if (selecting()) {
+      selecting.set(false);
+      clearSelection();
+      return;
+    }
+    selecting.set(true);
+  }
+
   // Detail
 
   async function loadDetail(id: string): Promise<void> {
@@ -161,15 +186,25 @@ export function createLibraryController(store: AppStore) {
     }
   }
 
-  function openDetail(skill: InstalledSkill): void {
+  function openDetail(skill: InstalledSkill, mode: "preview" | "status"): void {
     detail.set(null);
     detailError.set(null);
+    detailMode.set(mode);
     detailId.set(skill.id);
+  }
+
+  function openPreview(skill: InstalledSkill): void {
+    openDetail(skill, "preview");
+  }
+
+  function openStatus(skill: InstalledSkill): void {
+    openDetail(skill, "status");
   }
 
   function closeDetail(): void {
     detailSequence += 1;
     detailId.set(null);
+    detailMode.set(null);
   }
 
   /** Drops what the detail dialog showed, once it is gone. */
@@ -291,24 +326,34 @@ export function createLibraryController(store: AppStore) {
     }
   }
 
-  function checkUpdates(ids: string[]): void {
-    if (ids.length === 0 || busy()) {
+  function checkAll(): void {
+    if (globalCheckOp() !== null || checksBlocked()) {
       return;
     }
-    run("library.checkAll", () => api.checkUpdates(ids));
-  }
-
-  function checkAll(): void {
-    checkUpdates(
-      skills()
-        .filter((skill) => hasRemoteSource(skill.source))
-        .map((skill) => skill.id),
-    );
+    const checking = checkingIds();
+    const ids = skills()
+      .filter((skill) => hasRemoteSource(skill.source) && !checking.has(skill.id))
+      .map((skill) => skill.id);
+    if (ids.length === 0) {
+      return;
+    }
+    try {
+      globalCheckOp.set(api.checkUpdates(ids));
+    } catch (error) {
+      fail("library.checkAll", error);
+    }
   }
 
   function checkOne(skill: InstalledSkill): void {
-    closeDetail();
-    checkUpdates([skill.id]);
+    if (checksBlocked() || globalCheckOp() !== null || checkingIds().has(skill.id)) {
+      return;
+    }
+    try {
+      const operationId = api.checkUpdates([skill.id]);
+      oneCheckOps.set({ ...oneCheckOps(), [skill.id]: operationId });
+    } catch (error) {
+      fail("library.checkAll", error);
+    }
   }
 
   // Results
@@ -336,7 +381,7 @@ export function createLibraryController(store: AppStore) {
     return Array.isArray(paths) ? paths.filter((path): path is string => typeof path === "string") : [];
   }
 
-  function report(snapshot: OperationSnapshot): void {
+  function report(snapshot: OperationSnapshot, singleCheckName?: string): void {
     if (snapshot.state === "cancelled") {
       store.notify("info", text("library.notice.cancelled"));
       return;
@@ -365,6 +410,27 @@ export function createLibraryController(store: AppStore) {
     switch (snapshot.kind) {
       case "check_updates": {
         const result = snapshot.result as CheckUpdatesReport | null;
+        if (singleCheckName !== undefined) {
+          const failure = result?.failed[0];
+          if (failure !== undefined) {
+            store.notify(
+              "warning",
+              `${text("library.notice.checkOneFailed", { name: singleCheckName })}: ${store.errorText(failure.error)}`,
+            );
+            return;
+          }
+          const available = (result?.checked ?? []).some(
+            (item) => item.update_state === "available",
+          );
+          store.notify(
+            available ? "info" : "success",
+            text(
+              available ? "library.notice.checkOneAvailable" : "library.notice.checkOneUpToDate",
+              { name: singleCheckName },
+            ),
+          );
+          return;
+        }
         const failed = result?.failed.length ?? 0;
         const available = (result?.checked ?? []).filter(
           (item) => item.update_state === "available",
@@ -386,6 +452,7 @@ export function createLibraryController(store: AppStore) {
         const deleted = result?.deleted.length ?? 0;
         const failures = result?.failed ?? [];
         clearSelection();
+        selecting.set(false);
         if (failures.length === 0) {
           store.notify("success", text("library.notice.deleteDone", { count: deleted }));
           return;
@@ -429,6 +496,42 @@ export function createLibraryController(store: AppStore) {
     }
   });
 
+  // Each check reports itself when it ends, so single checks and the
+  // whole-library check can be queued together without masking each other.
+  effect(() => {
+    const id = globalCheckOp();
+    if (id === null) {
+      return;
+    }
+    const snapshot = store.operation(id);
+    if (snapshot !== null && isTerminal(snapshot)) {
+      globalCheckOp.set(null);
+      report(snapshot);
+    }
+  });
+
+  effect(() => {
+    const ops = oneCheckOps();
+    const entries = Object.entries(ops);
+    if (entries.length === 0) {
+      return;
+    }
+    const remaining: Record<string, string> = { ...ops };
+    let settled = false;
+    for (const [skillId, operationId] of entries) {
+      const snapshot = store.operation(operationId);
+      if (snapshot !== null && isTerminal(snapshot)) {
+        delete remaining[skillId];
+        settled = true;
+        const name = skillById(skills(), skillId)?.display_name ?? skillId;
+        report(snapshot, name);
+      }
+    }
+    if (settled) {
+      oneCheckOps.set(remaining);
+    }
+  });
+
   // The detail follows the library: it reloads when the skills change and
   // closes when its skill is gone.
   effect(() => {
@@ -458,6 +561,7 @@ export function createLibraryController(store: AppStore) {
     filter,
     view,
     selectedIds,
+    selecting,
     skills,
     filtered,
     counts,
@@ -466,16 +570,21 @@ export function createLibraryController(store: AppStore) {
     someFilteredSelected,
     busy,
     checking,
+    checkingIds,
+    checksBlocked,
     updatingId,
     toggle,
     toggleAll,
     clearSelection,
-    detailOpen: () => detailId() !== null,
+    toggleSelecting,
+    detailOpen: () => detailId() !== null && detailMode() === "preview",
+    statusOpen: () => detailId() !== null && detailMode() === "status",
     detail,
     detailSkill,
     detailLoading,
     detailError,
-    openDetail,
+    openPreview,
+    openStatus,
     closeDetail,
     detailClosed,
     reloadDetail,

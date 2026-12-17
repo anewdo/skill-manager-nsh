@@ -1,4 +1,4 @@
-import { Scroll, View } from "nsh";
+import { Scroll } from "nsh";
 import {
   Banner,
   Button,
@@ -6,26 +6,22 @@ import {
   Field,
   Label,
   LoadingState,
-  Markdown,
   Modal,
 } from "../../../components/ui";
-import { formatBytes, skillBody } from "../../../lib/format";
+import { formatBytes } from "../../../lib/format";
 import type { AppStore } from "../../../store";
 import type { LibraryController } from "../controller";
 import { localStateKeys, updateStateKeys } from "../labels";
-import { hasRemoteSource, isUpdateAvailable, sourceLabel } from "../model";
+import { hasRemoteSource, sourceLabel } from "../model";
 
-/** One Installed Skill in full: its states, where it is, and its SKILL.md. */
-export function SkillDetailModal(props: { store: AppStore; controller: LibraryController }) {
+/** One installed Skill's states, where it lives and where it is deployed. */
+export function SkillStatusModal(props: { store: AppStore; controller: LibraryController }) {
   const text = props.store.text;
   const c = props.controller;
   const deployed = () => props.store.deployments()[c.detailSkill()?.id ?? ""] ?? [];
-  // Update and delete stay available: update refreshes links and copies, and
-  // delete retracts the deployments. Renaming would break the recorded name.
-  const renameLocked = () => c.busy() || deployed().length > 0;
   return (
     <Modal
-      open={c.detailOpen()}
+      open={c.statusOpen()}
       size="lg"
       title={c.detailSkill()?.display_name ?? text("library.detail.title")}
       subtitle={
@@ -36,51 +32,6 @@ export function SkillDetailModal(props: { store: AppStore; controller: LibraryCo
       closeLabel={text("common.close")}
       onClose={c.closeDetail}
       onClosed={c.detailClosed}
-      footer={
-        <If when={c.detailSkill()}>
-          {(skill) => (
-            <>
-              <Button
-                label={text("library.delete")}
-                icon="trash"
-                variant="danger"
-                disabled={c.busy()}
-                onPress={() => c.requestDelete([skill().id])}
-              />
-              <View class="flex-1" />
-              <Button
-                label={text("library.rename")}
-                icon="rename"
-                disabled={renameLocked()}
-                onPress={() => c.openRename(skill())}
-              />
-              <If when={hasRemoteSource(skill().source)}>
-                {() => (
-                  <Button
-                    label={text("library.checkOne")}
-                    icon="refresh"
-                    busy={c.checking()}
-                    disabled={c.busy()}
-                    onPress={() => c.checkOne(skill())}
-                  />
-                )}
-              </If>
-              <If when={isUpdateAvailable(skill())}>
-                {() => (
-                  <Button
-                    label={text("library.update")}
-                    icon="update"
-                    variant="primary"
-                    busy={c.updatingId() === skill().id}
-                    disabled={c.busy()}
-                    onPress={() => c.requestUpdate(skill())}
-                  />
-                )}
-              </If>
-            </>
-          )}
-        </If>
-      }
     >
       <If when={c.detailError()}>
         {(error) => (
@@ -125,17 +76,25 @@ export function SkillDetailModal(props: { store: AppStore; controller: LibraryCo
                 )}
               </If>
               <If when={value().skill.source?.source_type === "github"}>
-                {() => <>
-                  <Field label={text("library.detail.reference")}>
-                    <Label class="flex-1" selectable>{value().skill.source?.git_ref ?? text("library.detail.defaultBranch")}</Label>
-                  </Field>
-                  <Field label={text("library.detail.repositoryPath")}>
-                    <Label class="flex-1" selectable>{value().skill.source?.subpath || "/"}</Label>
-                  </Field>
-                  <Field label={text("library.detail.revision")}>
-                    <Label class="flex-1" selectable>{value().skill.installed_revision ?? "—"}</Label>
-                  </Field>
-                </>}
+                {() => (
+                  <>
+                    <Field label={text("library.detail.reference")}>
+                      <Label class="flex-1" selectable>
+                        {value().skill.source?.git_ref ?? text("library.detail.defaultBranch")}
+                      </Label>
+                    </Field>
+                    <Field label={text("library.detail.repositoryPath")}>
+                      <Label class="flex-1" selectable>
+                        {value().skill.source?.subpath || "/"}
+                      </Label>
+                    </Field>
+                    <Field label={text("library.detail.revision")}>
+                      <Label class="flex-1" selectable>
+                        {value().skill.installed_revision ?? "—"}
+                      </Label>
+                    </Field>
+                  </>
+                )}
               </If>
               <If when={deployed().length > 0}>
                 {() => (
@@ -165,33 +124,6 @@ export function SkillDetailModal(props: { store: AppStore; controller: LibraryCo
             </Card>
             <If when={value().local.state === "missing"}>
               {() => <Banner tone="warning" message={text("library.detail.missingFilesHint")} />}
-            </If>
-            <If when={deployed().length > 0}>
-              {() => <Banner tone="info" message={text("library.deployBlocked")} />}
-            </If>
-            <If when={value().local.skill_md_error}>
-              {(error) => (
-                <Banner
-                  tone="danger"
-                  message={`${text("library.detail.skillMdError")}: ${props.store.errorText(error())}`}
-                />
-              )}
-            </If>
-            <If when={value().local.skill_md}>
-              {(markdown) => (
-                <Card class="p-4">
-                  <Markdown source={skillBody(markdown())} />
-                </Card>
-              )}
-            </If>
-            <If
-              when={
-                value().local.skill_md === null &&
-                value().local.skill_md_error === null &&
-                value().local.state !== "missing"
-              }
-            >
-              {() => <Label tone="muted">{text("library.detail.noSkillMd")}</Label>}
             </If>
           </Scroll>
         )}

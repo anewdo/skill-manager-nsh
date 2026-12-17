@@ -9,10 +9,14 @@ import { hasRemoteSource, isUpdateAvailable, sourceLabel } from "../model";
 export interface SkillItemProps {
   skill: InstalledSkill;
   selected: boolean;
+  /** Multi-select mode: checkboxes show and pressing the item toggles selection. */
+  selecting: boolean;
   /** A library operation runs: the actions that start another are off. */
   busy: boolean;
   /** This Skill's own update runs: its update button shows a spinner. */
   updating: boolean;
+  /** This Skill's own update check runs: its check button shows a spinner. */
+  checking: boolean;
   /** The description its SKILL.md declares; null when it has none to show. */
   description: string | null;
   /** The Agents this Skill is recorded as deployed to. */
@@ -20,6 +24,8 @@ export interface SkillItemProps {
   text: TextFn;
   onToggle: (skill: InstalledSkill, checked: boolean) => void;
   onDetail: (skill: InstalledSkill) => void;
+  onStatus: (skill: InstalledSkill) => void;
+  onCheck: (skill: InstalledSkill) => void;
   onRename: (skill: InstalledSkill) => void;
   onUpdate: (skill: InstalledSkill) => void;
   onDelete: (skill: InstalledSkill) => void;
@@ -100,6 +106,25 @@ function SkillActions(props: SkillItemProps) {
           />
         )}
       </If>
+      <If when={hasRemoteSource(props.skill.source)}>
+        {() => (
+          <IconButton
+            icon="refresh"
+            label={props.text("library.checkOne")}
+            busy={props.checking}
+            disabled={props.busy}
+            onPress={() => props.onCheck(props.skill)}
+            testID={`library-check-${props.skill.display_name}`}
+          />
+        )}
+      </If>
+      <IconButton
+        icon="info"
+        label={props.text("library.detail.title")}
+        disabled={props.busy}
+        onPress={() => props.onStatus(props.skill)}
+        testID={`library-status-${props.skill.display_name}`}
+      />
       <IconButton
         icon="rename"
         label={props.text("library.rename")}
@@ -125,21 +150,31 @@ function origin(skill: InstalledSkill, text: TextFn): string {
     : text("library.source.local");
 }
 
-/** A skill as one line of the list view. Pressing its texts opens the detail. */
+/** Pressing an item previews it, or toggles its selection in multi-select mode. */
+function itemPress(props: SkillItemProps): (() => void) | undefined {
+  if (props.selecting) {
+    return props.busy ? undefined : () => props.onToggle(props.skill, !props.selected);
+  }
+  return () => props.onDetail(props.skill);
+}
+
+/** A skill as one line of the list view. */
 export function SkillListRow(props: SkillItemProps) {
   return (
-    <ListRow testID={`library-skill-${props.skill.display_name}`}>
-      <Checkbox
-        checked={props.selected}
-        disabled={props.busy}
-        label={props.skill.display_name}
-        onChange={(checked) => props.onToggle(props.skill, checked)}
-      />
-      <View
-        class="flex-1 gap-0.5"
-        onPress={() => props.onDetail(props.skill)}
-        testID={`library-open-${props.skill.display_name}`}
-      >
+    <ListRow onPress={itemPress(props)} testID={`library-skill-${props.skill.display_name}`}>
+      <If when={props.selecting}>
+        {() => (
+          <View style={{ pointerEvents: "none" }}>
+            <Checkbox
+              checked={props.selected}
+              disabled={props.busy}
+              label={props.skill.display_name}
+              onChange={(checked) => props.onToggle(props.skill, checked)}
+            />
+          </View>
+        )}
+      </If>
+      <View class="flex-1 gap-0.5" testID={`library-open-${props.skill.display_name}`}>
         <View class="flex-row items-center gap-2">
           <Label variant="strong" lines={1}>
             {props.skill.display_name}
@@ -170,22 +205,28 @@ export function SkillListRow(props: SkillItemProps) {
   );
 }
 
-/** A skill as a card of the card view. Pressing its texts opens the detail. */
+/** A skill as a card of the card view. */
 export function SkillCard(props: SkillItemProps) {
   return (
-    <Card class="flex-1 gap-2.5 p-4" interactive testID={`library-skill-${props.skill.display_name}`}>
+    <Card
+      class="flex-1 gap-2.5 p-4"
+      onPress={itemPress(props)}
+      testID={`library-skill-${props.skill.display_name}`}
+    >
       <View class="flex-row items-start gap-2.5">
-        <Checkbox
-          checked={props.selected}
-          disabled={props.busy}
-          label={props.skill.display_name}
-          onChange={(checked) => props.onToggle(props.skill, checked)}
-        />
-        <View
-          class="flex-1 gap-1"
-          onPress={() => props.onDetail(props.skill)}
-          testID={`library-open-${props.skill.display_name}`}
-        >
+        <If when={props.selecting}>
+          {() => (
+            <View style={{ pointerEvents: "none" }}>
+              <Checkbox
+                checked={props.selected}
+                disabled={props.busy}
+                label={props.skill.display_name}
+                onChange={(checked) => props.onToggle(props.skill, checked)}
+              />
+            </View>
+          )}
+        </If>
+        <View class="flex-1 gap-1" testID={`library-open-${props.skill.display_name}`}>
           <Label variant="strong" lines={1}>
             {props.skill.display_name}
           </Label>
