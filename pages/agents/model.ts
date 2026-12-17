@@ -42,7 +42,12 @@ export function filterEntries(
   query: string,
 ): AgentDirectoryEntry[] {
   const term = query.trim().toLowerCase();
-  return entries.filter((entry) => matchesQuery(entry, term));
+  const matched = entries.filter((entry) => matchesQuery(entry, term));
+  // App-managed Skills come first; each group keeps the scan's name order.
+  return [
+    ...matched.filter((entry) => entry.managed),
+    ...matched.filter((entry) => !entry.managed),
+  ];
 }
 
 /** How many Skill folders the scan found, and how many of them the app manages.

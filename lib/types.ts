@@ -373,6 +373,9 @@ export type AgentEntryKind =
   | "file"
   | "error";
 
+/** Where a managed Skill came from: the skills.sh marketplace or an import. */
+export type AgentManagedSource = "skills_sh" | "import";
+
 export interface AgentDirectoryEntry {
   name: string;
   path: string;
@@ -380,6 +383,7 @@ export interface AgentDirectoryEntry {
   managed: boolean;
   /** A SKILL.md can be read when the user explicitly previews this entry. */
   previewable: boolean;
+  managed_source?: AgentManagedSource;
   skill_id?: string;
   display_name?: string;
   /** The manifest's description, read during the scan. */

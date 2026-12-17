@@ -9,7 +9,7 @@ use serde::Serialize;
 use super::super::central_repo::CentralRepo;
 use super::super::error::{AppError, ErrorCode, Result};
 use super::super::metadata::{parse_skill_md, parse_skill_md_content};
-use super::super::model::AgentDeploymentRecord;
+use super::super::model::{AgentDeploymentRecord, InstalledSkill, SourceType};
 use super::super::store::Store;
 use super::common::{is_link, skill_manifest};
 use super::paths::{self, name_key, path_key};
@@ -27,6 +27,28 @@ pub enum AgentEntryKind {
     Error,
 }
 
+/// Where a managed Skill came from: the skills.sh marketplace or an import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentManagedSource {
+    SkillsSh,
+    Import,
+}
+
+impl AgentManagedSource {
+    fn of(skill: &InstalledSkill) -> Self {
+        let source = skill.source.as_ref();
+        let from_marketplace = source.is_some_and(|source| {
+            source.marketplace_skill_id.is_some() || source.source_type == SourceType::WellKnown
+        });
+        if from_marketplace {
+            Self::SkillsSh
+        } else {
+            Self::Import
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentDirectoryEntry {
     pub name: String,
@@ -35,6 +57,8 @@ pub struct AgentDirectoryEntry {
     pub managed: bool,
     /// A SKILL.md can be read for this entry when the user explicitly previews it.
     pub previewable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_source: Option<AgentManagedSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skill_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,6 +136,10 @@ pub fn scan(
         .iter()
         .map(|skill| (skill.id.clone(), skill.display_name.clone()))
         .collect();
+    let managed_sources: HashMap<String, AgentManagedSource> = skills
+        .iter()
+        .map(|skill| (skill.id.clone(), AgentManagedSource::of(skill)))
+        .collect();
     let library_paths: HashMap<String, (String, String)> = skills
         .iter()
         .map(|skill| {
@@ -150,7 +178,14 @@ pub fn scan(
             continue;
         }
         let path = item.path();
-        let mut found = classify_entry(&name, &path, &library_paths, &skill_names, &deployments);
+        let mut found = classify_entry(
+            &name,
+            &path,
+            &library_paths,
+            &skill_names,
+            &managed_sources,
+            &deployments,
+        );
         let remaining = MAX_ENTRIES - snapshot.entries.len();
         if found.len() > remaining {
             found.truncate(remaining);
@@ -179,6 +214,7 @@ fn classify_entry(
     path: &Path,
     library_paths: &HashMap<String, (String, String)>,
     skill_names: &HashMap<String, String>,
+    managed_sources: &HashMap<String, AgentManagedSource>,
     deployments: &HashMap<String, AgentDeploymentRecord>,
 ) -> Vec<AgentDirectoryEntry> {
     let metadata = match fs::symlink_metadata(path) {
@@ -205,6 +241,12 @@ fn classify_entry(
     for entry in &mut entries {
         if let Some(deployment) = deployments.get(&name_key(&entry.name)) {
             entry.managed = true;
+            entry.managed_source = Some(
+                managed_sources
+                    .get(&deployment.skill_id)
+                    .copied()
+                    .unwrap_or(AgentManagedSource::Import),
+            );
             entry.skill_id = Some(deployment.skill_id.clone());
             if let Some(display_name) = skill_names.get(&deployment.skill_id) {
                 entry.display_name = Some(display_name.clone());
@@ -232,6 +274,7 @@ fn base_entry(name: &str, path: &Path) -> AgentDirectoryEntry {
         kind: AgentEntryKind::Error,
         managed: false,
         previewable: false,
+        managed_source: None,
         skill_id: None,
         display_name: None,
         description: None,

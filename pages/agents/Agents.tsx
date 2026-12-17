@@ -22,6 +22,7 @@ import type { MessageKey } from "../../i18n";
 import type {
   AgentDirectoryEntry,
   AgentEntryKind,
+  AgentManagedSource,
   DeploymentCandidate,
   DeploymentReason,
 } from "../../lib/types";
@@ -30,6 +31,11 @@ import type { AppStore, TextFn } from "../../store";
 import { createAgentsController } from "./controller";
 import type { DeploymentRowView } from "./deployment";
 import { AgentPreviewModal } from "./components/AgentPreviewModal";
+
+const managedSourceKeys: Record<AgentManagedSource, MessageKey> = {
+  skills_sh: "agents.badge.skillsSh",
+  import: "agents.badge.import",
+};
 
 const deployReasonKeys: Record<DeploymentReason, MessageKey> = {
   name_conflict: "agents.deploy.reason.nameConflict",
@@ -91,7 +97,11 @@ function EntryCard(props: {
           color={kindIconColor(props.entry.kind)}
         />
         <Badge
-          label={props.entry.managed ? props.text("agents.managed") : props.text("agents.local")}
+          label={
+            props.entry.managed
+              ? props.text(managedSourceKeys[props.entry.managed_source ?? "import"])
+              : props.text("agents.local")
+          }
           tone={props.entry.managed ? "success" : "neutral"}
           dot
         />
