@@ -10,7 +10,7 @@ import {
   normalizePath,
   pathKey,
 } from "./paths";
-import { readManifestDescription, readManifestPreview } from "./skill-file";
+import { readManifestPreview } from "./skill-file";
 import type {
   AgentAdapter,
   AgentDirectoryEntry,
@@ -23,6 +23,7 @@ import type {
   PathInfo,
   PendingInspection,
   Settings,
+  SkillMetadata,
 } from "./types";
 
 const MAX_ENTRIES = 4096;
@@ -42,31 +43,33 @@ export function loadAgentAdapters(): Promise<AgentAdapter[]> {
   return adaptersPromise;
 }
 
-/** Combines the adapter table, custom records, settings and detection into Agent rows. */
-export async function computeAgentSummaries(input: {
+export interface ResolvedAgentView {
+  key: string;
+  display_name: string;
+  is_custom: boolean;
+  main_path: string;
+  skills_path: string;
+  project_skills_path: string | null;
+}
+
+/** Combines the adapter table, custom records and settings into ordered Agents. */
+export function resolveAgents(input: {
   adapters: AgentAdapter[];
   records: AgentRecord[];
   settings: Settings;
   home: string;
-  pending: Record<string, PendingInspection>;
-}): Promise<AgentSummary[]> {
-  const hidden = new Set(input.settings.hidden_agents);
+}): ResolvedAgentView[] {
   const builtinKeys = new Set(input.adapters.map((adapter) => adapter.key));
-  const agents: AgentSummary[] = [];
+  const agents: ResolvedAgentView[] = [];
 
   for (const adapter of input.adapters) {
     agents.push({
       key: adapter.key,
       display_name: adapter.display_name,
       is_custom: false,
-      detected: false,
-      visible: !hidden.has(adapter.key),
       main_path: joinHome(input.home, adapter.detection_dir),
       skills_path: joinHome(input.home, adapter.skills_dir),
       project_skills_path: adapter.project_skills_dir || null,
-      path_exists: false,
-      deploy_paused: false,
-      deploy_notes: [],
     });
   }
 
@@ -82,35 +85,53 @@ export async function computeAgentSummaries(input: {
       key: record.key,
       display_name: record.display_name,
       is_custom: true,
-      detected: true,
-      visible: !hidden.has(record.key),
       main_path: record.global_skills_path,
       skills_path: record.global_skills_path,
       project_skills_path: record.project_skills_path,
-      path_exists: false,
-      deploy_paused: false,
-      deploy_notes: [],
     });
   }
 
   const order = input.settings.agent_order;
-  const ranked = agents
+  return agents
     .map((agent, index) => {
       const position = order.indexOf(agent.key);
-      return {
-        agent,
-        index,
-        rank: position === -1 ? Number.MAX_SAFE_INTEGER : position,
-      };
+      return { agent, index, rank: position === -1 ? Number.MAX_SAFE_INTEGER : position };
     })
-    .sort((left, right) => (left.rank !== right.rank ? left.rank - right.rank : left.index - right.index));
+    .sort((left, right) =>
+      left.rank !== right.rank ? left.rank - right.rank : left.index - right.index
+    )
+    .map((entry) => entry.agent);
+}
+
+/** Combines the adapter table, custom records, settings and detection into Agent rows. */
+export async function computeAgentSummaries(input: {
+  adapters: AgentAdapter[];
+  records: AgentRecord[];
+  settings: Settings;
+  home: string;
+  pending: Record<string, PendingInspection>;
+}): Promise<AgentSummary[]> {
+  const hidden = new Set(input.settings.hidden_agents);
+  const agents: AgentSummary[] = resolveAgents(input).map((agent) => ({
+    key: agent.key,
+    display_name: agent.display_name,
+    is_custom: agent.is_custom,
+    detected: agent.is_custom,
+    visible: !hidden.has(agent.key),
+    main_path: agent.main_path,
+    skills_path: agent.skills_path,
+    project_skills_path: agent.project_skills_path,
+    path_exists: false,
+    deploy_paused: false,
+    deploy_notes: [],
+  }));
 
   const paths: string[] = [];
-  for (const { agent } of ranked) {
+  for (const agent of agents) {
     paths.push(agent.main_path, agent.skills_path);
   }
   const infos = await api.inspectPaths(paths);
-  ranked.forEach(({ agent }, index) => {
+  agents.forEach((agent, index) => {
     const pending = input.pending[agent.key];
     if (pending !== undefined) {
       agent.deploy_paused = pending.paused;
@@ -122,7 +143,7 @@ export async function computeAgentSummaries(input: {
     agent.path_exists = infos[index * 2 + 1]?.target_is_dir === true;
   });
 
-  return ranked.map((entry) => entry.agent);
+  return agents;
 }
 
 /** Reads one Agent's main Skills directory without creating or modifying anything. */
@@ -143,9 +164,16 @@ export async function scanAgentDirectory(input: {
     scanned_at: Date.now(),
   };
 
-  const [rootInfo] = await api.inspectPaths([root]);
-  if (rootInfo === undefined || !rootInfo.target_exists) {
-    if (rootInfo?.error != null) {
+  let scan;
+  try {
+    scan = await api.scanSkillDirectory(root, MAX_ENTRIES);
+  } catch (error) {
+    snapshot.error = appError("IO", errorMessage(error));
+    return snapshot;
+  }
+  const rootInfo = scan.root;
+  if (!rootInfo.target_exists) {
+    if (rootInfo.error !== null) {
       snapshot.error = appError("IO", rootInfo.error);
     }
     return snapshot;
@@ -153,14 +181,6 @@ export async function scanAgentDirectory(input: {
   snapshot.exists = true;
   if (!rootInfo.target_is_dir) {
     snapshot.error = appError("IO", `${root} is not a directory`);
-    return snapshot;
-  }
-
-  let names: string[];
-  try {
-    names = await api.listDirectory(root);
-  } catch (error) {
-    snapshot.error = appError("IO", errorMessage(error));
     return snapshot;
   }
 
@@ -177,11 +197,9 @@ export async function scanAgentDirectory(input: {
     libraryRoots.push(join(input.dataDir, "skills", ...skill.root_relpath.split("/")));
   }
 
-  const entryPaths = names.map((name) => displayPath(join(root, name)));
-  const inspected = await api.inspectPaths([...entryPaths, ...libraryRoots]);
-  const entryInfos = inspected.slice(0, entryPaths.length);
-  const libraryInfos = inspected.slice(entryPaths.length);
-
+  const libraryInfos = libraryRoots.length > 0
+    ? await api.inspectPaths(libraryRoots)
+    : [];
   const libraryPaths = new Map<string, { skillId: string; displayName: string }>();
   input.skills.forEach((skill, index) => {
     const info = libraryInfos[index];
@@ -197,20 +215,22 @@ export async function scanAgentDirectory(input: {
     deployments.set(deployment.dir_key, deployment);
   }
 
-  for (let index = 0; index < names.length; index += 1) {
+  for (const scanned of scan.entries) {
     if (snapshot.entries.length >= MAX_ENTRIES) {
       snapshot.truncated = true;
       break;
     }
-    const name = names[index];
-    if (name.startsWith(BACKUP_PREFIX) || name.startsWith(STAGING_PREFIX)) {
+    if (
+      scanned.name.startsWith(BACKUP_PREFIX) ||
+      scanned.name.startsWith(STAGING_PREFIX)
+    ) {
       continue;
     }
-    const entryPath = entryPaths[index];
-    const found = await classifyEntry(
-      name,
-      entryPath,
-      entryInfos[index],
+    const found = classifyEntry(
+      scanned.name,
+      scanned.path,
+      scanned.info,
+      scanned.metadata,
       libraryPaths,
       skillNames,
       managedSources,
@@ -226,6 +246,9 @@ export async function scanAgentDirectory(input: {
     if (snapshot.truncated) {
       break;
     }
+  }
+  if (scan.truncated) {
+    snapshot.truncated = true;
   }
 
   snapshot.entries.sort((left, right) => {
@@ -277,18 +300,19 @@ export async function previewAgentSkill(input: {
   };
 }
 
-async function classifyEntry(
+function classifyEntry(
   name: string,
   entryPath: string,
-  info: PathInfo | undefined,
+  info: PathInfo,
+  metadata: SkillMetadata | null,
   libraryPaths: Map<string, { skillId: string; displayName: string }>,
   skillNames: Map<string, string>,
   managedSources: Map<string, "skills_sh" | "import">,
   deployments: Map<string, { skill_id: string }>,
-): Promise<AgentDirectoryEntry[]> {
+): AgentDirectoryEntry[] {
   let entries: AgentDirectoryEntry[];
-  if (info === undefined || info.error !== null) {
-    entries = [errorEntry(name, entryPath, info?.error ?? "entry could not be inspected")];
+  if (info.error !== null) {
+    entries = [errorEntry(name, entryPath, info.error)];
   } else if (!info.exists) {
     entries = [errorEntry(name, entryPath, "entry was not found")];
   } else if (info.is_link) {
@@ -310,18 +334,17 @@ async function classifyEntry(
     }
     entry.previewable = entry.kind === "library_link" || entry.kind === "external_link";
     if (entry.previewable) {
-      entry.description = (await readManifestDescription(entryPath)) ?? undefined;
+      entry.description = metadata?.description ?? undefined;
     }
     entries = [entry];
   } else if (info.is_dir) {
-    const description = await readManifestDescription(entryPath);
-    if (description === null) {
+    if (metadata === null) {
       entries = [];
     } else {
       const entry = baseEntry(name, entryPath);
       entry.kind = "skill";
       entry.previewable = true;
-      entry.description = description;
+      entry.description = metadata.description;
       entries = [entry];
     }
   } else if (info.is_file) {

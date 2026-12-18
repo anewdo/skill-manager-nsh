@@ -4,8 +4,7 @@ import { appError, toAppError } from "./errors";
 import { parseSkillManifest } from "./manifest";
 
 export const MAX_SKILL_MD_BYTES = 1024 * 1024;
-const MAX_SCAN_MANIFEST_BYTES = 64 * 1024 * 1024;
-const MANIFEST_NAMES = ["SKILL.md", "skill.md"];
+const MANIFEST_NAME = "SKILL.md";
 
 /** Reads a Skill root's SKILL.md with the preview size limit. */
 export async function readSkillDocument(skillRoot: string): Promise<string> {
@@ -32,33 +31,10 @@ export async function readManifestPreview(
   return { path: manifest, content };
 }
 
-/** Best-effort manifest description for scan cards. */
-export async function readManifestDescription(directory: string): Promise<string | null> {
-  const manifest = await findSkillManifest(directory);
-  if (manifest === null) {
-    return null;
-  }
-  try {
-    const content = await readTextLimited(
-      manifest,
-      MAX_SCAN_MANIFEST_BYTES,
-      "SKILL.md exceeds the scan size limit",
-    );
-    return parseSkillManifest(content, manifest).description;
-  } catch {
-    return null;
-  }
-}
-
-export async function findSkillManifest(directory: string): Promise<string | null> {
-  const candidates = MANIFEST_NAMES.map((name) => join(directory, name));
-  const infos = await api.inspectPaths(candidates);
-  for (let index = 0; index < candidates.length; index += 1) {
-    if (infos[index]?.target_is_file === true) {
-      return candidates[index];
-    }
-  }
-  return null;
+async function findSkillManifest(directory: string): Promise<string | null> {
+  const candidate = join(directory, MANIFEST_NAME);
+  const [info] = await api.inspectPaths([candidate]);
+  return info?.target_is_file === true ? candidate : null;
 }
 
 async function readTextLimited(
