@@ -1,50 +1,67 @@
 use std::fs;
-use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
-use crate::api::native::{run_json, run_value};
-use crate::core::agents::common::is_link;
-use crate::core::agents::paths;
-use crate::core::deploy::link;
+use crate::api::handles;
+use crate::api::native::{app_state, js_error, run_json, run_token_blocking, run_value};
+use crate::core::archive::extract_zip;
+use crate::core::directory_scan::{PathInfo, inspect, scan_directory};
 use crate::core::error::{AppError, ErrorCode};
+use crate::core::local_import::common::{
+    ArchiveDir, LocalSourceKind, MAX_ZIP_BYTES, display_path, read_limited, resolve_local_input,
+};
+use crate::core::local_import::discovery::scan_skill_root;
+use crate::core::local_import::staging::stage_skill;
+use crate::core::log;
+use crate::core::metadata::SkillMetadata;
+use crate::core::sources::common::SilentObserver;
 
-/// Filesystem observations shared with the TSX layer.
+/// Filesystem observations and low-level artifact primitives shared with TSX.
 #[module]
 pub struct FsNative;
 
-#[derive(Debug, Default, Serialize)]
-pub struct PathInfo {
-    /// Whether `lstat` found the entry.
-    pub exists: bool,
-    /// True for symlinks and Windows reparse points (directory junctions).
-    pub is_link: bool,
-    pub is_dir: bool,
-    pub is_file: bool,
-    /// Size of the entry itself, from `lstat`.
-    pub size: Option<u64>,
-    /// The link target resolved against the entry's parent.
-    pub link_target: Option<String>,
-    /// `fs::canonicalize` result, when it succeeded.
-    pub canonical: Option<String>,
-    /// `fs::canonicalize` failed with NotFound (a dangling link).
-    pub dangling: bool,
-    /// `fs::metadata` (following links) found the target.
-    pub target_exists: bool,
-    /// `fs::metadata` (following links) reports a directory.
-    pub target_is_dir: bool,
-    /// `fs::metadata` (following links) reports a regular file.
-    pub target_is_file: bool,
-    /// Size of the followed target, from `stat`.
-    pub target_size: Option<u64>,
-    /// `fs::metadata` (following links) failed with an error other than NotFound.
-    pub target_error: Option<String>,
-    pub error: Option<String>,
-    pub link_error: Option<String>,
-    pub canonical_error: Option<String>,
+#[derive(Serialize)]
+struct ResolvedLocalPath {
+    path: String,
+    kind: LocalSourceKind,
+}
+
+#[derive(Serialize)]
+struct ScannedCandidate {
+    root: String,
+    relative_root: String,
+    metadata: SkillMetadata,
+}
+
+#[derive(Serialize)]
+struct ScanIssue {
+    relative_root: String,
+    error: AppError,
+}
+
+#[derive(Serialize)]
+struct CandidateScan {
+    candidates: Vec<ScannedCandidate>,
+    issues: Vec<ScanIssue>,
+}
+
+#[derive(Serialize)]
+struct ExtractedArchive {
+    changed: bool,
+    id: Option<String>,
+    root: Option<String>,
+    digest: Option<String>,
+}
+
+#[derive(Serialize)]
+struct StagedSkill {
+    id: String,
+    relative_root: String,
 }
 
 #[module]
@@ -54,20 +71,6 @@ impl FsNative {
         run_json(move || {
             let infos: Vec<PathInfo> = paths.iter().map(|path| inspect(Path::new(path))).collect();
             Ok(infos)
-        })
-        .await
-    }
-
-    /// Lists one directory's entry names, sorted.
-    pub async fn list_directory(path: String) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
-            let mut names = Vec::new();
-            for entry in fs::read_dir(path)? {
-                let entry = entry?;
-                names.push(entry.file_name().to_string_lossy().into_owned());
-            }
-            names.sort();
-            Ok(names)
         })
         .await
     }
@@ -98,61 +101,154 @@ impl FsNative {
     pub async fn content_summary(path: String) -> std::result::Result<JsonValue, JsError> {
         run_json(move || crate::core::content_identity::content_summary(Path::new(&path))).await
     }
+
+    /// Resolves a local import input into a canonical folder or ZIP file path.
+    pub async fn resolve_local_path(input: String) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || {
+            let (path, kind) = resolve_local_input(&input)?;
+            Ok(ResolvedLocalPath {
+                path: display_path(&path),
+                kind,
+            })
+        })
+        .await
+    }
+
+    /// Snapshots one directory with entry path info and SKILL.md metadata.
+    pub async fn scan_skill_directory(
+        path: String,
+        max_entries: u64,
+    ) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || scan_directory(Path::new(&path), max_entries)).await
+    }
+
+    /// Walks one real directory and returns every SKILL.md candidate plus issues.
+    pub async fn scan_skill_candidates(root: String) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || {
+            let scan = scan_skill_root(Path::new(&root))?;
+            Ok(CandidateScan {
+                candidates: scan
+                    .candidates
+                    .into_iter()
+                    .map(|candidate| ScannedCandidate {
+                        root: display_path(&candidate.root),
+                        relative_root: candidate.relative_root,
+                        metadata: candidate.metadata,
+                    })
+                    .collect(),
+                issues: scan
+                    .issues
+                    .into_iter()
+                    .map(|issue| ScanIssue {
+                        relative_root: issue.relative_root,
+                        error: issue.error,
+                    })
+                    .collect(),
+            })
+        })
+        .await
+    }
+
+    /// Extracts a ZIP archive into a temporary handle unless its digest matches.
+    pub async fn extract_zip(
+        path: String,
+        old_digest: Option<String>,
+    ) -> std::result::Result<JsonValue, JsError> {
+        let state = app_state().map_err(js_error)?;
+        run_json(move || {
+            let path = Path::new(&path);
+            let bytes = read_limited(path, MAX_ZIP_BYTES)?;
+            let digest = hex::encode(Sha256::digest(&bytes));
+            if old_digest.as_deref() == Some(digest.as_str()) {
+                return Ok(ExtractedArchive {
+                    changed: false,
+                    id: None,
+                    root: None,
+                    digest: Some(digest),
+                });
+            }
+            let temp = tempfile::Builder::new()
+                .prefix("local-zip-")
+                .tempdir_in(state.repo.staging_dir())?;
+            let archive = ArchiveDir::new(temp.keep());
+            extract_zip(&bytes, archive.path(), &SilentObserver)?;
+            let root = display_path(archive.path());
+            let id = handles::new_id();
+            handles::insert_archive(id.clone(), archive);
+            Ok(ExtractedArchive {
+                changed: true,
+                id: Some(id),
+                root: Some(root),
+                digest: Some(digest),
+            })
+        })
+        .await
+    }
+
+    /// Copies one candidate into a staged artifact for an atomic commit.
+    pub async fn stage_skill(
+        source_root: String,
+        metadata: JsonValue,
+        job_id: String,
+    ) -> std::result::Result<JsonValue, JsError> {
+        let metadata: SkillMetadata = serde_json::from_value(metadata).map_err(|error| {
+            js_error(AppError::invalid_input(format!(
+                "invalid skill metadata: {error}"
+            )))
+        })?;
+        let state = app_state().map_err(js_error)?;
+        run_token_blocking(job_id, move |context| {
+            let downloaded = stage_skill(
+                &state.repo.staging_dir(),
+                Path::new(&source_root),
+                &metadata,
+                &context,
+            )?;
+            let id = handles::new_id();
+            let payload = StagedSkill {
+                id: id.clone(),
+                relative_root: downloaded.relative_root.clone(),
+            };
+            handles::insert_staged(id, Arc::new(downloaded));
+            Ok(payload)
+        })
+        .await
+    }
+
+    /// Releases one staged skill handle and its temporary directory.
+    pub async fn release_staged(id: String) -> std::result::Result<(), JsError> {
+        run_value(move || {
+            handles::release_staged(&id);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Releases one extracted ZIP archive handle.
+    pub async fn release_archive(id: String) -> std::result::Result<(), JsError> {
+        run_value(move || {
+            handles::release_archive(&id);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Appends diagnostic lines to the application log.
+    pub async fn write_logs(
+        category: String,
+        messages: Vec<String>,
+    ) -> std::result::Result<(), JsError> {
+        run_value(move || {
+            for message in &messages {
+                log::write(&category, message);
+            }
+            Ok(())
+        })
+        .await
+    }
 }
 
 fn too_large(max_bytes: u64) -> AppError {
     AppError::new(ErrorCode::InvalidSkill, "file exceeds the size limit")
         .with_details(json!({ "reason": "too_large", "max_bytes": max_bytes }))
-}
-
-fn inspect(path: &Path) -> PathInfo {
-    let mut info = PathInfo::default();
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            info.exists = true;
-            info.is_link = is_link(&metadata);
-            info.is_dir = metadata.is_dir();
-            info.is_file = metadata.is_file();
-            info.size = Some(metadata.len());
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return info,
-        Err(error) => {
-            info.error = Some(error.to_string());
-            return info;
-        }
-    }
-
-    if info.is_link {
-        match link::target_of(path) {
-            Ok(target) => {
-                let resolved = if target.is_absolute() {
-                    target
-                } else {
-                    path.parent()
-                        .map(|parent| parent.join(&target))
-                        .unwrap_or(target)
-                };
-                info.link_target = Some(paths::display(&resolved));
-            }
-            Err(error) => info.link_error = Some(error.to_string()),
-        }
-    }
-
-    match fs::metadata(path) {
-        Ok(metadata) => {
-            info.target_exists = true;
-            info.target_is_dir = metadata.is_dir();
-            info.target_is_file = metadata.is_file();
-            info.target_size = Some(metadata.len());
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => info.target_error = Some(error.to_string()),
-    }
-
-    match fs::canonicalize(path) {
-        Ok(canonical) => info.canonical = Some(paths::display(&canonical)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => info.dangling = true,
-        Err(error) => info.canonical_error = Some(error.to_string()),
-    }
-    info
 }

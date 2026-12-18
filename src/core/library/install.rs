@@ -3,13 +3,13 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use chrono::Utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::common::{
     cleanup_parent_directories, create_parent_directories, deployed_error, ensure_target_missing,
-    progress, target_conflict,
+    target_conflict,
 };
 use crate::core::agents::common::is_link;
 use crate::core::agents::paths as agent_paths;
@@ -21,17 +21,16 @@ use crate::core::deploy::service as deploy_service;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{
     DeployMode, DeploymentRecord, InstalledSkill, LocalState, OperationProgress, SkillSource,
-    UpdateState,
+    SourceType, UpdateState,
 };
 use crate::core::naming::{allocate_name, root_key};
-use crate::core::network::NetworkSettings;
 use crate::core::operations::OperationContext;
-use crate::core::sources::common::{DownloadedSkill, canonical_source, download};
+use crate::core::sources::common::{DownloadedSkill, canonical_source};
 use crate::core::sources::github::common::GitVerification;
 use crate::core::store::Store;
 
 /// The Agent source directory one Agent-scan candidate is taken over from.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct TakeoverOrigin {
     pub(crate) agent_key: String,
     pub(crate) home: PathBuf,
@@ -40,51 +39,36 @@ pub(crate) struct TakeoverOrigin {
     pub(crate) source_dir_name: String,
 }
 
-/// An install result plus a note about a same-named copy the app does not manage.
 #[derive(Debug, Serialize)]
-pub struct InstallOutcome {
-    #[serde(flatten)]
-    pub(super) skill: InstalledSkill,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) unmanaged_copy: Option<String>,
+pub struct CommitOutcome {
+    pub skill: InstalledSkill,
+    pub reused: bool,
+    pub updated: bool,
+    pub unmanaged_copy: Option<String>,
 }
 
-pub fn install_from_source(
+/// Canonicalizes an install source and clears a stale lineage whose files are gone,
+/// rejecting a duplicate before any download starts.
+pub(crate) fn prepare_install_source(
     repo: &CentralRepo,
     store: &Store,
     source: SkillSource,
-    network: &NetworkSettings,
     context: &OperationContext,
-) -> Result<InstallOutcome> {
+) -> Result<SkillSource> {
     let source = canonical_source(source)?;
-    let (skill, unmanaged_copy) = install_with_download(
-        repo,
-        store,
-        source.clone(),
-        || download(repo, &source, network, context),
-        context,
-    )?;
-    Ok(InstallOutcome {
-        skill,
-        unmanaged_copy,
-    })
+    clear_missing_lineage_on_local(repo, store, &source, context)?;
+    Ok(source)
 }
 
-pub(super) fn install_with_download(
-    repo: &CentralRepo,
-    store: &Store,
+fn normalize_commit_source(
     source: SkillSource,
-    download: impl FnOnce() -> Result<DownloadedSkill>,
-    context: &OperationContext,
-) -> Result<(InstalledSkill, Option<String>)> {
-    if source.subpath.is_some() {
-        clear_missing_lineage_on_local(repo, store, &source, context)?;
+    downloaded: &DownloadedSkill,
+) -> Result<SkillSource> {
+    if !source.is_remote() {
+        return validate_local_source(source);
     }
-    context.progress(progress("downloading", true))?;
-    let downloaded = download()?;
-    let source = if source.source_type == crate::core::model::SourceType::GitHub
-        && source.git_ref.is_none()
-    {
+    let source = canonical_source(source)?;
+    if source.source_type == SourceType::GitHub && source.git_ref.is_none() {
         let mut resolved = crate::core::sources::github::input::source(
             source.repository.as_deref().unwrap(),
             None,
@@ -95,35 +79,34 @@ pub(super) fn install_with_download(
             },
         )?;
         resolved.marketplace_skill_id = source.marketplace_skill_id;
-        resolved
-    } else {
-        source
-    };
-    clear_missing_lineage_on_local(repo, store, &source, context)?;
-    context.progress(progress("validating", true))?;
-    // The download stayed on the transfer lane; placing the files and writing
-    // the library record happen on the local commit lane.
-    let job_repo = repo.clone();
-    let job_store = store.clone();
-    let outcome = context.run_local(move |lane| {
-        commit_prepared(
-            &job_repo,
-            &job_store,
-            &downloaded,
-            Some(source),
-            &lane,
-            progress("installing", false),
-        )
-    })?;
-    Ok((outcome.skill, outcome.unmanaged_copy))
+        return Ok(resolved);
+    }
+    Ok(source)
 }
 
-#[derive(Debug)]
-pub(crate) struct CommitOutcome {
-    pub skill: InstalledSkill,
-    pub reused: bool,
-    pub updated: bool,
-    pub unmanaged_copy: Option<String>,
+fn validate_local_source(source: SkillSource) -> Result<SkillSource> {
+    let invalid = || AppError::invalid_input("local import source does not match its path");
+    let path = source.path.as_deref().ok_or_else(invalid)?;
+    if !Path::new(path).is_absolute() {
+        return Err(invalid());
+    }
+    let expected_key = match source.source_type {
+        SourceType::Folder => {
+            if source.subpath.is_some() {
+                return Err(invalid());
+            }
+            format!("folder:{}", agent_paths::path_key(Path::new(path)))
+        }
+        SourceType::Zip => {
+            let subpath = source.subpath.as_deref().ok_or_else(invalid)?;
+            format!("zip:{}#{}", agent_paths::path_key(Path::new(path)), subpath)
+        }
+        SourceType::GitHub | SourceType::WellKnown => return Err(invalid()),
+    };
+    if source.source_key != expected_key {
+        return Err(invalid());
+    }
+    Ok(source)
 }
 
 pub(crate) fn commit_prepared(
@@ -135,6 +118,16 @@ pub(crate) fn commit_prepared(
     commit_progress: OperationProgress,
 ) -> Result<CommitOutcome> {
     context.check_cancelled()?;
+    let source = match source {
+        Some(source) => {
+            let source = normalize_commit_source(source, downloaded)?;
+            if source.is_remote() {
+                clear_missing_lineage_on_local(repo, store, &source, context)?;
+            }
+            Some(source)
+        }
+        None => None,
+    };
     let hash = content_hash(&downloaded.skill_root)?;
 
     let mut existing = store.list_skills()?;

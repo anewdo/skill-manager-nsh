@@ -1,34 +1,18 @@
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
+use std::path::Path;
 
 use walkdir::WalkDir;
 
 use super::common::{
-    MAX_ENTRIES, MAX_SKILL_BYTES, PendingCandidate, check_ancestors, check_file_type,
-    include_entry, open_regular, read_metadata,
+    MAX_ENTRIES, MAX_SKILL_BYTES, check_ancestors, check_file_type, include_entry, open_regular,
+    read_metadata,
 };
-use crate::core::central_repo::CentralRepo;
 use crate::core::error::{AppError, ErrorCode, Result};
-use crate::core::metadata::SkillMetadata;
-use crate::core::metadata::{SkillCandidate, relative_path};
-use crate::core::operations::OperationContext;
+use crate::core::metadata::{SkillCandidate, SkillMetadata, relative_path};
 use crate::core::skill_path::safe_relative_path;
 use crate::core::sources::common::DownloadObserver;
 use crate::core::sources::common::DownloadedSkill;
-use std::path::Path;
-
-pub(super) fn stage_candidate(
-    repo: &CentralRepo,
-    candidate: &PendingCandidate,
-    context: &OperationContext,
-) -> Result<DownloadedSkill> {
-    stage_skill(
-        &repo.staging_dir(),
-        &candidate.root,
-        &candidate.metadata,
-        context,
-    )
-}
 
 pub(crate) fn stage_skill(
     staging_dir: &Path,

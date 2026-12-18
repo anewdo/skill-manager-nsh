@@ -239,6 +239,17 @@ impl OperationQueue {
     pub fn is_active(&self, id: &str) -> bool {
         lock_state(&self.shared).controls.contains_key(id)
     }
+
+    /// Builds a context for a job token that runs the TSX-orchestrated flow on
+    /// its own worker thread; its formal writes join the maintenance lane.
+    pub fn token_context(&self, control: Arc<AtomicBool>, sink: JobEventSink) -> OperationContext {
+        OperationContext {
+            control,
+            sink,
+            local_sender: self.maintenance_sender.clone(),
+            local_lane: false,
+        }
+    }
 }
 
 impl Default for OperationQueue {
@@ -272,6 +283,17 @@ impl OperationContext {
 
     pub fn deployment_changed(&self) {
         self.emit(JobEvent::DeploymentChanged);
+    }
+
+    /// A context for code already executing on the maintenance lane, sharing
+    /// the job's cancellation flag and event sink.
+    pub fn on_maintenance_lane(&self) -> OperationContext {
+        OperationContext {
+            control: self.control.clone(),
+            sink: self.sink.clone(),
+            local_sender: self.local_sender.clone(),
+            local_lane: true,
+        }
     }
 
     /// Runs part of a transfer job on the local commit lane and waits for it.

@@ -30,6 +30,11 @@ impl StoreNative {
         run_json(move || app_state()?.store.skill(&id)).await
     }
 
+    /// Reads the Skill record installed from one source key, or null.
+    pub async fn skill_by_source(source_key: String) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || app_state()?.store.skill_by_source(&source_key)).await
+    }
+
     /// Updates one Skill's observed local state and returns its record.
     pub async fn update_skill_local_state(
         id: String,

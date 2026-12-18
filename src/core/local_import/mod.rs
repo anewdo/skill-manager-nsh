@@ -1,7 +1,5 @@
-pub mod common;
-mod discovery;
-mod logging;
-pub mod session;
+pub(crate) mod common;
+pub(crate) mod discovery;
 pub(crate) mod staging;
 
 #[cfg(test)]

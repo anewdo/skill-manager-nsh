@@ -83,6 +83,7 @@ export type JobEvent =
 export interface OperationJob {
   id: string;
   onEvent: (event: JobEvent) => void;
+  isCancelRequested(): boolean;
 }
 
 export interface SkillSource {
@@ -271,7 +272,7 @@ export type ImportCandidateOrigin = {
 
 /** One skill a discovery found, before the user picks it for import. */
 export interface ImportCandidate {
-  /** 后端发现会话中的候选标识。 */
+  /** 当前发现会话中的候选标识。 */
   id: string;
   name: string;
   description: string | null;
@@ -280,11 +281,13 @@ export interface ImportCandidate {
   path: string;
 }
 
+export type LocalImportSourceStatus = "ready" | "empty" | "invalid" | "failed";
+
 export interface LocalImportSource {
   id: string;
   path: string;
   kind: "folder" | "zip" | "agent";
-  status: "ready" | "empty" | "invalid" | "failed";
+  status: LocalImportSourceStatus;
   candidate_count: number;
 }
 
@@ -328,6 +331,72 @@ export interface UrlDiscovery {
   issues: { path: string; error: AppError }[];
 }
 
+export interface CommitOutcome {
+  skill: InstalledSkill;
+  reused: boolean;
+  updated: boolean;
+  unmanaged_copy: string | null;
+}
+
+export interface StagedSkill {
+  id: string;
+  relative_root: string;
+}
+
+export interface ResolvedLocalPath {
+  path: string;
+  kind: "folder" | "zip";
+}
+
+export interface ScannedCandidate {
+  root: string;
+  relative_root: string;
+  metadata: SkillMetadata;
+}
+
+export interface SkillScanIssue {
+  relative_root: string;
+  error: AppError;
+}
+
+export interface SkillScanResult {
+  candidates: ScannedCandidate[];
+  issues: SkillScanIssue[];
+}
+
+export interface ExtractedArchive {
+  changed: boolean;
+  id: string | null;
+  root: string | null;
+  digest: string | null;
+}
+
+export interface SnapshotCandidate {
+  path: string;
+  metadata: SkillMetadata | null;
+}
+
+export interface UrlSnapshotDiscovery {
+  id: string;
+  repository: string;
+  git_ref: string;
+  revision: string;
+  candidates: SnapshotCandidate[];
+}
+
+export interface UrlRootValidation {
+  root: string;
+  error: AppError | null;
+}
+
+export interface TakeoverOrigin {
+  agent_key: string;
+  home: string;
+  agent_root: string;
+  source_root: string;
+  source_dir_name: string;
+}
+
 export type DeployMode = "link" | "copy";
 
 /** A built-in Agent adapter from the native registry. */
@@ -358,6 +427,22 @@ export interface PathInfo {
   error: string | null;
   link_error: string | null;
   canonical_error: string | null;
+}
+
+/** One entry of a scanned directory with its path info and SKILL.md metadata. */
+export interface ScannedDirectoryEntry {
+  name: string;
+  path: string;
+  info: PathInfo;
+  metadata: SkillMetadata | null;
+}
+
+/** A directory snapshot with its root info and bounded entry list. */
+export interface DirectoryScan {
+  root: PathInfo;
+  entries: ScannedDirectoryEntry[];
+  /** True when the directory holds more than the requested entry limit. */
+  truncated: boolean;
 }
 
 /** A directory tree's content identity and size. */

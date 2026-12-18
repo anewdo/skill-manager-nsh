@@ -2,7 +2,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::common::*;
 use crate::core::error::Result;
-use crate::core::library::install::{InstallOutcome, install_with_download};
+use crate::core::library::common::progress;
+use crate::core::library::install::{self, CommitOutcome};
 use crate::core::model::OperationKind;
 use crate::core::operations::OperationQueue;
 use crate::core::test_support::run_job;
@@ -12,16 +13,23 @@ fn run_install(
     store: &Arc<Store>,
     source: SkillSource,
     downloaded: DownloadedSkill,
-) -> Result<InstallOutcome> {
+) -> Result<CommitOutcome> {
     let queue = OperationQueue::new();
     let job_repo = repo.clone();
     let job_store = store.clone();
     run_job(&queue, OperationKind::Install, move |context| {
-        let (skill, unmanaged_copy) =
-            install_with_download(&job_repo, &job_store, source, || Ok(downloaded), &context)?;
-        Ok(InstallOutcome {
-            skill,
-            unmanaged_copy,
+        let source = install::prepare_install_source(&job_repo, &job_store, source, &context)?;
+        context.progress(progress("downloading", true))?;
+        context.progress(progress("validating", true))?;
+        context.run_local(move |lane| {
+            install::commit_prepared(
+                &job_repo,
+                &job_store,
+                &downloaded,
+                Some(source),
+                &lane,
+                progress("installing", false),
+            )
         })
     })
 }
@@ -87,17 +95,10 @@ fn same_lineage_conflicts_before_download_without_overwriting_files() {
     let job_called = called.clone();
     let job_repo = repo.clone();
     let job_store = store.clone();
-    let result = run_job(&queue, OperationKind::Install, move |context| {
-        install_with_download(
-            &job_repo,
-            &job_store,
-            source("owner/repo"),
-            || {
-                job_called.store(true, Ordering::Release);
-                Err(AppError::internal("download should not run"))
-            },
-            &context,
-        )
+    let result: Result<()> = run_job(&queue, OperationKind::Install, move |context| {
+        install::prepare_install_source(&job_repo, &job_store, source("owner/repo"), &context)?;
+        job_called.store(true, Ordering::Release);
+        Err(AppError::internal("download should not run"))
     });
 
     assert!(!called.load(Ordering::Acquire));

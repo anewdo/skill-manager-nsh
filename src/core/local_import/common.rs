@@ -1,90 +1,35 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::core::error::{AppError, ErrorCode, Result};
-use crate::core::library::install::TakeoverOrigin;
 use crate::core::metadata::{SkillMetadata, parse_skill_md_content};
-use crate::core::model::{InstalledSkill, SkillSource};
 
-pub(super) const MAX_ENTRIES: usize = 32768;
-pub(super) const MAX_CANDIDATES: usize = 256;
-pub(super) const MAX_SKILL_MD_BYTES: u64 = 1024 * 1024;
-pub(super) const MAX_ZIP_BYTES: u64 = 50 * 1024 * 1024;
-pub(super) const MAX_SKILL_BYTES: u64 = 100 * 1024 * 1024;
+pub(crate) const MAX_ENTRIES: usize = 32768;
+pub(crate) const MAX_CANDIDATES: usize = 256;
+pub(crate) const MAX_SKILL_MD_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_ZIP_BYTES: u64 = 50 * 1024 * 1024;
+pub(crate) const MAX_SKILL_BYTES: u64 = 100 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalSourceKind {
     Folder,
     Zip,
-    Agent,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum LocalOrigin {
-    Folder { source_id: String, label: String },
-    Zip { source_id: String, label: String },
-    Agent { source_id: String, label: String },
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LocalCandidate {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub path: String,
-    pub origin: LocalOrigin,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct DiscoveryIssue {
-    pub path: String,
-    pub error: AppError,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LocalSource {
-    pub id: String,
-    pub path: String,
-    pub kind: LocalSourceKind,
-    pub status: String,
-    pub candidate_count: usize,
-}
-
-#[derive(Debug, Serialize)]
-pub struct LocalDiscovery {
-    pub candidates: Vec<LocalCandidate>,
-    pub sources: Vec<LocalSource>,
-    pub issues: Vec<DiscoveryIssue>,
-}
-
-#[derive(Clone)]
-pub(super) struct PendingCandidate {
-    pub(super) view: LocalCandidate,
-    pub(super) root: PathBuf,
-    pub(super) metadata: SkillMetadata,
-    pub(super) record_source: Option<SkillSource>,
-    pub(super) takeover: Option<TakeoverOrigin>,
-    // 批次快照持有同一资源，替换或丢弃会话不会提前删除运行中的 ZIP。
-    pub(super) _archive: Option<Arc<ArchiveDir>>,
-}
-
-pub(super) struct ArchiveDir {
+pub(crate) struct ArchiveDir {
     path: PathBuf,
 }
 
 impl ArchiveDir {
-    pub(super) fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf) -> Self {
         Self { path }
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -108,57 +53,54 @@ impl Drop for ArchiveDir {
     }
 }
 
-pub(super) struct SourceSession {
-    pub(super) id: String,
-    pub(super) path: PathBuf,
-    pub(super) kind: LocalSourceKind,
-    pub(super) digest: Option<String>,
-    pub(super) candidates: Vec<PendingCandidate>,
-    pub(super) issues: Vec<DiscoveryIssue>,
-    pub(super) failed: bool,
+pub(crate) fn resolve_local_input(input: &str) -> Result<(PathBuf, LocalSourceKind)> {
+    let path = input_path(input)?;
+    check_ancestors(&path)?;
+    let path = path.canonicalize()?;
+    let metadata = fs::symlink_metadata(&path)?;
+    let kind = if metadata.is_dir() {
+        LocalSourceKind::Folder
+    } else if metadata.is_file()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        LocalSourceKind::Zip
+    } else {
+        return Err(AppError::invalid_input("choose a folder or a ZIP archive"));
+    };
+    Ok((path, kind))
 }
 
-#[derive(Default)]
-pub(super) struct Session {
-    pub(super) sources: Vec<SourceSession>,
-    pub(super) issues: Vec<DiscoveryIssue>,
+fn input_path(input: &str) -> Result<PathBuf> {
+    let path = if input.starts_with("file:") {
+        reqwest::Url::parse(input)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+            .ok_or_else(|| AppError::invalid_input("invalid local file URL"))?
+    } else {
+        PathBuf::from(input)
+    };
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(AppError::unsafe_path(
+            "local source must be an absolute path without traversal",
+        ));
+    }
+    Ok(path)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ImportStatus {
-    Added,
-    Existing,
-    Updated,
-    Failed,
-    Cancelled,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct LocalImportItem {
-    pub candidate_id: String,
-    pub name: String,
-    pub path: String,
-    pub status: ImportStatus,
-    pub skill: Option<InstalledSkill>,
-    pub error: Option<AppError>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unmanaged_copy: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct LocalImportReport {
-    pub items: Vec<LocalImportItem>,
-}
-
-pub(super) fn read_metadata(root: &Path) -> Result<SkillMetadata> {
+pub(crate) fn read_metadata(root: &Path) -> Result<SkillMetadata> {
     let bytes = read_limited(&root.join("SKILL.md"), MAX_SKILL_MD_BYTES)?;
     let content = String::from_utf8(bytes)
         .map_err(|_| AppError::new(ErrorCode::InvalidSkill, "SKILL.md is not UTF-8"))?;
     parse_skill_md_content(&content, "SKILL.md")
 }
 
-pub(super) fn include_entry(entry: &walkdir::DirEntry) -> bool {
+pub(crate) fn include_entry(entry: &walkdir::DirEntry) -> bool {
     entry.depth() == 0
         || (entry.file_name() != ".git"
             && entry
@@ -167,7 +109,7 @@ pub(super) fn include_entry(entry: &walkdir::DirEntry) -> bool {
                 .unwrap_or(true))
 }
 
-pub(super) fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     open_regular(path)?
         .take(limit + 1)
@@ -181,7 +123,7 @@ pub(super) fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn open_regular(path: &Path) -> Result<File> {
+pub(crate) fn open_regular(path: &Path) -> Result<File> {
     check_ancestors(path)?;
     let mut options = OpenOptions::new();
     options.read(true);
@@ -199,14 +141,14 @@ pub(super) fn open_regular(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-pub(super) fn check_ancestors(path: &Path) -> Result<()> {
+pub(crate) fn check_ancestors(path: &Path) -> Result<()> {
     for ancestor in path.ancestors() {
         check_file_type(&fs::symlink_metadata(ancestor)?, ancestor)?;
     }
     Ok(())
 }
 
-pub(super) fn is_link(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     let reparse = {
         use std::os::windows::fs::MetadataExt;
@@ -217,7 +159,7 @@ pub(super) fn is_link(metadata: &fs::Metadata) -> bool {
     reparse || metadata.file_type().is_symlink()
 }
 
-pub(super) fn check_file_type(metadata: &fs::Metadata, path: &Path) -> Result<()> {
+pub(crate) fn check_file_type(metadata: &fs::Metadata, path: &Path) -> Result<()> {
     if is_link(metadata) || (!metadata.is_dir() && !metadata.is_file()) {
         return Err(AppError::unsafe_path(format!(
             "links and special files are not allowed: {}",
@@ -227,17 +169,7 @@ pub(super) fn check_file_type(metadata: &fs::Metadata, path: &Path) -> Result<()
     Ok(())
 }
 
-pub(super) fn source_id(path: &Path) -> String {
-    let value = display_path(path);
-    let value = if cfg!(windows) {
-        value.to_lowercase()
-    } else {
-        value
-    };
-    hex::encode(Sha256::digest(value.as_bytes()))
-}
-
-pub(super) fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     let value = path.to_string_lossy();
     if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")

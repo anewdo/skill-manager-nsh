@@ -46,7 +46,7 @@ pub fn classify_rename(current: &str, new_name: &str) -> Result<RenameKind> {
     Ok(RenameKind::Regular)
 }
 
-pub fn root_key(relative_path: &str) -> String {
+pub(crate) fn root_key(relative_path: &str) -> String {
     let normalized = relative_path.replace('\\', "/");
     #[cfg(windows)]
     return normalized.to_lowercase();

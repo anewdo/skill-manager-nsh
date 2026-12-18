@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::Path;
 
 use super::common::ResolvedAgent;
@@ -34,10 +33,4 @@ pub fn resolve_custom(record: &AgentRecord) -> ResolvedAgent {
         skills_path,
         project_skills_path: record.project_skills_path.clone(),
     }
-}
-
-pub fn directory_exists(path: &Path) -> bool {
-    fs::metadata(path)
-        .map(|metadata| metadata.is_dir())
-        .unwrap_or(false)
 }

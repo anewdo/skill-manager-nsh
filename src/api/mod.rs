@@ -1,6 +1,11 @@
 pub(crate) mod agents;
+pub(crate) mod dialog;
 pub(crate) mod fs;
+pub(crate) mod git;
+pub(crate) mod handles;
 pub(crate) mod http;
+pub(crate) mod jobs;
+pub(crate) mod library;
 pub(crate) mod native;
 pub(crate) mod sources;
 pub(crate) mod store;
