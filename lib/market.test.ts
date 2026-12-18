@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { parseLeaderboardHtml, parseSearchResponse } from "./market";
 import { marketplaceSource } from "./source";
 
-test("parses the __NEXT_DATA__ leaderboard payload and dedupes entries", () => {
+test("parses leaderboard and search responses and rejects malformed payloads", () => {
   const html = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
     props: {
       pageProps: {
@@ -23,9 +23,7 @@ test("parses the __NEXT_DATA__ leaderboard payload and dedupes entries", () => {
   expect(skills[0].lineage.source_key).toBe("github:owner/repo/demo");
   expect(skills[1].id).toBe("well_known:example.com/site");
   expect(skills[1].name).toBe("site");
-});
 
-test("falls back to embedded and legacy skill payloads", () => {
   const embedded =
     '<script>self.__next_f.push([1,"{\\"source\\":\\"owner/repo\\",\\"skillId\\":\\"one\\",\\"name\\":\\"One\\",\\"installs\\":42}"])</script>';
   const embeddedSkills = parseLeaderboardHtml(embedded);
@@ -38,13 +36,9 @@ test("falls back to embedded and legacy skill payloads", () => {
   expect(legacySkills.length).toBe(1);
   expect(legacySkills[0].id).toBe("well_known:example.com/two");
   expect(legacySkills[0].installs).toBe(5);
-});
 
-test("rejects leaderboard pages without a recognizable skill list", () => {
   expect(() => parseLeaderboardHtml("<html></html>")).toThrow();
-});
 
-test("parses search responses in both shapes and reports malformed entries", () => {
   const direct = parseSearchResponse(
     JSON.stringify([{ source: "owner/repo", skillId: "demo", name: "Demo", installs: 3 }]),
   );

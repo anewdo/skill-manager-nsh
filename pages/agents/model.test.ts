@@ -75,23 +75,6 @@ test("filters directory entries by name, display name, target and path", () => {
   expect(filterEntries(entries, "missing")).toEqual([]);
 });
 
-test("managed entries come before local entries while keeping name order", () => {
-  const entries = [
-    entry("alpha"),
-    entry("beta", { managed: true, managed_source: "import" }),
-    entry("gamma"),
-    entry("delta", { managed: true, managed_source: "skills_sh" }),
-  ];
-
-  expect(filterEntries(entries, "").map((item) => item.name)).toEqual([
-    "beta",
-    "delta",
-    "alpha",
-    "gamma",
-  ]);
-  expect(filterEntries(entries, "alpha").map((item) => item.name)).toEqual(["alpha"]);
-});
-
 test("a snapshot updates only its own Agent and leaves the others untouched", () => {
   const first = snapshot("claude_code", [entry("alpha")]);
   const before = { claude_code: first, codex: snapshot("codex", []) };

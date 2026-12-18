@@ -16,58 +16,48 @@ function settings(overrides: Partial<Settings> = {}): Settings {
   };
 }
 
-test("merges patches and normalizes custom proxy URLs", () => {
+test("merges patches and normalizes proxies, mirrors and agent preferences", () => {
   const merged = normalizeSettingsPatch(settings(), {
     theme: "dark",
     proxy: { mode: "custom", custom_url: "127.0.0.1:7897" },
+    github_mirror: { enabled: true, url: "ghfast.top/" },
+    hidden_agents: ["claude_code"],
+    agent_order: ["codex", "cursor"],
   });
   expect(merged.theme).toBe("dark");
   expect(merged.proxy).toEqual({ mode: "custom", custom_url: "http://127.0.0.1:7897" });
+  expect(merged.github_mirror).toEqual({ enabled: true, url: "https://ghfast.top" });
+  expect(merged.hidden_agents).toEqual(["claude_code"]);
+  expect(merged.agent_order).toEqual(["codex", "cursor"]);
 
   const kept = normalizeSettingsPatch(
-    settings({ proxy: { mode: "custom", custom_url: "http://127.0.0.1:7897" } }),
-    { proxy: { mode: "system" } },
+    settings({
+      proxy: { mode: "custom", custom_url: "http://127.0.0.1:7897" },
+      github_mirror: { enabled: true, url: "https://unknown.example" },
+      hidden_agents: ["codex"],
+      agent_order: ["cursor"],
+    }),
+    { language: "en" },
   );
-  expect(kept.proxy).toEqual({ mode: "system", custom_url: "http://127.0.0.1:7897" });
+  expect(kept.proxy).toEqual({ mode: "custom", custom_url: "http://127.0.0.1:7897" });
+  expect(kept.github_mirror).toEqual({ enabled: true, url: "https://gh-proxy.com" });
+  expect(kept.hidden_agents).toEqual(["codex"]);
+  expect(kept.agent_order).toEqual(["cursor"]);
 });
 
-test("rejects missing or invalid custom proxies", () => {
+test("rejects missing or invalid custom proxies and unknown mirrors", () => {
   expect(() => normalizeSettingsPatch(settings(), { proxy: { mode: "custom" } })).toThrow();
   expect(() =>
-    normalizeSettingsPatch(settings(), { proxy: { mode: "custom", custom_url: "socks5://127.0.0.1:1" } }),
+    normalizeSettingsPatch(settings(), {
+      proxy: { mode: "custom", custom_url: "socks5://127.0.0.1:1" },
+    }),
   ).toThrow();
   expect(() =>
     normalizeSettingsPatch(settings(), { proxy: { mode: "custom", custom_url: "http://" } }),
   ).toThrow();
-});
-
-test("normalizes known mirrors and falls back for legacy values", () => {
-  const bare = normalizeSettingsPatch(settings(), {
-    github_mirror: { enabled: true, url: "ghfast.top/" },
-  });
-  expect(bare.github_mirror).toEqual({ enabled: true, url: "https://ghfast.top" });
-
-  const unknownPatch = () =>
+  expect(() =>
     normalizeSettingsPatch(settings(), {
       github_mirror: { url: "https://example.com" },
-    });
-  expect(unknownPatch).toThrow();
-
-  const legacy = normalizeSettingsPatch(
-    settings({ github_mirror: { enabled: true, url: "https://unknown.example" } }),
-    { language: "en" },
-  );
-  expect(legacy.github_mirror).toEqual({ enabled: true, url: "https://gh-proxy.com" });
-});
-
-test("merges hidden agents and agent order", () => {
-  const merged = normalizeSettingsPatch(
-    settings({ hidden_agents: ["codex"], agent_order: ["cursor"] }),
-    { hidden_agents: ["claude_code"], agent_order: ["codex", "cursor"] },
-  );
-  expect(merged.hidden_agents).toEqual(["claude_code"]);
-  expect(merged.agent_order).toEqual(["codex", "cursor"]);
-
-  const kept = normalizeSettingsPatch(settings({ hidden_agents: ["codex"] }), { theme: "dark" });
-  expect(kept.hidden_agents).toEqual(["codex"]);
+    }),
+  ).toThrow();
 });

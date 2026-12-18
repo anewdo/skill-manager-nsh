@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import { parseSkillManifest } from "./manifest";
 
-test("parses simple, quoted and folded frontmatter", () => {
+test("parses frontmatter variants and rejects invalid manifests", () => {
   const simple = parseSkillManifest(
     "---\nname: demo-skill\ndescription: A short description\n---\n# Body\n",
     "SKILL.md",
@@ -26,13 +26,10 @@ test("parses simple, quoted and folded frontmatter", () => {
     "SKILL.md",
   );
   expect(nested.description).toBe("ok");
-});
 
-test("rejects missing frontmatter and invalid metadata", () => {
   expect(() => parseSkillManifest("# no frontmatter", "SKILL.md")).toThrow();
   expect(() => parseSkillManifest("---\nname: demo\n---\n", "SKILL.md")).toThrow();
   expect(() => parseSkillManifest("---\nname: Bad_Name\ndescription: ok\n---\n", "SKILL.md")).toThrow();
-  expect(() => parseSkillManifest("---\nname: demo\n---\n", "SKILL.md")).toThrow();
   expect(() =>
     parseSkillManifest(`---\nname: demo\ndescription: ${"x".repeat(1025)}\n---\n`, "SKILL.md"),
   ).toThrow();

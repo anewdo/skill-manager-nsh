@@ -36,7 +36,7 @@ function record(key: string, displayName: string): AgentRecord {
   };
 }
 
-test("orders built-ins by the saved order and custom Agents by display name", async () => {
+test("computes Agent summaries and recognizes only direct child paths", async () => {
   const summaries = await computeAgentSummaries({
     adapters: [adapter("claude_code", "Claude Code"), adapter("codex", "Codex")],
     records: [record("zeta", "Zeta"), record("alpha", "Alpha")],
@@ -63,9 +63,7 @@ test("orders built-ins by the saved order and custom Agents by display name", as
   expect(alpha.detected).toBe(true);
   expect(alpha.visible).toBe(false);
   expect(alpha.project_skills_path).toBeNull();
-});
 
-test("accepts only direct children of the Agent Skills root", () => {
   expect(directChildName("/home/user/skills", "/home/user/skills/demo")).toBe("demo");
   expect(directChildName("/home/user/skills", "/home/user/skills/nested/demo")).toBeNull();
   expect(directChildName("/home/user/skills", "/home/user/other/demo")).toBeNull();
