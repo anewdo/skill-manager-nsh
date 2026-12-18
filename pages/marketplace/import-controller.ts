@@ -1,6 +1,6 @@
 import { computed, effect, signal } from "nsh";
-import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
+import { localImportSession } from "../../lib/local-import";
 import type {
   ImportCandidate,
   LocalDiscovery,
@@ -114,29 +114,29 @@ export function createImportController(store: AppStore) {
   }
 
   function chooseFolder(): void {
-    void discoverLocal(() => api.chooseLocalImport("folder"));
+    void discoverLocal(() => localImportSession.choose("folder"));
   }
 
   function chooseZip(): void {
-    void discoverLocal(() => api.chooseLocalImport("zip"));
+    void discoverLocal(() => localImportSession.choose("zip"));
   }
 
   function dropLocal(paths: string[]): void {
-    void discoverLocal(() => api.discoverLocalImport(paths));
+    void discoverLocal(() => localImportSession.addPaths(paths));
   }
 
   function rescanLocal(): void {
-    void discoverLocal(api.rescanLocalImport, true);
+    void discoverLocal(() => localImportSession.rescan(), true);
   }
 
   effect(() => {
     if (tab() !== "local" || agentPathsScanned) return;
     agentPathsScanned = true;
-    void discoverLocal(api.scanAgentsLocalImport, false);
+    void discoverLocal(() => localImportSession.scanAgents(), false);
   });
 
   function discardLocal(): void {
-    void discoverLocal(api.discardLocalImport, true);
+    void discoverLocal(() => localImportSession.discard(), true);
   }
 
   function toggleLocal(id: string, checked: boolean): void {
@@ -201,7 +201,7 @@ export function createImportController(store: AppStore) {
       }
     }
     try {
-      localDiscovery.set(await api.localImportSnapshot());
+      localDiscovery.set(localImportSession.snapshot());
       await store.refreshSkills();
     } catch (error) {
       store.notify("error", store.errorText(toAppError(error)));
@@ -234,7 +234,7 @@ export function createImportController(store: AppStore) {
     localPendingId.set(
       store.startOperation({
         kind: "import_local",
-        run: (job) => api.importLocalCandidates(ids, job.id, job.onEvent),
+        run: (job) => localImportSession.importSelected(ids, job),
       }),
     );
   }

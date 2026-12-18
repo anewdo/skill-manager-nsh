@@ -1,6 +1,6 @@
 import { computed, effect, signal } from "nsh";
-import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
+import { urlImportSession } from "../../lib/url-import";
 import type { AppError, LocalImportReport, OperationSnapshot, UrlCandidate, UrlDiscovery } from "../../lib/types";
 import type { AppStore } from "../../store";
 import { summarizeImport } from "./import-model";
@@ -36,7 +36,7 @@ export function createUrlImportController(store: AppStore) {
     loading.set(false);
     error.set(null);
     report.set(null);
-    invalidation = api.discardUrlImport();
+    invalidation = urlImportSession.discard();
     void invalidation.catch((failure) => store.notify("error", store.errorText(toAppError(failure))));
   }
 
@@ -52,7 +52,7 @@ export function createUrlImportController(store: AppStore) {
     try {
       await invalidation;
       if (request !== sequence) return;
-      const result = await api.discoverUrlImport(input);
+      const result = await urlImportSession.discover(input);
       if (request === sequence) discovery.set(result);
     } catch (failure) {
       if (request === sequence) error.set(toAppError(failure));
@@ -85,7 +85,7 @@ export function createUrlImportController(store: AppStore) {
     store.notify(result.items.some((item) => item.status === "failed") ? "warning"
       : result.items.some((item) => item.status === "cancelled") ? "info" : "success", summarizeImport(result, store.text));
     try {
-      discovery.set(await api.urlImportSnapshot());
+      discovery.set(urlImportSession.snapshot());
       await store.refreshSkills();
     } catch (failure) {
       store.notify("error", store.errorText(toAppError(failure)));
@@ -112,7 +112,7 @@ export function createUrlImportController(store: AppStore) {
     pendingId.set(
       store.startOperation({
         kind: "import_url",
-        run: (job) => api.importUrlCandidates(session.session_id, ids, job.id, job.onEvent),
+        run: (job) => urlImportSession.importSelected(session.session_id, ids, job),
       }),
     );
   }

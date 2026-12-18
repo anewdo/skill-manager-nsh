@@ -100,7 +100,7 @@ export async function loadSkillPreview(
   if (cached !== null) {
     return cached;
   }
-  const handle = await api.downloadSource(source);
+  const handle = await api.downloadTransientSource(source);
   try {
     const skillMd = await readSkillDocument(handle.root);
     const manifest = parseSkillManifest(skillMd, join(handle.root, "SKILL.md"));
