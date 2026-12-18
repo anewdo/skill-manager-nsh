@@ -215,23 +215,10 @@ export function createImportController(store: AppStore) {
   effect(() => {
     const id = localPendingId();
     if (id === null) return;
-    // 同步快照也覆盖任务在订阅事件到达前完成的情况。
-    const snapshot = store.operation(id) ?? api.operationSnapshot(id);
+    const snapshot = store.operation(id);
     if (snapshot !== null && snapshot.state !== "queued" && snapshot.state !== "running") {
       void settleLocal(snapshot);
     }
-  });
-
-  effect(() => {
-    const id = localPendingId();
-    if (id === null) return;
-    const timer = setInterval(() => {
-      const snapshot = api.operationSnapshot(id);
-      if (snapshot !== null && snapshot.state !== "queued" && snapshot.state !== "running") {
-        void settleLocal(snapshot);
-      }
-    }, 500);
-    return () => clearInterval(timer);
   });
 
   function cancelLocal(): void {
@@ -242,16 +229,14 @@ export function createImportController(store: AppStore) {
   function importLocalSelected(): void {
     if (localBusy() || localSelected() === 0) return;
     submitted = localCandidates().filter((candidate) => localSelectedIds().has(candidate.id));
-    try {
-      localReport.set(null);
-      localPendingId.set(api.importLocalCandidates(submitted.map((candidate) => candidate.id)));
-    } catch (error) {
-      submitted = [];
-      store.notify(
-        "error",
-        `${text("import.local.submitFailed")}: ${store.errorText(toAppError(error))}`,
-      );
-    }
+    const ids = submitted.map((candidate) => candidate.id);
+    localReport.set(null);
+    localPendingId.set(
+      store.startOperation({
+        kind: "import_local",
+        run: (job) => api.importLocalCandidates(ids, job.id, job.onEvent),
+      }),
+    );
   }
 
   return {

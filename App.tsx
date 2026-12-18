@@ -86,26 +86,14 @@ function App() {
     <View class="flex-1 flex-row bg-background">
       <Sidebar store={store} current={page()} onNavigate={openPage} />
       <View class="flex-1">
-        <If when={store.settingsError() ?? store.syncError()}>
-          {() => (
+        <If when={store.settingsError()}>
+          {(error) => (
             <View class="pt-4">
               <Notices>
-                <If when={store.settingsError()}>
-                  {(error) => (
-                    <Banner
-                      tone="warning"
-                      message={`${store.text("app.stateError")}: ${store.errorText(error())}`}
-                    />
-                  )}
-                </If>
-                <If when={store.syncError()}>
-                  {(error) => (
-                    <Banner
-                      tone="danger"
-                      message={`${store.text("app.stateError")}: ${store.errorText(error())}`}
-                    />
-                  )}
-                </If>
+                <Banner
+                  tone="warning"
+                  message={`${store.text("app.stateError")}: ${store.errorText(error())}`}
+                />
               </Notices>
             </View>
           )}

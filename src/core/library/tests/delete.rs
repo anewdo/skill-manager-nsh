@@ -1,25 +1,23 @@
 use super::common::*;
+use crate::core::error::Result;
 use crate::core::library::manage::delete_skills;
-use crate::core::model::{OperationKind, OperationSnapshot, OperationState};
+use crate::core::model::OperationKind;
 use crate::core::operations::OperationQueue;
-use crate::core::test_support::wait_terminal;
+use crate::core::test_support::run_job;
 
 fn run_delete(
     repo: &CentralRepo,
     store: &Arc<Store>,
     ids: &[&str],
     confirm_modified: bool,
-) -> OperationSnapshot {
+) -> Result<DeleteReport> {
     let queue = OperationQueue::new();
     let job_repo = repo.clone();
     let job_store = store.clone();
     let job_ids = ids.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
-    let operation = queue
-        .enqueue(OperationKind::Delete, move |context| {
-            delete_skills(&job_repo, &job_store, &job_ids, confirm_modified, &context)
-        })
-        .unwrap();
-    wait_terminal(&queue, &operation)
+    run_job(&queue, OperationKind::Delete, move |context| {
+        delete_skills(&job_repo, &job_store, &job_ids, confirm_modified, &context)
+    })
 }
 
 #[test]
@@ -34,10 +32,8 @@ fn delete_removes_the_local_copy_and_the_record_immediately() {
         "content",
     );
 
-    let snapshot = run_delete(&repo, &store, &["one"], false);
+    let report = run_delete(&repo, &store, &["one"], false).unwrap();
 
-    assert_eq!(snapshot.state, OperationState::Succeeded);
-    let report: DeleteReport = serde_json::from_value(snapshot.result.unwrap()).unwrap();
     assert!(!report.cancelled);
     assert!(report.failed.is_empty());
     assert_eq!(report.deleted.len(), 1);
@@ -66,10 +62,8 @@ fn delete_requires_confirmation_before_discarding_local_changes() {
     )
     .unwrap();
 
-    let snapshot = run_delete(&repo, &store, &["one"], false);
+    let report = run_delete(&repo, &store, &["one"], false).unwrap();
 
-    assert_eq!(snapshot.state, OperationState::Succeeded);
-    let report: DeleteReport = serde_json::from_value(snapshot.result.unwrap()).unwrap();
     assert!(report.deleted.is_empty());
     assert_eq!(report.failed.len(), 1);
     assert_eq!(report.failed[0].error.code, ErrorCode::LocalModified);
@@ -77,9 +71,8 @@ fn delete_requires_confirmation_before_discarding_local_changes() {
     assert_eq!(stored(&store, "one").local_state, LocalState::Modified);
     assert!(staging_entries(&repo).is_empty());
 
-    let snapshot = run_delete(&repo, &store, &["one"], true);
+    let report = run_delete(&repo, &store, &["one"], true).unwrap();
 
-    let report: DeleteReport = serde_json::from_value(snapshot.result.unwrap()).unwrap();
     assert_eq!(report.deleted.len(), 1);
     assert!(report.failed.is_empty());
     assert!(store.skill("one").unwrap().is_none());
@@ -107,10 +100,8 @@ fn batch_delete_continues_after_a_failing_item() {
         "content",
     );
 
-    let snapshot = run_delete(&repo, &store, &["one", "missing", "two"], false);
+    let report = run_delete(&repo, &store, &["one", "missing", "two"], false).unwrap();
 
-    assert_eq!(snapshot.state, OperationState::Succeeded);
-    let report: DeleteReport = serde_json::from_value(snapshot.result.unwrap()).unwrap();
     assert_eq!(report.deleted.len(), 2);
     assert_eq!(report.failed.len(), 1);
     assert_eq!(report.failed[0].id, "missing");
@@ -141,9 +132,8 @@ fn delete_restores_the_directory_when_the_database_delete_fails() {
         .unwrap();
     drop(connection);
 
-    let snapshot = run_delete(&repo, &store, &["one"], false);
+    let report = run_delete(&repo, &store, &["one"], false).unwrap();
 
-    let report: DeleteReport = serde_json::from_value(snapshot.result.unwrap()).unwrap();
     assert!(report.deleted.is_empty());
     assert_eq!(report.failed[0].error.code, ErrorCode::Database);
     assert!(skill_path(&repo, "demo").join("SKILL.md").is_file());
@@ -164,9 +154,8 @@ fn delete_of_missing_files_only_removes_the_record() {
     );
     fs::remove_dir_all(skill_path(&repo, "demo")).unwrap();
 
-    let snapshot = run_delete(&repo, &store, &["one"], false);
+    let report = run_delete(&repo, &store, &["one"], false).unwrap();
 
-    let report: DeleteReport = serde_json::from_value(snapshot.result.unwrap()).unwrap();
     assert_eq!(report.deleted.len(), 1);
     assert!(store.skill("one").unwrap().is_none());
     assert!(staging_entries(&repo).is_empty());

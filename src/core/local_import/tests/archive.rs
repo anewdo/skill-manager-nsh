@@ -71,12 +71,10 @@ fn replacing_zip_expires_old_candidates_and_waits_for_batch_owners_to_release() 
     assert!(old_root.exists());
     let queue = OperationQueue::new();
     let (job_repo, job_store) = (repo.clone(), store.clone());
-    let id = queue
-        .enqueue(OperationKind::ImportLocal, move |context| {
-            batch.run(&job_repo, &job_store, &context)
-        })
-        .unwrap();
-    wait_terminal(&queue, &id);
+    run_job(&queue, OperationKind::ImportLocal, move |context| {
+        batch.run(&job_repo, &job_store, &context)
+    })
+    .unwrap();
     wait_path_gone(&old_root);
     assert_eq!(session.snapshot().candidates[0].name, "new");
     session.discard();

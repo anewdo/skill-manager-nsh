@@ -1,51 +1,65 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 
-use chrono::Utc;
 use serde::Serialize;
-use serde_json::Value;
-use tokio::sync::broadcast;
-use uuid::Uuid;
 
 use super::error::{AppError, ErrorCode, Result};
-use super::model::{
-    OperationEvent, OperationEventKind, OperationKind, OperationLabel, OperationProgress,
-    OperationSnapshot, OperationState,
-};
+use super::model::{OperationKind, OperationProgress};
 
-const EVENT_CAPACITY: usize = 256;
+pub type JobEventSink = Arc<dyn Fn(JobEvent) + Send + Sync + 'static>;
 
-type OperationJob = Box<dyn FnOnce(OperationContext) -> Result<Value> + Send + 'static>;
-type PendingJob = Arc<Mutex<Option<OperationJob>>>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobLane {
+    Transfer,
+    Maintenance,
+}
 
-struct QueuedOperation {
+/// What a running job reports to the UI that started it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum JobEvent {
+    Started { lane: JobLane },
+    Progress { progress: OperationProgress },
+    LibraryChanged,
+    DeploymentChanged,
+}
+
+/// A queued job's work and the notification its cancellation owes the caller.
+struct PendingJob {
+    task: Box<dyn FnOnce(OperationContext) -> Result<()> + Send>,
+    cancel: Box<dyn FnOnce() + Send>,
+}
+
+type PendingTask = Arc<Mutex<Option<PendingJob>>>;
+
+type Completion<T> = Arc<Mutex<Option<Box<dyn FnOnce(Result<T>) + Send>>>>;
+
+struct QueuedJob {
     id: String,
     control: Arc<AtomicBool>,
-    job: PendingJob,
+    sink: JobEventSink,
+    task: PendingTask,
 }
 
 /// What a lane worker takes: a recorded operation, or a plain local write that
 /// shares the lane's order without becoming a user-facing task.
 enum LaneJob {
-    Operation(QueuedOperation),
+    Operation(QueuedJob),
     Task(Box<dyn FnOnce() -> Result<()> + Send + 'static>),
 }
 
 #[derive(Default)]
 struct State {
-    snapshots: HashMap<String, OperationSnapshot>,
     controls: HashMap<String, Arc<AtomicBool>>,
-    queued: VecDeque<String>,
-    queued_jobs: HashMap<String, PendingJob>,
-    running: [Option<String>; 2],
+    pending: HashMap<String, PendingTask>,
 }
 
 struct Shared {
     state: Mutex<State>,
-    events: broadcast::Sender<OperationEvent>,
 }
 
 #[derive(Clone)]
@@ -57,9 +71,8 @@ pub struct OperationQueue {
 
 #[derive(Clone)]
 pub struct OperationContext {
-    id: String,
     control: Arc<AtomicBool>,
-    shared: Arc<Shared>,
+    sink: JobEventSink,
     /// Where a transfer job submits its formal local commit.
     local_sender: mpsc::Sender<LaneJob>,
     /// True while the job runs on the local commit lane.
@@ -70,23 +83,21 @@ impl OperationQueue {
     pub fn new() -> Self {
         let (transfer_sender, transfer_receiver) = mpsc::channel::<LaneJob>();
         let (maintenance_sender, maintenance_receiver) = mpsc::channel::<LaneJob>();
-        let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
-            events,
         });
         spawn_worker(
             "skills-manager-transfers",
             transfer_receiver,
             shared.clone(),
-            0,
+            JobLane::Transfer,
             maintenance_sender.clone(),
         );
         spawn_worker(
             "skills-manager-maintenance",
             maintenance_receiver,
             shared.clone(),
-            1,
+            JobLane::Maintenance,
             maintenance_sender.clone(),
         );
         Self {
@@ -96,76 +107,53 @@ impl OperationQueue {
         }
     }
 
-    pub fn enqueue<T>(
+    /// Queues a job on its lane without waiting for it to run.
+    ///
+    /// The lane keeps FIFO order: the job starts when the work ahead of it
+    /// finishes. `sink` receives the job's lifecycle events, `done` receives
+    /// its result on the worker thread, and `cancel` stops it at the next
+    /// cancellation checkpoint or before it starts. A queued cancellation
+    /// drops the job first so its resources are released, then reports
+    /// `CANCELLED` through `done`.
+    pub fn submit<T: Send + 'static>(
         &self,
         kind: OperationKind,
+        id: String,
+        sink: JobEventSink,
         job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
-    ) -> Result<String>
-    where
-        T: Serialize + Send + 'static,
-    {
-        self.enqueue_with_label(kind, None, job)
-    }
-
-    /// Enqueues an operation whose progress the UI shows by name before its
-    /// result exists, such as a marketplace install.
-    pub fn enqueue_with_label<T>(
-        &self,
-        kind: OperationKind,
-        label: Option<OperationLabel>,
-        job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
-    ) -> Result<String>
-    where
-        T: Serialize + Send + 'static,
-    {
-        self.enqueue_value_with_label(kind, label, move |context| {
-            let value = job(context)?;
-            serde_json::to_value(value).map_err(AppError::from)
-        })
-    }
-
-    pub fn enqueue_value(
-        &self,
-        kind: OperationKind,
-        job: impl FnOnce(OperationContext) -> Result<Value> + Send + 'static,
-    ) -> Result<String> {
-        self.enqueue_value_with_label(kind, None, job)
-    }
-
-    pub fn enqueue_value_with_label(
-        &self,
-        kind: OperationKind,
-        label: Option<OperationLabel>,
-        job: impl FnOnce(OperationContext) -> Result<Value> + Send + 'static,
-    ) -> Result<String> {
-        let id = Uuid::new_v4().to_string();
+        done: impl FnOnce(Result<T>) + Send + 'static,
+    ) -> Result<()> {
         let control = Arc::new(AtomicBool::new(false));
-        let now = now_millis();
-        let snapshot = OperationSnapshot {
-            id: id.clone(),
-            kind,
-            state: OperationState::Queued,
-            cancel_requested: false,
-            label,
-            progress: None,
-            result: None,
-            error: None,
-            created_at: now,
-            updated_at: now,
-        };
-        let job: PendingJob = Arc::new(Mutex::new(Some(Box::new(job))));
-        let operation = QueuedOperation {
+        let completion: Completion<T> = Arc::new(Mutex::new(Some(Box::new(done))));
+        let job_completion = completion.clone();
+        let task = Box::new(move |context: OperationContext| {
+            let result = catch_unwind(AssertUnwindSafe(|| job(context)))
+                .unwrap_or_else(|_| Err(AppError::internal("operation panicked")));
+            let done = job_completion
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(done) = done {
+                done(result);
+            }
+            Ok(())
+        });
+        let cancel = Box::new(move || {
+            let done = completion
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(done) = done {
+                done(Err(cancelled_error()));
+            }
+        });
+        let task: PendingTask = Arc::new(Mutex::new(Some(PendingJob { task, cancel })));
+        let queued = QueuedJob {
             id: id.clone(),
             control: control.clone(),
-            job: job.clone(),
+            sink,
+            task: task.clone(),
         };
-
-        let mut state = lock_state(&self.shared);
-        state.snapshots.insert(id.clone(), snapshot.clone());
-        state.controls.insert(id.clone(), control);
-        state.queued.push_back(id.clone());
-        state.queued_jobs.insert(id.clone(), job);
-        emit(&self.shared, OperationEventKind::OperationState, snapshot);
         let sender = if matches!(
             kind,
             OperationKind::Delete | OperationKind::Rename | OperationKind::Deploy
@@ -174,15 +162,21 @@ impl OperationQueue {
         } else {
             &self.transfer_sender
         };
-        if sender.send(LaneJob::Operation(operation)).is_err() {
-            state.snapshots.remove(&id);
+        let mut state = lock_state(&self.shared);
+        if state.controls.contains_key(&id) {
+            return Err(AppError::new(
+                ErrorCode::Conflict,
+                "operation id is already in use",
+            ));
+        }
+        state.controls.insert(id.clone(), control);
+        state.pending.insert(id.clone(), task);
+        if sender.send(LaneJob::Operation(queued)).is_err() {
             state.controls.remove(&id);
-            state.queued.retain(|queued| queued != &id);
-            state.queued_jobs.remove(&id);
+            state.pending.remove(&id);
             return Err(AppError::internal("operation worker is unavailable"));
         }
-        drop(state);
-        Ok(id)
+        Ok(())
     }
 
     /// Runs a local write on the maintenance lane and waits for its outcome.
@@ -209,90 +203,41 @@ impl OperationQueue {
             .map_err(|_| AppError::internal("operation worker is unavailable"))?
     }
 
-    /// Runs a formal local commit on the maintenance lane and waits for it.
-    ///
-    /// Used for writes the app starts outside an operation, such as Agent
-    /// configuration changes, so they share the order of delete and rename.
-    pub fn run_local<T: Send + 'static>(
-        &self,
-        job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let context = OperationContext {
-            id: Uuid::new_v4().to_string(),
-            control: Arc::new(AtomicBool::new(false)),
-            shared: self.shared.clone(),
-            local_sender: self.maintenance_sender.clone(),
-            local_lane: true,
+    /// Requests cancellation; a queued job never starts and a running job
+    /// stops at its next checkpoint.
+    pub fn cancel(&self, id: &str) -> Result<()> {
+        let task = {
+            let mut state = lock_state(&self.shared);
+            let control = state
+                .controls
+                .get(id)
+                .cloned()
+                .ok_or_else(|| AppError::new(ErrorCode::NotFound, "operation was not found"))?;
+            control.store(true, Ordering::Release);
+            match state.pending.remove(id) {
+                Some(task) => {
+                    state.controls.remove(id);
+                    Some(task)
+                }
+                None => None,
+            }
         };
-        submit_local(&self.maintenance_sender, context, job)
-    }
-
-    pub fn snapshot(&self, id: &str) -> Option<OperationSnapshot> {
-        lock_state(&self.shared).snapshots.get(id).cloned()
-    }
-
-    pub fn active_operation(&self) -> Option<OperationSnapshot> {
-        let state = lock_state(&self.shared);
-        state
-            .running
-            .iter()
-            .flatten()
-            .next()
-            .or_else(|| state.queued.front())
-            .and_then(|id| state.snapshots.get(id))
-            .cloned()
-    }
-
-    pub fn cancel(&self, id: &str) -> Result<OperationSnapshot> {
-        let mut state = lock_state(&self.shared);
-        let control = state
-            .controls
-            .get(id)
-            .cloned()
-            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "operation was not found"))?;
-        let current = state
-            .snapshots
-            .get(id)
-            .expect("an operation control has a matching snapshot");
-        if is_terminal(current.state) {
-            return Ok(current.clone());
+        if let Some(task) = task {
+            let pending = task
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(PendingJob { task, cancel }) = pending {
+                drop(task);
+                cancel();
+            }
         }
-        let was_queued = current.state == OperationState::Queued;
-        let cancelled_job = if was_queued {
-            state.queued.retain(|queued| queued != id);
-            state.queued_jobs.remove(id).and_then(|job| {
-                job.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take()
-            })
-        } else {
-            None
-        };
-        control.store(true, Ordering::Release);
-        let snapshot = state
-            .snapshots
-            .get_mut(id)
-            .expect("the operation snapshot remains present");
-        snapshot.cancel_requested = true;
-        snapshot.updated_at = now_millis();
-        if was_queued {
-            snapshot.state = OperationState::Cancelled;
-            snapshot.error = Some(cancelled_error());
-        }
-        let snapshot = snapshot.clone();
-        emit(
-            &self.shared,
-            OperationEventKind::OperationState,
-            snapshot.clone(),
-        );
-        drop(state);
-        // 已取消的排队任务立即释放其会话快照和临时资源。
-        drop(cancelled_job);
-        Ok(snapshot)
+        Ok(())
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<OperationEvent> {
-        self.shared.events.subscribe()
+    /// Whether an operation with this id is still queued or running.
+    pub fn is_active(&self, id: &str) -> bool {
+        lock_state(&self.shared).controls.contains_key(id)
     }
 }
 
@@ -317,28 +262,16 @@ impl OperationContext {
 
     pub fn progress(&self, progress: OperationProgress) -> Result<()> {
         self.check_cancelled()?;
-        let mut state = lock_state(&self.shared);
-        let snapshot = state
-            .snapshots
-            .get_mut(&self.id)
-            .ok_or_else(|| AppError::internal("running operation snapshot is missing"))?;
-        snapshot.progress = Some(progress);
-        snapshot.updated_at = now_millis();
-        let snapshot = snapshot.clone();
-        emit(
-            &self.shared,
-            OperationEventKind::OperationProgress,
-            snapshot,
-        );
+        self.emit(JobEvent::Progress { progress });
         Ok(())
     }
 
     pub fn library_changed(&self) {
-        let state = lock_state(&self.shared);
-        let Some(snapshot) = state.snapshots.get(&self.id).cloned() else {
-            return;
-        };
-        emit(&self.shared, OperationEventKind::LibraryChanged, snapshot);
+        self.emit(JobEvent::LibraryChanged);
+    }
+
+    pub fn deployment_changed(&self) {
+        self.emit(JobEvent::DeploymentChanged);
     }
 
     /// Runs part of a transfer job on the local commit lane and waits for it.
@@ -351,9 +284,8 @@ impl OperationContext {
         job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let context = OperationContext {
-            id: self.id.clone(),
             control: self.control.clone(),
-            shared: self.shared.clone(),
+            sink: self.sink.clone(),
             local_sender: self.local_sender.clone(),
             local_lane: true,
         };
@@ -363,15 +295,8 @@ impl OperationContext {
         submit_local(&self.local_sender, context, job)
     }
 
-    /// Tells the app that what is deployed changed.
-    ///
-    /// It carries no operation because Agent configuration writes also use it;
-    /// deployment operations additionally publish their own state changes.
-    pub fn deployment_changed(&self) {
-        let _ = self.shared.events.send(OperationEvent {
-            kind: OperationEventKind::DeploymentChanged,
-            operation: None,
-        });
+    fn emit(&self, event: JobEvent) {
+        (self.sink)(event);
     }
 }
 
@@ -394,20 +319,11 @@ fn submit_local<T: Send + 'static>(
         .map_err(|_| AppError::internal("local commit lane stopped"))?
 }
 
-impl OperationEvent {
-    pub fn resync(operation: Option<OperationSnapshot>) -> Self {
-        Self {
-            kind: OperationEventKind::OperationsResync,
-            operation,
-        }
-    }
-}
-
 fn spawn_worker(
     name: &'static str,
     receiver: mpsc::Receiver<LaneJob>,
     shared: Arc<Shared>,
-    lane: usize,
+    lane: JobLane,
     local_sender: mpsc::Sender<LaneJob>,
 ) {
     thread::Builder::new()
@@ -430,81 +346,45 @@ fn spawn_worker(
 fn run_operation(
     shared: &Arc<Shared>,
     local_sender: &mpsc::Sender<LaneJob>,
-    operation: QueuedOperation,
-    lane: usize,
+    operation: QueuedJob,
+    lane: JobLane,
 ) {
-    {
+    let pending = {
         let mut state = lock_state(shared);
-        state.queued.retain(|id| id != &operation.id);
-        state.queued_jobs.remove(&operation.id);
-        if state
-            .snapshots
-            .get(&operation.id)
-            .is_some_and(|snapshot| snapshot.state == OperationState::Cancelled)
-        {
-            return;
+        state.pending.remove(&operation.id);
+        let pending = operation
+            .task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if operation.control.load(Ordering::Acquire) {
+            state.controls.remove(&operation.id);
         }
-        if !state.snapshots.contains_key(&operation.id) {
-            return;
-        }
-        state.running[lane] = Some(operation.id.clone());
-        let snapshot = state
-            .snapshots
-            .get_mut(&operation.id)
-            .expect("the queued snapshot remains present");
-        snapshot.state = OperationState::Running;
-        snapshot.updated_at = now_millis();
-        let snapshot = snapshot.clone();
-        emit(shared, OperationEventKind::OperationState, snapshot);
-    }
-
-    let context = OperationContext {
-        id: operation.id.clone(),
-        control: operation.control.clone(),
-        shared: shared.clone(),
-        local_sender: local_sender.clone(),
-        local_lane: lane == 1,
+        pending
     };
-    let job = operation
-        .job
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-        .expect("a running operation retains its job");
-    let result = catch_unwind(AssertUnwindSafe(|| job(context)))
-        .unwrap_or_else(|_| Err(AppError::internal("operation panicked")));
-
-    let mut state = lock_state(shared);
-    if state.running[lane].as_deref() == Some(operation.id.as_str()) {
-        state.running[lane] = None;
-    }
-    let Some(snapshot) = state.snapshots.get_mut(&operation.id) else {
+    let Some(PendingJob { task, cancel }) = pending else {
         return;
     };
-    snapshot.updated_at = now_millis();
-    match result {
-        Ok(value) => {
-            snapshot.state = OperationState::Succeeded;
-            snapshot.result = Some(value);
-        }
-        Err(error) => {
-            snapshot.state = if error.code == ErrorCode::Cancelled {
-                OperationState::Cancelled
-            } else {
-                OperationState::Failed
-            };
-            snapshot.error = Some(error);
-        }
+    if operation.control.load(Ordering::Acquire) {
+        // A queued job cancelled before it started releases its resources
+        // without running, and reports CANCELLED to its caller.
+        drop(task);
+        cancel();
+        return;
     }
-    let snapshot = snapshot.clone();
-    emit(shared, OperationEventKind::OperationState, snapshot);
-}
-
-fn emit(shared: &Shared, kind: OperationEventKind, operation: OperationSnapshot) {
-    let _ = shared.events.send(OperationEvent {
-        kind,
-        operation: Some(operation),
-    });
+    drop(cancel);
+    // A panicking sink must not take the worker down or leave the id active.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        (operation.sink)(JobEvent::Started { lane });
+        let context = OperationContext {
+            control: operation.control.clone(),
+            sink: operation.sink.clone(),
+            local_sender: local_sender.clone(),
+            local_lane: lane == JobLane::Maintenance,
+        };
+        let _ = task(context);
+    }));
+    lock_state(shared).controls.remove(&operation.id);
 }
 
 fn lock_state(shared: &Shared) -> MutexGuard<'_, State> {
@@ -520,49 +400,13 @@ pub(crate) fn cancelled_error() -> AppError {
 
 #[cfg(test)]
 pub(crate) fn test_context(cancelled: bool) -> OperationContext {
-    let (events, _) = broadcast::channel(EVENT_CAPACITY);
-    let id = Uuid::new_v4().to_string();
-    let control = Arc::new(AtomicBool::new(cancelled));
-    let now = now_millis();
-    let snapshot = OperationSnapshot {
-        id: id.clone(),
-        kind: OperationKind::Rename,
-        state: OperationState::Running,
-        cancel_requested: cancelled,
-        label: None,
-        progress: None,
-        result: None,
-        error: None,
-        created_at: now,
-        updated_at: now,
-    };
-    let mut state = State::default();
-    state.snapshots.insert(id.clone(), snapshot);
-    state.controls.insert(id.clone(), control.clone());
-    state.running[0] = Some(id.clone());
     let (local_sender, _local_receiver) = mpsc::channel();
     OperationContext {
-        id,
-        control,
-        shared: Arc::new(Shared {
-            state: Mutex::new(state),
-            events,
-        }),
+        control: Arc::new(AtomicBool::new(cancelled)),
+        sink: Arc::new(|_| {}),
         local_sender,
-        // A test context stands in for a job already holding the commit lane.
         local_lane: true,
     }
-}
-
-fn is_terminal(state: OperationState) -> bool {
-    matches!(
-        state,
-        OperationState::Succeeded | OperationState::Failed | OperationState::Cancelled
-    )
-}
-
-fn now_millis() -> i64 {
-    Utc::now().timestamp_millis()
 }
 
 #[cfg(test)]
@@ -570,7 +414,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::core::test_support::wait_terminal;
+    use crate::core::model::OperationProgress;
+    use crate::core::test_support::run_blocking;
 
     fn progress(phase: &str) -> OperationProgress {
         OperationProgress {
@@ -584,6 +429,26 @@ mod tests {
         }
     }
 
+    fn recording_sink() -> (JobEventSink, Arc<Mutex<Vec<JobEvent>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink_events = events.clone();
+        let sink: JobEventSink = Arc::new(move |event| {
+            sink_events.lock().unwrap().push(event);
+        });
+        (sink, events)
+    }
+
+    fn wait_active(queue: &OperationQueue, id: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !queue.is_active(id) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "operation {id} was not registered"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn executes_jobs_in_fifo_order_and_preserves_results() {
         let queue = OperationQueue::new();
@@ -591,33 +456,142 @@ mod tests {
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
 
+        let first_queue = queue.clone();
         let first_order = order.clone();
-        let first = queue
-            .enqueue(OperationKind::Install, move |_| {
-                started_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-                first_order.lock().unwrap().push("first");
-                Ok("one")
-            })
-            .unwrap();
+        let first = thread::spawn(move || {
+            run_blocking(
+                &first_queue,
+                OperationKind::Install,
+                "first".to_string(),
+                Arc::new(|_| {}),
+                move |_| {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    first_order.lock().unwrap().push("first");
+                    Ok("one")
+                },
+            )
+        });
         started_rx.recv().unwrap();
         for (kind, value) in [
             (OperationKind::ApplyUpdate, "second"),
             (OperationKind::CheckUpdates, "third"),
         ] {
+            let job_queue = queue.clone();
             let order = order.clone();
-            queue
-                .enqueue_value(kind, move |_| {
-                    order.lock().unwrap().push(value);
-                    Ok(Value::Null)
-                })
+            thread::spawn(move || {
+                run_blocking(
+                    &job_queue,
+                    kind,
+                    value.to_string(),
+                    Arc::new(|_| {}),
+                    move |_| {
+                        order.lock().unwrap().push(value);
+                        Ok(())
+                    },
+                )
                 .unwrap();
+            });
+            wait_active(&queue, value);
         }
         release_tx.send(()).unwrap();
 
-        assert_eq!(wait_terminal(&queue, &first).result.unwrap(), "one");
+        assert_eq!(first.join().unwrap().unwrap(), "one");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while order.lock().unwrap().len() < 3 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "queued jobs did not finish"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
         assert_eq!(*order.lock().unwrap(), ["first", "second", "third"]);
-        assert_eq!(queue.active_operation(), None);
+    }
+
+    #[test]
+    fn submit_returns_while_the_job_waits_and_reports_through_done() {
+        let queue = OperationQueue::new();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let first_queue = queue.clone();
+        let first = thread::spawn(move || {
+            run_blocking(
+                &first_queue,
+                OperationKind::Install,
+                "first".to_string(),
+                Arc::new(|_| {}),
+                move |_| {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                },
+            )
+        });
+        started_rx.recv().unwrap();
+
+        let (returned_tx, returned_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let submit_queue = queue.clone();
+        thread::spawn(move || {
+            submit_queue
+                .submit(
+                    OperationKind::Install,
+                    "second".to_string(),
+                    Arc::new(|_| {}),
+                    |_| Ok(5),
+                    move |result| {
+                        let _ = done_tx.send(result);
+                    },
+                )
+                .unwrap();
+            returned_tx.send(()).unwrap();
+        });
+        returned_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(done_rx.try_recv().is_err());
+
+        release_tx.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        assert_eq!(
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap(),
+            5
+        );
+    }
+
+    #[test]
+    fn duplicate_operation_id_is_rejected() {
+        let queue = OperationQueue::new();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let first_queue = queue.clone();
+        let first = thread::spawn(move || {
+            run_blocking(
+                &first_queue,
+                OperationKind::Install,
+                "same".to_string(),
+                Arc::new(|_| {}),
+                move |_| {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                },
+            )
+        });
+        started_rx.recv().unwrap();
+        let error = queue
+            .submit(
+                OperationKind::Install,
+                "same".to_string(),
+                Arc::new(|_| {}),
+                |_| Ok(()),
+                |_| {},
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        release_tx.send(()).unwrap();
+        first.join().unwrap().unwrap();
     }
 
     #[test]
@@ -625,111 +599,133 @@ mod tests {
         let queue = OperationQueue::new();
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
-        let first = queue
-            .enqueue_value(OperationKind::Install, move |_| {
-                started_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-                Ok(Value::Null)
-            })
-            .unwrap();
+        let first_queue = queue.clone();
+        let first = thread::spawn(move || {
+            run_blocking(
+                &first_queue,
+                OperationKind::Install,
+                "first".to_string(),
+                Arc::new(|_| {}),
+                move |_| {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                },
+            )
+        });
         started_rx.recv().unwrap();
 
         let ran = Arc::new(AtomicBool::new(false));
         let job_ran = ran.clone();
-        let second = queue
-            .enqueue_value(OperationKind::CheckUpdates, move |_| {
-                job_ran.store(true, Ordering::Release);
-                Ok(Value::Null)
-            })
-            .unwrap();
-        let cancelled = queue.cancel(&second).unwrap();
-        assert_eq!(cancelled.state, OperationState::Cancelled);
+        let second_queue = queue.clone();
+        let second = thread::spawn(move || {
+            run_blocking(
+                &second_queue,
+                OperationKind::CheckUpdates,
+                "second".to_string(),
+                Arc::new(|_| {}),
+                move |_| {
+                    job_ran.store(true, Ordering::Release);
+                    Ok(())
+                },
+            )
+        });
+        wait_active(&queue, "second");
+        queue.cancel("second").unwrap();
+        assert!(!queue.is_active("second"));
         release_tx.send(()).unwrap();
-        wait_terminal(&queue, &first);
+        first.join().unwrap().unwrap();
 
-        assert!(!ran.load(Ordering::Acquire));
-        assert_eq!(queue.active_operation(), None);
         assert_eq!(
-            wait_terminal(&queue, &second).error.unwrap().code,
+            second.join().unwrap().unwrap_err().code,
             ErrorCode::Cancelled
         );
+        assert!(!ran.load(Ordering::Acquire));
     }
 
     #[test]
     fn running_cancellation_is_observed_and_progress_is_emitted() {
         let queue = OperationQueue::new();
-        let mut events = queue.subscribe();
+        let (sink, events) = recording_sink();
         let (progress_tx, progress_rx) = mpsc::channel();
-        let id = queue
-            .enqueue_value(OperationKind::CheckUpdates, move |context| {
-                context.progress(progress("checking"))?;
-                progress_tx.send(()).unwrap();
-                loop {
-                    context.check_cancelled()?;
-                    thread::sleep(Duration::from_millis(2));
-                }
-            })
-            .unwrap();
+        let job_queue = queue.clone();
+        let job = thread::spawn(move || {
+            run_blocking(
+                &job_queue,
+                OperationKind::CheckUpdates,
+                "check".to_string(),
+                sink,
+                move |context| -> Result<()> {
+                    context.progress(progress("checking"))?;
+                    progress_tx.send(()).unwrap();
+                    loop {
+                        context.check_cancelled()?;
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                },
+            )
+        });
         progress_rx.recv().unwrap();
-        queue.cancel(&id).unwrap();
-        let snapshot = wait_terminal(&queue, &id);
-        assert_eq!(snapshot.state, OperationState::Cancelled);
-        assert!(snapshot.cancel_requested);
+        queue.cancel("check").unwrap();
+        assert_eq!(job.join().unwrap().unwrap_err().code, ErrorCode::Cancelled);
 
-        let mut kinds = Vec::new();
-        while let Ok(event) = events.try_recv() {
-            kinds.push(event.kind);
-        }
-        assert!(kinds.contains(&OperationEventKind::OperationProgress));
-        assert_eq!(kinds.last(), Some(&OperationEventKind::OperationState));
+        let recorded = events.lock().unwrap().clone();
+        assert!(recorded.contains(&JobEvent::Started {
+            lane: JobLane::Transfer
+        }));
+        assert!(recorded.contains(&JobEvent::Progress {
+            progress: progress("checking")
+        }));
     }
 
     #[test]
-    fn failures_and_panics_become_failed_snapshots_without_stopping_the_worker() {
+    fn failures_and_panics_become_errors_without_stopping_the_worker() {
         let queue = OperationQueue::new();
-        let conflict = queue
-            .enqueue_value(OperationKind::ApplyUpdate, |_| {
-                Err(AppError::new(ErrorCode::Conflict, "local changes"))
-            })
-            .unwrap();
-        let panic = queue
-            .enqueue_value(OperationKind::Delete, |_| -> Result<Value> {
-                panic!("test panic")
-            })
-            .unwrap();
-        let after = queue
-            .enqueue(OperationKind::Rename, |_| Ok("still running"))
-            .unwrap();
-
-        let conflict = wait_terminal(&queue, &conflict);
-        assert_eq!(conflict.state, OperationState::Failed);
-        assert_eq!(conflict.error.unwrap().code, ErrorCode::Conflict);
-        let panic = wait_terminal(&queue, &panic);
-        assert_eq!(panic.state, OperationState::Failed);
-        assert_eq!(panic.error.unwrap().code, ErrorCode::Internal);
-        assert_eq!(
-            wait_terminal(&queue, &after).result.unwrap(),
-            Value::String("still running".to_string())
-        );
+        let conflict = run_blocking(
+            &queue,
+            OperationKind::ApplyUpdate,
+            "conflict".to_string(),
+            Arc::new(|_| {}),
+            |_| -> Result<()> { Err(AppError::new(ErrorCode::Conflict, "local changes")) },
+        )
+        .unwrap_err();
+        assert_eq!(conflict.code, ErrorCode::Conflict);
+        let panic = run_blocking(
+            &queue,
+            OperationKind::Delete,
+            "panic".to_string(),
+            Arc::new(|_| {}),
+            |_| -> Result<()> { panic!("test panic") },
+        )
+        .unwrap_err();
+        assert_eq!(panic.code, ErrorCode::Internal);
+        let after = run_blocking(
+            &queue,
+            OperationKind::Rename,
+            "after".to_string(),
+            Arc::new(|_| {}),
+            |_| Ok("still running"),
+        )
+        .unwrap();
+        assert_eq!(after, "still running");
     }
 
     #[test]
     fn skill_changes_have_a_distinct_event() {
         let queue = OperationQueue::new();
-        let mut events = queue.subscribe();
-        let id = queue
-            .enqueue_value(OperationKind::Install, |context| {
+        let (sink, events) = recording_sink();
+        run_blocking(
+            &queue,
+            OperationKind::Install,
+            "install".to_string(),
+            sink,
+            |context| {
                 context.library_changed();
-                Ok(Value::Null)
-            })
-            .unwrap();
-        wait_terminal(&queue, &id);
-
-        let mut found = false;
-        while let Ok(event) = events.try_recv() {
-            found |= event.kind == OperationEventKind::LibraryChanged;
-        }
-        assert!(found);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(events.lock().unwrap().contains(&JobEvent::LibraryChanged));
     }
 
     #[test]
@@ -737,13 +733,20 @@ mod tests {
         let queue = OperationQueue::new();
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
-        let transfer = queue
-            .enqueue_value(OperationKind::Install, move |_| {
-                started_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-                Ok(Value::Null)
-            })
-            .unwrap();
+        let transfer_queue = queue.clone();
+        let transfer = thread::spawn(move || {
+            run_blocking(
+                &transfer_queue,
+                OperationKind::Install,
+                "transfer".to_string(),
+                Arc::new(|_| {}),
+                move |_| {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                },
+            )
+        });
         started_rx.recv().unwrap();
 
         for kind in [
@@ -751,16 +754,73 @@ mod tests {
             OperationKind::Rename,
             OperationKind::Deploy,
         ] {
-            let write = queue
-                .enqueue_value(kind, |_| Ok(Value::Bool(true)))
-                .unwrap();
-            assert_eq!(
-                wait_terminal(&queue, &write).result,
-                Some(Value::Bool(true))
-            );
+            let queue = queue.clone();
+            let write = thread::spawn(move || {
+                run_blocking(
+                    &queue,
+                    kind,
+                    format!("write-{kind:?}"),
+                    Arc::new(|_| {}),
+                    |_| Ok(true),
+                )
+                .unwrap()
+            });
+            assert!(write.join().unwrap());
         }
+        assert!(queue.run_in_maintenance(|| Ok(true)).unwrap());
 
         release_tx.send(()).unwrap();
-        wait_terminal(&queue, &transfer);
+        transfer.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_transfer_job_commits_on_the_maintenance_lane() {
+        let queue = OperationQueue::new();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (commit_tx, commit_rx) = mpsc::channel();
+
+        let maintenance_queue = queue.clone();
+        let maintenance = thread::spawn(move || {
+            maintenance_queue
+                .run_in_maintenance(move || {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        });
+        started_rx.recv().unwrap();
+
+        let transfer_queue = queue.clone();
+        let transfer = thread::spawn(move || {
+            run_blocking(
+                &transfer_queue,
+                OperationKind::Install,
+                "install".to_string(),
+                Arc::new(|_| {}),
+                move |context| {
+                    context.run_local(move |_| {
+                        commit_tx.send(()).unwrap();
+                        Ok(())
+                    })
+                },
+            )
+            .unwrap();
+        });
+        assert!(commit_rx.recv_timeout(Duration::from_millis(100)).is_err());
+        release_tx.send(()).unwrap();
+        commit_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        maintenance.join().unwrap();
+        transfer.join().unwrap();
+    }
+
+    #[test]
+    fn cancelling_an_unknown_operation_is_not_found() {
+        let queue = OperationQueue::new();
+        assert_eq!(
+            queue.cancel("missing").unwrap_err().code,
+            ErrorCode::NotFound
+        );
     }
 }

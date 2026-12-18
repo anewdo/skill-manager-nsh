@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::session::UrlImports;
 use crate::core::central_repo::CentralRepo;
@@ -9,12 +9,12 @@ use crate::core::error::ErrorCode;
 use crate::core::local_import::common::{ImportStatus, LocalImportReport};
 use crate::core::model::{OperationKind, ProxySettings};
 use crate::core::network::NetworkSettings;
-use crate::core::operations::OperationQueue;
+use crate::core::operations::{JobEvent, JobEventSink, OperationQueue};
 use crate::core::sources::common::SilentObserver;
 use crate::core::sources::common::download;
 use crate::core::sources::github::input;
 use crate::core::store::Store;
-use crate::core::test_support::{TempDir, wait_terminal};
+use crate::core::test_support::{TempDir, run_blocking, run_job};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -106,14 +106,10 @@ fn run(
         .unwrap();
     let repo = repo.clone();
     let queue = OperationQueue::new();
-    let id = queue
-        .enqueue(OperationKind::ImportUrl, move |context| {
-            batch.run(&repo, &store, &ProxySettings::default(), &context)
-        })
-        .unwrap();
-    let terminal = wait_terminal(&queue, &id);
-    assert!(terminal.error.is_none(), "{:?}", terminal.error);
-    serde_json::from_value(terminal.result.unwrap()).unwrap()
+    run_job(&queue, OperationKind::ImportUrl, move |context| {
+        batch.run(&repo, &store, &ProxySettings::default(), &context)
+    })
+    .unwrap()
 }
 
 #[test]
@@ -614,7 +610,6 @@ fn manual_update_checks_without_replacing_files_and_protects_local_changes() {
 
 #[test]
 fn one_failed_database_commit_rolls_back_and_keeps_other_items() {
-    use crate::core::model::OperationEventKind;
     let (_remote, url) = fixture();
     let (_temp, repo, store) = setup();
     let imports = UrlImports::default();
@@ -622,7 +617,13 @@ fn one_failed_database_commit_rolls_back_and_keeps_other_items() {
     let db = rusqlite::Connection::open(repo.database_path()).unwrap();
     db.execute_batch("CREATE TRIGGER fail_one BEFORE INSERT ON skills WHEN NEW.display_name = 'one' BEGIN SELECT RAISE(FAIL, 'test failure'); END;").unwrap();
     let queue = OperationQueue::new();
-    let mut events = queue.subscribe();
+    let changes = Arc::new(Mutex::new(0));
+    let event_changes = changes.clone();
+    let sink: JobEventSink = Arc::new(move |event| {
+        if event == JobEvent::LibraryChanged {
+            *event_changes.lock().unwrap() += 1;
+        }
+    });
     let batch = imports
         .prepare(
             &discovery.session_id,
@@ -634,13 +635,14 @@ fn one_failed_database_commit_rolls_back_and_keeps_other_items() {
         )
         .unwrap();
     let (job_repo, job_store) = (repo.clone(), store.clone());
-    let id = queue
-        .enqueue(OperationKind::ImportUrl, move |context| {
-            batch.run(&job_repo, &job_store, &ProxySettings::default(), &context)
-        })
-        .unwrap();
-    let report: LocalImportReport =
-        serde_json::from_value(wait_terminal(&queue, &id).result.unwrap()).unwrap();
+    let report = run_blocking(
+        &queue,
+        OperationKind::ImportUrl,
+        "import".to_string(),
+        sink,
+        move |context| batch.run(&job_repo, &job_store, &ProxySettings::default(), &context),
+    )
+    .unwrap();
     assert_eq!(report.items[0].status, ImportStatus::Failed);
     assert_eq!(
         report.items[0].error.as_ref().unwrap().code,
@@ -650,13 +652,7 @@ fn one_failed_database_commit_rolls_back_and_keeps_other_items() {
     assert!(!repo.skill_path("one").unwrap().exists());
     assert_eq!(store.list_skills().unwrap().len(), 1);
     assert_eq!(imports.snapshot().unwrap().candidates.len(), 1);
-    let mut changes = 0;
-    while let Ok(event) = events.try_recv() {
-        if event.kind == OperationEventKind::LibraryChanged {
-            changes += 1;
-        }
-    }
-    assert_eq!(changes, 1);
+    assert_eq!(*changes.lock().unwrap(), 1);
     db.execute_batch("DROP TRIGGER fail_one").unwrap();
     let retry = imports.snapshot().unwrap();
     assert_eq!(

@@ -70,16 +70,19 @@ export interface OperationSnapshot {
   updated_at: number;
 }
 
-export type OperationEventKind =
-  | "operation-state"
-  | "operation-progress"
-  | "library-changed"
-  | "deployment-changed"
-  | "operations-resync";
+export type OperationLane = "transfer" | "maintenance";
 
-export interface OperationEvent {
-  kind: OperationEventKind;
-  operation: OperationSnapshot | null;
+/** What a native job reports while it runs. */
+export type JobEvent =
+  | { type: "started"; lane: OperationLane }
+  | { type: "progress"; progress: OperationProgress }
+  | { type: "library-changed" }
+  | { type: "deployment-changed" };
+
+/** The identity and event channel a native job receives from the queue. */
+export interface OperationJob {
+  id: string;
+  onEvent: (event: JobEvent) => void;
 }
 
 export interface SkillSource {

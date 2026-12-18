@@ -117,17 +117,6 @@ export function createLibraryController(store: AppStore) {
     store.notify("error", `${text(prefix)}: ${store.errorText(toAppError(error))}`);
   }
 
-  /** Queues a library operation; `false` when the backend refused it. */
-  function run(prefix: MessageKey, start: () => string): boolean {
-    try {
-      pendingId.set(start());
-      return true;
-    } catch (error) {
-      fail(prefix, error);
-      return false;
-    }
-  }
-
   // Selection
 
   function toggle(id: string, checked: boolean): void {
@@ -257,12 +246,13 @@ export function createLibraryController(store: AppStore) {
       closeRename();
       return;
     }
-    try {
-      pendingId.set(api.renameSkill(target.id, name));
-      closeRename();
-    } catch (error) {
-      renameError.set(store.errorText(toAppError(error)));
-    }
+    pendingId.set(
+      store.startOperation({
+        kind: "rename",
+        run: (job) => api.renameSkill(target.id, name, job.id, job.onEvent),
+      }),
+    );
+    closeRename();
   }
 
   // Delete
@@ -286,11 +276,12 @@ export function createLibraryController(store: AppStore) {
       return;
     }
     const confirmModified = items.some((skill) => skill.local_state === "modified");
-    run("library.delete.title", () =>
-      api.deleteSkills(
-        items.map((skill) => skill.id),
-        confirmModified,
-      ),
+    const ids = items.map((skill) => skill.id);
+    pendingId.set(
+      store.startOperation({
+        kind: "delete",
+        run: (job) => api.deleteSkills(ids, confirmModified, job.id, job.onEvent),
+      }),
     );
   }
 
@@ -298,9 +289,12 @@ export function createLibraryController(store: AppStore) {
 
   function startUpdate(skill: InstalledSkill, policy: UpdateConflictPolicy): void {
     updatingId.set(skill.id);
-    if (!run("library.update", () => api.applyUpdate(skill.id, policy))) {
-      updatingId.set(null);
-    }
+    pendingId.set(
+      store.startOperation({
+        kind: "apply_update",
+        run: (job) => api.applyUpdate(skill.id, policy, job.id, job.onEvent),
+      }),
+    );
   }
 
   function requestUpdate(skill: InstalledSkill): void {
@@ -338,23 +332,23 @@ export function createLibraryController(store: AppStore) {
     if (ids.length === 0) {
       return;
     }
-    try {
-      globalCheckOp.set(api.checkUpdates(ids));
-    } catch (error) {
-      fail("library.checkAll", error);
-    }
+    globalCheckOp.set(
+      store.startOperation({
+        kind: "check_updates",
+        run: (job) => api.checkUpdates(ids, job.id, job.onEvent),
+      }),
+    );
   }
 
   function checkOne(skill: InstalledSkill): void {
     if (checksBlocked() || globalCheckOp() !== null || checkingIds().has(skill.id)) {
       return;
     }
-    try {
-      const operationId = api.checkUpdates([skill.id]);
-      oneCheckOps.set({ ...oneCheckOps(), [skill.id]: operationId });
-    } catch (error) {
-      fail("library.checkAll", error);
-    }
+    const operationId = store.startOperation({
+      kind: "check_updates",
+      run: (job) => api.checkUpdates([skill.id], job.id, job.onEvent),
+    });
+    oneCheckOps.set({ ...oneCheckOps(), [skill.id]: operationId });
   }
 
   // Results

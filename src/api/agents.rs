@@ -105,21 +105,16 @@ impl AgentsNative {
             let home = paths::home_directory()?;
             let job_state = state.clone();
             let job_home = home.clone();
-            let job_key = agent_key.clone();
-            let (agent, warnings) = operations().run_local(move |context| {
-                let (agent, release) = config::update(
+            let (agent, release) = operations().run_in_maintenance(move || {
+                config::update(
                     &job_state.store,
                     &job_state.repo,
                     &job_home,
-                    &job_key,
+                    &agent_key,
                     patch,
-                )?;
-                if release.changed {
-                    context.deployment_changed();
-                }
-                Ok((agent, release.failures))
+                )
             })?;
-            Ok(json!({ "agent": agent, "warnings": warnings }))
+            Ok(json!({ "agent": agent, "warnings": release.failures }))
         })
         .await
     }
@@ -129,15 +124,10 @@ impl AgentsNative {
         run_json(move || {
             let state = app_state()?;
             let job_state = state.clone();
-            let job_key = agent_key.clone();
-            let warnings = operations().run_local(move |context| {
-                let release = config::delete(&job_state.store, &job_state.repo, &job_key)?;
-                if release.changed {
-                    context.deployment_changed();
-                }
-                Ok(release.failures)
+            let release = operations().run_in_maintenance(move || {
+                config::delete(&job_state.store, &job_state.repo, &agent_key)
             })?;
-            Ok(json!({ "warnings": warnings }))
+            Ok(json!({ "warnings": release.failures }))
         })
         .await
     }

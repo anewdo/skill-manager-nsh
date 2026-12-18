@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::error::{AppError, Result};
 use super::metadata::SkillMetadata;
@@ -184,16 +183,6 @@ string_enum!(UpdateState, {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum OperationState {
-    Queued,
-    Running,
-    Succeeded,
-    Failed,
-    Cancelled,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum OperationKind {
     Install,
     ImportLocal,
@@ -221,45 +210,6 @@ pub struct OperationProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     pub cancellable: bool,
-}
-
-/// What the UI calls an operation before its result names it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OperationLabel {
-    pub name: String,
-    pub source: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct OperationSnapshot {
-    pub id: String,
-    pub kind: OperationKind,
-    pub state: OperationState,
-    pub cancel_requested: bool,
-    /// The marketplace entry the operation belongs to, when the caller named it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<OperationLabel>,
-    pub progress: Option<OperationProgress>,
-    pub result: Option<Value>,
-    pub error: Option<AppError>,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum OperationEventKind {
-    OperationState,
-    OperationProgress,
-    LibraryChanged,
-    DeploymentChanged,
-    OperationsResync,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct OperationEvent {
-    pub kind: OperationEventKind,
-    pub operation: Option<OperationSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

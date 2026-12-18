@@ -99,31 +99,22 @@ export function createUrlImportController(store: AppStore) {
   effect(() => {
     const id = pendingId();
     if (id === null) return;
-    const snapshot = store.operation(id) ?? api.operationSnapshot(id);
+    const snapshot = store.operation(id);
     if (snapshot !== null && snapshot.state !== "queued" && snapshot.state !== "running") void settle(snapshot);
-  });
-
-  effect(() => {
-    const id = pendingId();
-    if (id === null) return;
-    const timer = setInterval(() => {
-      const snapshot = api.operationSnapshot(id);
-      if (snapshot !== null && snapshot.state !== "queued" && snapshot.state !== "running") void settle(snapshot);
-    }, 500);
-    return () => clearInterval(timer);
   });
 
   function importSelected(): void {
     const session = discovery();
     if (busy() || session === null || selected().length === 0) return;
     submitted = selected();
+    const ids = submitted.map((candidate) => candidate.id);
     report.set(null);
-    try {
-      pendingId.set(api.importUrlCandidates(session.session_id, submitted.map((candidate) => candidate.id)));
-    } catch (failure) {
-      submitted = [];
-      store.notify("error", store.errorText(toAppError(failure)));
-    }
+    pendingId.set(
+      store.startOperation({
+        kind: "import_url",
+        run: (job) => api.importUrlCandidates(session.session_id, ids, job.id, job.onEvent),
+      }),
+    );
   }
 
   function cancel(): void {

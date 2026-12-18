@@ -12,11 +12,12 @@ use crate::core::central_repo::CentralRepo;
 use crate::core::content_identity::content_hash;
 use crate::core::error::ErrorCode;
 use crate::core::model::{
-    DeployMode, InstalledSkill, LocalState, PendingDeployment, PendingOperation, UpdateState,
+    DeployMode, InstalledSkill, LocalState, OperationKind, PendingDeployment, PendingOperation,
+    UpdateState,
 };
 use crate::core::operations::{self, OperationQueue};
 use crate::core::store::Store;
-use crate::core::test_support::TempDir;
+use crate::core::test_support::{TempDir, run_blocking};
 
 struct Env {
     repo: CentralRepo,
@@ -837,8 +838,12 @@ fn deployment_writes_wait_for_the_local_lane() {
     let job_agent = env.agent.clone();
     let deploy_log = log.clone();
     let deployer = thread::spawn(move || {
-        queue
-            .run_local(move |context| {
+        run_blocking(
+            &queue,
+            OperationKind::Deploy,
+            "deploy".to_string(),
+            crate::core::test_support::silent_sink(),
+            move |context| {
                 let outcome = service::set(
                     &job_store,
                     &job_repo,
@@ -853,8 +858,9 @@ fn deployment_writes_wait_for_the_local_lane() {
                 )?;
                 deploy_log.lock().unwrap().push("deploy");
                 Ok(outcome)
-            })
-            .unwrap()
+            },
+        )
+        .unwrap()
     });
 
     thread::sleep(std::time::Duration::from_millis(200));

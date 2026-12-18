@@ -1,4 +1,6 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
@@ -11,9 +13,9 @@ use crate::core::library;
 use crate::core::local_import::session::LocalImports;
 use crate::core::log;
 use crate::core::model::{
-    DeployMode, OperationEvent, OperationKind, OperationLabel, SkillSource, UpdateConflictPolicy,
+    DeployMode, OperationKind, OperationProgress, SkillSource, UpdateConflictPolicy,
 };
-use crate::core::operations::OperationQueue;
+use crate::core::operations::{JobEvent, JobEventSink, OperationContext, OperationQueue};
 use crate::core::store::Store;
 use crate::core::url_import::session::UrlImports;
 
@@ -75,29 +77,30 @@ impl AppNative {
     }
 
     /// 提交只接收有效会话和候选 ID，来源与快照由后端保管。
-    pub fn import_url_candidates(
+    pub async fn import_url_candidates(
         session_id: String,
         ids: JsonValue,
+        job_id: String,
+        on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        let mut guard = import_available(&state.url_operation).map_err(js_error)?;
-        let batch = state
-            .url_imports
-            .prepare(&session_id, &parse_id_list(ids).map_err(js_error)?)
-            .map_err(js_error)?;
+        let ids = parse_id_list(ids).map_err(js_error)?;
         let job_state = state.clone();
-        let id = operations()
-            .enqueue(OperationKind::ImportUrl, move |context| {
-                batch.run(
-                    &job_state.repo,
-                    &job_state.store,
-                    &job_state.store.settings()?.proxy,
-                    &context,
-                )
+        let submitted = {
+            let mut guard = import_available(&state.url_operation).map_err(js_error)?;
+            let batch = state
+                .url_imports
+                .prepare(&session_id, &ids)
+                .map_err(js_error)?;
+            let submitted = submit_job(OperationKind::ImportUrl, job_id.clone(), move |context| {
+                let proxy = job_state.store.settings()?.proxy;
+                batch.run(&job_state.repo, &job_state.store, &proxy, &context)
             })
             .map_err(js_error)?;
-        *guard = Some(id.clone());
-        to_json(id)
+            *guard = Some(job_id);
+            submitted
+        };
+        await_job(submitted, on_event).await
     }
 
     /// 使用系统对话框追加本地导入来源，取消时保持原会话。
@@ -178,19 +181,26 @@ impl AppNative {
     }
 
     /// 将已发现的本地候选作为一个批次排队导入。
-    pub fn import_local_candidates(ids: JsonValue) -> std::result::Result<JsonValue, JsError> {
+    pub async fn import_local_candidates(
+        ids: JsonValue,
+        job_id: String,
+        on_event: Callback<JsonValue>,
+    ) -> std::result::Result<JsonValue, JsError> {
         let ids = parse_id_list(ids).map_err(js_error)?;
         let state = app_state().map_err(js_error)?;
-        let mut guard = local_available(&state).map_err(js_error)?;
-        let batch = state.local_imports.prepare(&ids).map_err(js_error)?;
         let job_state = state.clone();
-        let id = operations()
-            .enqueue(OperationKind::ImportLocal, move |context| {
-                batch.run(&job_state.repo, &job_state.store, &context)
-            })
-            .map_err(js_error)?;
-        *guard = Some(id.clone());
-        to_json(id)
+        let submitted = {
+            let mut guard = local_available(&state).map_err(js_error)?;
+            let batch = state.local_imports.prepare(&ids).map_err(js_error)?;
+            let submitted =
+                submit_job(OperationKind::ImportLocal, job_id.clone(), move |context| {
+                    batch.run(&job_state.repo, &job_state.store, &context)
+                })
+                .map_err(js_error)?;
+            *guard = Some(job_id);
+            submitted
+        };
+        await_job(submitted, on_event).await
     }
 
     /// 应用退出时取消未提交工作并释放本地导入会话。
@@ -217,97 +227,64 @@ impl AppNative {
         crate::core::migrations::LATEST_VERSION
     }
 
-    /// Queues the skill of a remote Skill source and returns its operation ID.
-    pub fn install_from_source(
+    /// Runs an install for a remote Skill source and returns its outcome.
+    pub async fn install_from_source(
         source: JsonValue,
-        label: JsonValue,
+        job_id: String,
+        on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let source: SkillSource = serde_json::from_value(source).map_err(|error| {
             js_error(AppError::invalid_input(format!(
                 "invalid skill source: {error}"
             )))
         })?;
-        let label: OperationLabel = serde_json::from_value(label).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid install label: {error}"
-            )))
-        })?;
         let state = app_state().map_err(js_error)?;
-        let id = operations()
-            .enqueue_with_label(OperationKind::Install, Some(label), move |context| {
-                let network = state.store.settings()?.network();
-                library::install::install_from_source(
-                    &state.repo,
-                    &state.store,
-                    source,
-                    &network,
-                    &context,
-                )
-            })
-            .map_err(js_error)?;
-        to_json(id)
+        run_job(OperationKind::Install, job_id, on_event, move |context| {
+            let network = state.store.settings()?.network();
+            library::install::install_from_source(
+                &state.repo,
+                &state.store,
+                source,
+                &network,
+                &context,
+            )
+        })
+        .await
     }
 
-    /// Returns the running operation, or the next queued operation.
-    pub fn active_operation() -> std::result::Result<JsonValue, JsError> {
-        to_json(operations().active_operation())
+    /// Requests cancellation of a queued or running operation.
+    pub fn cancel_job(id: String) -> std::result::Result<(), JsError> {
+        operations().cancel(&id).map_err(js_error)
     }
 
-    /// Returns a retained operation snapshot, or null for an unknown ID.
-    pub fn operation_snapshot(id: String) -> std::result::Result<JsonValue, JsError> {
-        to_json(operations().snapshot(&id))
-    }
-
-    /// Requests cancellation without interrupting a filesystem commit.
-    pub fn cancel_operation(id: String) -> std::result::Result<JsonValue, JsError> {
-        operations().cancel(&id).map_err(js_error).and_then(to_json)
-    }
-
-    /// Posts operation state, progress and skill-change events to TypeScript.
-    pub async fn subscribe_operations(
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<(), JsError> {
-        let mut events = operations().subscribe();
-        loop {
-            let event = match events.recv().await {
-                Ok(event) => event,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    OperationEvent::resync(operations().active_operation())
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
-            };
-            on_event.post(to_json(event)?);
-        }
-    }
-
-    /// Queues a Skill deployment or retraction on the local commit lane.
-    pub fn set_skill_deployment(
+    /// Runs a Skill deployment or retraction on the local commit lane.
+    pub async fn set_skill_deployment(
         agent_key: String,
         skill_id: String,
         enabled: bool,
         mode: String,
+        job_id: String,
+        on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
         let home = paths::home_directory().map_err(js_error)?;
         let mode = DeployMode::parse(&mode)
             .map_err(|_| js_error(AppError::invalid_input("invalid deployment mode")))?;
-        let operation = operations()
-            .enqueue(OperationKind::Deploy, move |context| {
-                deploy::service::set(
-                    &state.store,
-                    &state.repo,
-                    &home,
-                    deploy::service::DeploymentRequest {
-                        agent_key: &agent_key,
-                        skill_id: &skill_id,
-                        enabled,
-                        mode: Some(mode),
-                    },
-                    &context,
-                )
-            })
-            .map_err(js_error)?;
-        to_json(operation)
+        run_job(OperationKind::Deploy, job_id, on_event, move |context| {
+            deploy::service::set(
+                &state.store,
+                &state.repo,
+                &home,
+                deploy::service::DeploymentRequest {
+                    agent_key: &agent_key,
+                    skill_id: &skill_id,
+                    enabled,
+                    mode: Some(mode),
+                },
+                &context,
+            )
+        })
+        .await
     }
 
     /// Returns the absolute data directory owned by this application.
@@ -315,61 +292,76 @@ impl AppNative {
         run_json(|| Ok(app_state()?.repo.root().display().to_string())).await
     }
 
-    /// Queues a rename and returns its operation ID.
-    pub fn rename_skill(id: String, new_name: String) -> std::result::Result<JsonValue, JsError> {
+    /// Runs a rename and returns the renamed Skill.
+    pub async fn rename_skill(
+        id: String,
+        new_name: String,
+        job_id: String,
+        on_event: Callback<JsonValue>,
+    ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        let operation = operations()
-            .enqueue(OperationKind::Rename, move |context| {
-                library::manage::rename_skill(&state.repo, &state.store, &id, &new_name, &context)
-            })
-            .map_err(js_error)?;
-        to_json(operation)
+        run_job(OperationKind::Rename, job_id, on_event, move |context| {
+            library::manage::rename_skill(&state.repo, &state.store, &id, &new_name, &context)
+        })
+        .await
     }
 
-    /// Queues a batch delete; modified skills require explicit confirmation,
+    /// Runs a batch delete; modified skills require explicit confirmation,
     /// and deployed skills have their deployments retracted first.
-    pub fn delete_skills(
+    pub async fn delete_skills(
         ids: JsonValue,
         confirm_modified: bool,
+        job_id: String,
+        on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let ids = parse_id_list(ids).map_err(js_error)?;
         let state = app_state().map_err(js_error)?;
-        let operation = operations()
-            .enqueue(OperationKind::Delete, move |context| {
-                library::manage::delete_skills(
-                    &state.repo,
-                    &state.store,
-                    &ids,
-                    confirm_modified,
-                    &context,
-                )
-            })
-            .map_err(js_error)?;
-        to_json(operation)
+        run_job(OperationKind::Delete, job_id, on_event, move |context| {
+            library::manage::delete_skills(
+                &state.repo,
+                &state.store,
+                &ids,
+                confirm_modified,
+                &context,
+            )
+        })
+        .await
     }
 
-    /// Queues a manual update check for the given skills.
-    pub fn check_updates(ids: JsonValue) -> std::result::Result<JsonValue, JsError> {
+    /// Runs a manual update check for the given skills.
+    pub async fn check_updates(
+        ids: JsonValue,
+        job_id: String,
+        on_event: Callback<JsonValue>,
+    ) -> std::result::Result<JsonValue, JsError> {
         let ids = parse_id_list(ids).map_err(js_error)?;
         let state = app_state().map_err(js_error)?;
-        let operation = operations()
-            .enqueue(OperationKind::CheckUpdates, move |context| {
+        run_job(
+            OperationKind::CheckUpdates,
+            job_id,
+            on_event,
+            move |context| {
                 let network = state.store.settings()?.network();
                 library::update::check_updates(&state.repo, &state.store, &ids, &network, &context)
-            })
-            .map_err(js_error)?;
-        to_json(operation)
+            },
+        )
+        .await
     }
 
-    /// Queues an update for one skill and returns its operation ID.
-    pub fn apply_update(
+    /// Runs an update for one skill and returns the updated Skill.
+    pub async fn apply_update(
         id: String,
         conflict_policy: String,
+        job_id: String,
+        on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let policy = UpdateConflictPolicy::from_request(&conflict_policy).map_err(js_error)?;
         let state = app_state().map_err(js_error)?;
-        let operation = operations()
-            .enqueue(OperationKind::ApplyUpdate, move |context| {
+        run_job(
+            OperationKind::ApplyUpdate,
+            job_id,
+            on_event,
+            move |context| {
                 let network = state.store.settings()?.network();
                 library::update::apply_update(
                     &state.repo,
@@ -379,9 +371,9 @@ impl AppNative {
                     &network,
                     &context,
                 )
-            })
-            .map_err(js_error)?;
-        to_json(operation)
+            },
+        )
+        .await
     }
 }
 
@@ -411,17 +403,7 @@ fn import_available(operation: &Mutex<Option<String>>) -> Result<MutexGuard<'_, 
     let mut guard = operation
         .try_lock()
         .map_err(|_| AppError::new(crate::core::error::ErrorCode::Conflict, "import is busy"))?;
-    if guard
-        .as_ref()
-        .and_then(|id| operations().snapshot(id))
-        .is_some_and(|snapshot| {
-            matches!(
-                snapshot.state,
-                crate::core::model::OperationState::Queued
-                    | crate::core::model::OperationState::Running
-            )
-        })
-    {
+    if guard.as_ref().is_some_and(|id| operations().is_active(id)) {
         return Err(AppError::new(
             crate::core::error::ErrorCode::Conflict,
             "import is busy",
@@ -433,6 +415,160 @@ fn import_available(operation: &Mutex<Option<String>>) -> Result<MutexGuard<'_, 
 
 pub(crate) fn operations() -> &'static OperationQueue {
     OPERATIONS.get_or_init(OperationQueue::new)
+}
+
+enum JobMessage<T> {
+    Event(JobEvent),
+    Done(Result<T>),
+}
+
+struct SubmittedJob<T> {
+    receiver: tokio::sync::mpsc::UnboundedReceiver<JobMessage<T>>,
+}
+
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Submits a job on its lane and returns the channel of its events and result.
+fn submit_job<T: Serialize + Send + 'static>(
+    kind: OperationKind,
+    id: String,
+    job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
+) -> Result<SubmittedJob<T>> {
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<JobMessage<T>>();
+    let sink_sender = sender.clone();
+    let sink: JobEventSink = Arc::new(move |event| {
+        let _ = sink_sender.send(JobMessage::Event(event));
+    });
+    operations().submit(kind, id, sink, job, move |result| {
+        let _ = sender.send(JobMessage::Done(result));
+    })?;
+    Ok(SubmittedJob { receiver })
+}
+
+/// Submits a job on its lane without holding a thread while it waits, then
+/// forwards its events to the callback on the engine thread.
+///
+/// Consecutive progress reports are coalesced and throttled before reaching
+/// the callback; other events and the final result keep their order.
+pub(crate) async fn run_job<T>(
+    kind: OperationKind,
+    id: String,
+    on_event: Callback<JsonValue>,
+    job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
+) -> std::result::Result<JsonValue, JsError>
+where
+    T: Serialize + Send + 'static,
+{
+    let submitted = submit_job(kind, id, job).map_err(js_error)?;
+    await_job(submitted, on_event).await
+}
+
+async fn await_job<T>(
+    submitted: SubmittedJob<T>,
+    on_event: Callback<JsonValue>,
+) -> std::result::Result<JsonValue, JsError>
+where
+    T: Serialize + Send + 'static,
+{
+    let SubmittedJob { mut receiver } = submitted;
+    let mut last_progress: Option<Instant> = None;
+    let mut pending_progress: Option<OperationProgress> = None;
+    let mut backlog: VecDeque<JobMessage<T>> = VecDeque::new();
+    loop {
+        let message = match backlog.pop_front() {
+            Some(message) => message,
+            None => {
+                let next = if pending_progress.is_some() {
+                    let remaining = last_progress
+                        .map(|last| PROGRESS_INTERVAL.saturating_sub(last.elapsed()))
+                        .unwrap_or(Duration::ZERO);
+                    if remaining.is_zero() {
+                        None
+                    } else {
+                        match tokio::time::timeout(remaining, receiver.recv()).await {
+                            Ok(message) => message,
+                            Err(_) => None,
+                        }
+                    }
+                } else {
+                    receiver.recv().await
+                };
+                match next {
+                    Some(message) => message,
+                    None if pending_progress.is_some() => {
+                        flush_progress(&on_event, &mut pending_progress, &mut last_progress);
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+        };
+        match message {
+            JobMessage::Event(JobEvent::Progress { mut progress }) => {
+                while let Ok(next) = receiver.try_recv() {
+                    match next {
+                        JobMessage::Event(JobEvent::Progress { progress: next }) => progress = next,
+                        other => {
+                            backlog.push_back(other);
+                            break;
+                        }
+                    }
+                }
+                if last_progress.is_none_or(|last| last.elapsed() >= PROGRESS_INTERVAL) {
+                    post_progress(&on_event, progress, &mut last_progress);
+                    pending_progress = None;
+                } else {
+                    pending_progress = Some(progress);
+                }
+            }
+            JobMessage::Event(event) => {
+                flush_progress(&on_event, &mut pending_progress, &mut last_progress);
+                post_event(&on_event, &event);
+            }
+            JobMessage::Done(result) => {
+                flush_progress(&on_event, &mut pending_progress, &mut last_progress);
+                while let Some(message) = backlog.pop_front() {
+                    if let JobMessage::Event(event) = message {
+                        post_event(&on_event, &event);
+                    }
+                }
+                while let Ok(message) = receiver.try_recv() {
+                    if let JobMessage::Event(event) = message {
+                        post_event(&on_event, &event);
+                    }
+                }
+                return result.map_err(js_error).and_then(to_json);
+            }
+        }
+    }
+    Err(js_error(AppError::internal(
+        "operation event channel closed before the job finished",
+    )))
+}
+
+fn flush_progress(
+    callback: &Callback<JsonValue>,
+    pending: &mut Option<OperationProgress>,
+    last_progress: &mut Option<Instant>,
+) {
+    if let Some(progress) = pending.take() {
+        post_progress(callback, progress, last_progress);
+    }
+}
+
+fn post_progress(
+    callback: &Callback<JsonValue>,
+    progress: OperationProgress,
+    last_progress: &mut Option<Instant>,
+) {
+    post_event(callback, &JobEvent::Progress { progress });
+    *last_progress = Some(Instant::now());
+}
+
+fn post_event(callback: &Callback<JsonValue>, event: &JobEvent) {
+    if let Ok(value) = serde_json::to_value(event) {
+        callback.post(value);
+    }
 }
 
 fn parse_id_list(value: JsonValue) -> Result<Vec<String>> {

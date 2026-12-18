@@ -418,17 +418,14 @@ export function createAgentsController(store: AppStore) {
     const mode = effectiveMode(fresh, modeOverrides()[key], defaultDeployMode());
     optimistic.set(setOptimistic(optimistic(), key, next));
     setKeyActive(deployPending, key, true);
-    try {
-      const operationId = api.setSkillDeployment(agentKey, fresh.skill_id, next, mode);
-      deploymentOperations.set({
-        ...deploymentOperations(),
-        [operationId]: { agentKey, rowKey: key, name: fresh.display_name, next },
-      });
-    } catch (error) {
-      optimistic.set(clearOptimistic(optimistic(), key));
-      setKeyActive(deployPending, key, false);
-      reportDeploymentFailure(agentKey, toAppError(error));
-    }
+    const operationId = store.startOperation({
+      kind: "deploy",
+      run: (job) => api.setSkillDeployment(agentKey, fresh.skill_id, next, mode, job.id, job.onEvent),
+    });
+    deploymentOperations.set({
+      ...deploymentOperations(),
+      [operationId]: { agentKey, rowKey: key, name: fresh.display_name, next },
+    });
   }
 
   /** Picks one row's deployment mode; a deployed row stays as it was deployed. */

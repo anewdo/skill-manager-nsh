@@ -1,7 +1,10 @@
+use std::sync::Mutex;
+
 use super::common::*;
 use crate::core::content_identity::content_hash;
 use crate::core::deploy::baseline;
-use crate::core::model::{DeployMode, DeploymentRecord, LocalState, OperationEventKind};
+use crate::core::model::{DeployMode, DeploymentRecord, LocalState};
+use crate::core::operations::{JobEvent, JobEventSink};
 
 #[test]
 fn imports_source_free_content_and_reuses_it_without_duplicate_events() {
@@ -12,18 +15,29 @@ fn imports_source_free_content_and_reuses_it_without_duplicate_events() {
     let before = fs::read(root.join("SKILL.md")).unwrap();
     let discovery = add(&session, &repo, &[&root]);
     let queue = OperationQueue::new();
-    let mut events = queue.subscribe();
+    let changes = Arc::new(Mutex::new(0));
+    let event_store = store.clone();
+    let event_repo = repo.clone();
+    let event_changes = changes.clone();
+    let sink: JobEventSink = Arc::new(move |event| {
+        if event == JobEvent::LibraryChanged {
+            *event_changes.lock().unwrap() += 1;
+            assert!(event_store.list_skills().unwrap().len() == 1);
+            assert!(event_repo.skill_path("demo").unwrap().exists());
+        }
+    });
     let batch = session
         .prepare(&[ids(&discovery)[0].clone(), ids(&discovery)[0].clone()])
         .unwrap();
     let (job_repo, job_store) = (repo.clone(), store.clone());
-    let id = queue
-        .enqueue(OperationKind::ImportLocal, move |context| {
-            batch.run(&job_repo, &job_store, &context)
-        })
-        .unwrap();
-    let snapshot = wait_terminal(&queue, &id);
-    let report: LocalImportReport = serde_json::from_value(snapshot.result.unwrap()).unwrap();
+    let report = run_blocking(
+        &queue,
+        OperationKind::ImportLocal,
+        "import".to_string(),
+        sink,
+        move |context| batch.run(&job_repo, &job_store, &context),
+    )
+    .unwrap();
     assert_eq!(report.items.len(), 1);
     assert_eq!(report.items[0].status, ImportStatus::Added);
     let skill = report.items[0].skill.as_ref().unwrap();
@@ -49,15 +63,7 @@ fn imports_source_free_content_and_reuses_it_without_duplicate_events() {
         [0, 13, 10, 255]
     );
     assert_eq!(fs::read(root.join("SKILL.md")).unwrap(), before);
-    let mut changes = 0;
-    while let Ok(event) = events.try_recv() {
-        if event.kind == OperationEventKind::LibraryChanged {
-            changes += 1;
-            assert!(store.skill(&skill.id).unwrap().is_some());
-            assert!(repo.skill_path("demo").unwrap().exists());
-        }
-    }
-    assert_eq!(changes, 1);
+    assert_eq!(*changes.lock().unwrap(), 1);
     assert!(session.snapshot().candidates.is_empty());
     let second = add(&session, &repo, &[&root]);
     let report = import(&session, &repo, &store, &ids(&second));
@@ -225,16 +231,23 @@ fn database_failure_rolls_back_one_item_continues_and_emits_only_for_commits() {
     let discovery = add(&session, &repo, &[&root]);
     let _db = fail_insert(&repo);
     let queue = OperationQueue::new();
-    let mut events = queue.subscribe();
+    let changes = Arc::new(Mutex::new(0));
+    let event_changes = changes.clone();
+    let sink: JobEventSink = Arc::new(move |event| {
+        if event == JobEvent::LibraryChanged {
+            *event_changes.lock().unwrap() += 1;
+        }
+    });
     let batch = session.prepare(&ids(&discovery)).unwrap();
     let (job_repo, job_store) = (repo.clone(), store.clone());
-    let id = queue
-        .enqueue(OperationKind::ImportLocal, move |context| {
-            batch.run(&job_repo, &job_store, &context)
-        })
-        .unwrap();
-    let snapshot = wait_terminal(&queue, &id);
-    let report: LocalImportReport = serde_json::from_value(snapshot.result.unwrap()).unwrap();
+    let report = run_blocking(
+        &queue,
+        OperationKind::ImportLocal,
+        "import".to_string(),
+        sink,
+        move |context| batch.run(&job_repo, &job_store, &context),
+    )
+    .unwrap();
     assert_eq!(
         report.items[0].error.as_ref().unwrap().code,
         ErrorCode::Database
@@ -244,13 +257,7 @@ fn database_failure_rolls_back_one_item_continues_and_emits_only_for_commits() {
     assert_eq!(store.list_skills().unwrap().len(), 1);
     assert_eq!(session.snapshot().candidates[0].name, "bad");
     wait_staged_empty(&repo);
-    let mut changes = 0;
-    while let Ok(event) = events.try_recv() {
-        if event.kind == OperationEventKind::LibraryChanged {
-            changes += 1;
-        }
-    }
-    assert_eq!(changes, 1);
+    assert_eq!(*changes.lock().unwrap(), 1);
 }
 
 #[cfg(any(windows, unix))]

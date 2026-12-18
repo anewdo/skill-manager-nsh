@@ -6,6 +6,7 @@ import { loadDeploymentSummary } from "../lib/deploy";
 import { appError, conflictSkillId, describeError, toAppError } from "../lib/errors";
 import { loadSkillDescriptions, loadSkills } from "../lib/library";
 import { homeDirectory } from "../lib/paths";
+import { createOperationQueue, type StartOperationInput } from "../lib/queue";
 import { normalizeSettingsPatch } from "../lib/settings";
 import { translate, type MessageKey, type MessageParams } from "../i18n";
 import { reconcileSelection } from "./agents";
@@ -17,7 +18,6 @@ import type {
   DeploymentAgent,
   InstalledSkill,
   InstallResult,
-  OperationEvent,
   OperationLabel,
   OperationSnapshot,
   ReleaseFailure,
@@ -58,7 +58,6 @@ export interface AppStore {
   readonly activeOperation: Signal<OperationSnapshot | null>;
   readonly installs: Signal<InstallTracker[]>;
   readonly toasts: Signal<ToastMessage[]>;
-  readonly syncError: Signal<AppError | null>;
   readonly downloads: Downloads;
   /** A message in the language of the settings; reactive. */
   readonly text: TextFn;
@@ -82,6 +81,8 @@ export interface AppStore {
   saveSettings(patch: SettingsPatch): Promise<Settings>;
   /** The latest snapshot of an operation the app has seen. */
   operation(id: string): OperationSnapshot | null;
+  /** Queues an operation and returns its id. */
+  startOperation<T>(input: StartOperationInput<T>): string;
   startInstall(source: SkillSource, label: OperationLabel): void;
   cancelOperation(id: string): void;
   notify(tone: ToastTone, message: string): void;
@@ -90,10 +91,6 @@ export interface AppStore {
   setToastsExpanded(expanded: boolean): void;
   /** Escape or the back button: dismiss the newest toast. */
   dismissNewestToast(): void;
-}
-
-function isActive(snapshot: OperationSnapshot): boolean {
-  return snapshot.state === "queued" || snapshot.state === "running";
 }
 
 /** The app's shared state: settings, the skill library and operations. */
@@ -109,12 +106,27 @@ export function createAppStore(): AppStore {
   const selectedAgentKey = signal<string | null>(null);
   const agentsCollapsed = signal(false);
   const agentVisibilityPending = signal<ReadonlySet<string>>(new Set());
-  const activeOperation = signal<OperationSnapshot | null>(null);
-  const operations = signal<Record<string, OperationSnapshot>>({});
   const installs = signal<InstallTracker[]>([]);
-  const syncError = signal<AppError | null>(null);
   const toasts = createToasts();
-  const downloads = createDownloads(operations);
+  let downloads: Downloads;
+  const queue = createOperationQueue({
+    cancelJob: (id) => api.cancelJob(id),
+    onLibraryChanged: () => {
+      void refreshSkills();
+      void refreshDescriptions();
+      void refreshDeployments();
+    },
+    onDeploymentChanged: () => {
+      void refreshAgents().then(refreshDeployments);
+    },
+    onProgress: (snapshot) => downloads.sample(snapshot),
+    onTerminal: (snapshot) => {
+      downloads.forget(snapshot.id);
+      settleInstall(snapshot);
+    },
+    onCancelFailed: (error) => notifyFailure("operation.cancelFailed", error),
+  });
+  downloads = createDownloads(() => queue.operations());
 
   let started = false;
   let skillsRequest = 0;
@@ -132,71 +144,6 @@ export function createAppStore(): AppStore {
 
   function notifyFailure(prefix: MessageKey, error: unknown): void {
     toasts.push("error", `${text(prefix)}: ${errorText(toAppError(error))}`);
-  }
-
-  function remember(snapshot: OperationSnapshot): void {
-    operations.set({ ...operations(), [snapshot.id]: snapshot });
-  }
-
-  function handleEvent(event: OperationEvent): void {
-    const snapshot = event.operation;
-    if (snapshot) {
-      remember(snapshot);
-    }
-    switch (event.kind) {
-      case "operation-state":
-        if (!snapshot) {
-          activeOperation.set(null);
-        } else if (isActive(snapshot)) {
-          activeOperation.set(snapshot);
-        } else {
-          downloads.forget(snapshot.id);
-          settleInstall(snapshot);
-          if (activeOperation()?.id === snapshot.id) {
-            activeOperation.set(null);
-          }
-        }
-        return;
-      case "operation-progress":
-        if (snapshot) {
-          downloads.sample(snapshot);
-          if (isActive(snapshot)) {
-            activeOperation.set(snapshot);
-          }
-        }
-        return;
-      case "library-changed":
-        void refreshSkills();
-        void refreshDescriptions();
-        void refreshDeployments();
-        return;
-      case "deployment-changed":
-        // Agent deletion also changes deployments. Reconcile its selection before
-        // the summary update makes the kept Agents page scan the deleted key.
-        void refreshAgents().then(refreshDeployments);
-        return;
-      case "operations-resync":
-        void resync();
-        return;
-    }
-  }
-
-  function readActiveOperation(): void {
-    try {
-      const current = api.activeOperation();
-      if (current) {
-        remember(current);
-      }
-      activeOperation.set(current !== null && isActive(current) ? current : null);
-      syncError.set(null);
-    } catch (error) {
-      syncError.set(toAppError(error));
-    }
-  }
-
-  async function resync(): Promise<void> {
-    readActiveOperation();
-    await Promise.all([refreshSkills(), refreshDescriptions(), refreshDeployments()]);
   }
 
   async function refreshSkills(): Promise<void> {
@@ -363,12 +310,14 @@ export function createAppStore(): AppStore {
   async function updateAgent(key: string, patch: AgentPatch): Promise<void> {
     const result = await api.updateAgent(key, patch);
     await refreshAgents();
+    await refreshDeployments();
     reportReleaseFailures(result.warnings);
   }
 
   async function deleteAgent(key: string): Promise<void> {
     const result = await api.deleteAgent(key);
     await refreshAgents();
+    await refreshDeployments();
     reportReleaseFailures(result.warnings);
   }
 
@@ -415,16 +364,12 @@ export function createAppStore(): AppStore {
       return;
     }
     started = true;
-    void api.subscribeOperations(handleEvent).catch((error) => {
-      syncError.set(toAppError(error));
-    });
     downloads.start();
     settingsReady = loadSettings();
     void refreshSkills();
     void refreshDescriptions();
     void refreshAgents();
     void refreshDeployments();
-    readActiveOperation();
   }
 
   /**
@@ -451,7 +396,11 @@ export function createAppStore(): AppStore {
   }
 
   function operation(id: string): OperationSnapshot | null {
-    return operations()[id] ?? null;
+    return queue.operation(id);
+  }
+
+  function startOperation<T>(input: StartOperationInput<T>): string {
+    return queue.start(input);
   }
 
   /** Reports an install that reached a terminal state and stops tracking it. */
@@ -511,23 +460,19 @@ export function createAppStore(): AppStore {
 
   function startInstall(source: SkillSource, label: OperationLabel): void {
     const installedBefore = skills().map((skill) => skill.id);
-    try {
-      const operationId = api.installFromSource(source, label);
-      installs.set([
-        ...installs(),
-        { operationId, sourceKey: source.source_key, installedBefore },
-      ]);
-    } catch (error) {
-      notifyFailure("install.failed", error);
-    }
+    const operationId = queue.start({
+      kind: "install",
+      label,
+      run: (job) => api.installFromSource(source, job.id, job.onEvent),
+    });
+    installs.set([
+      ...installs(),
+      { operationId, sourceKey: source.source_key, installedBefore },
+    ]);
   }
 
   function cancelOperation(id: string): void {
-    try {
-      api.cancelOperation(id);
-    } catch (error) {
-      notifyFailure("operation.cancelFailed", error);
-    }
+    queue.cancel(id);
   }
 
   return {
@@ -542,10 +487,9 @@ export function createAppStore(): AppStore {
     selectedAgentKey,
     agentsCollapsed,
     agentVisibilityPending,
-    activeOperation,
+    activeOperation: queue.activeOperation,
     installs,
     toasts: toasts.list,
-    syncError,
     downloads,
     text,
     errorText,
@@ -563,6 +507,7 @@ export function createAppStore(): AppStore {
     setAgentsCollapsed,
     saveSettings,
     operation,
+    startOperation,
     startInstall,
     cancelOperation,
     notify: toasts.push,

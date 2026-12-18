@@ -13,10 +13,10 @@ pub(super) use crate::core::local_import::common::{
     MAX_SKILL_BYTES,
 };
 pub(super) use crate::core::local_import::session::LocalImports;
-pub(super) use crate::core::model::{OperationKind, OperationState};
+pub(super) use crate::core::model::OperationKind;
 pub(super) use crate::core::operations::OperationQueue;
 pub(super) use crate::core::store::Store;
-pub(super) use crate::core::test_support::wait_terminal;
+pub(super) use crate::core::test_support::{run_blocking, run_job, silent_sink};
 
 pub(super) fn setup() -> (TempDir, CentralRepo, Arc<Store>, LocalImports) {
     let temp = TempDir::new();
@@ -56,19 +56,10 @@ pub(super) fn import(
     let batch = session.prepare(ids).unwrap();
     let repo = repo.clone();
     let store = store.clone();
-    let id = queue
-        .enqueue(OperationKind::ImportLocal, move |context| {
-            batch.run(&repo, &store, &context)
-        })
-        .unwrap();
-    let snapshot = wait_terminal(&queue, &id);
-    assert_eq!(
-        snapshot.state,
-        OperationState::Succeeded,
-        "{:?}",
-        snapshot.error
-    );
-    serde_json::from_value(snapshot.result.unwrap()).unwrap()
+    run_job(&queue, OperationKind::ImportLocal, move |context| {
+        batch.run(&repo, &store, &context)
+    })
+    .unwrap()
 }
 
 pub(super) fn ids(discovery: &LocalDiscovery) -> Vec<String> {

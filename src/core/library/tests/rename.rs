@@ -1,27 +1,25 @@
 use super::common::*;
+use crate::core::error::Result;
 use crate::core::library::manage::rename_skill;
-use crate::core::model::{OperationKind, OperationSnapshot, OperationState};
+use crate::core::model::OperationKind;
 use crate::core::naming::root_key;
 use crate::core::operations::OperationQueue;
-use crate::core::test_support::wait_terminal;
+use crate::core::test_support::run_job;
 
 fn run_rename(
     repo: &CentralRepo,
     store: &Arc<Store>,
     id: &str,
     new_name: &str,
-) -> OperationSnapshot {
+) -> Result<InstalledSkill> {
     let queue = OperationQueue::new();
     let job_repo = repo.clone();
     let job_store = store.clone();
     let job_id = id.to_string();
     let job_name = new_name.to_string();
-    let operation = queue
-        .enqueue(OperationKind::Rename, move |context| {
-            rename_skill(&job_repo, &job_store, &job_id, &job_name, &context)
-        })
-        .unwrap();
-    wait_terminal(&queue, &operation)
+    run_job(&queue, OperationKind::Rename, move |context| {
+        rename_skill(&job_repo, &job_store, &job_id, &job_name, &context)
+    })
 }
 
 #[test]
@@ -36,10 +34,8 @@ fn rename_moves_the_directory_and_updates_identity_fields() {
         "content",
     );
 
-    let snapshot = run_rename(&repo, &store, "one", "renamed");
+    let renamed = run_rename(&repo, &store, "one", "renamed").unwrap();
 
-    assert_eq!(snapshot.state, OperationState::Succeeded);
-    let renamed: InstalledSkill = serde_json::from_value(snapshot.result.unwrap()).unwrap();
     assert_eq!(renamed.id, original.id);
     assert_eq!(renamed.display_name, "renamed");
     assert_eq!(renamed.root_relpath, "renamed");
@@ -64,9 +60,8 @@ fn rename_replaces_only_the_last_component_of_a_nested_path() {
         "nested",
     );
 
-    let snapshot = run_rename(&repo, &store, "one", "renamed");
+    run_rename(&repo, &store, "one", "renamed").unwrap();
 
-    assert_eq!(snapshot.state, OperationState::Succeeded);
     let renamed = stored(&store, "one");
     assert_eq!(renamed.display_name, "renamed");
     assert_eq!(renamed.root_relpath, "@owner/repo/renamed");
@@ -91,9 +86,8 @@ fn case_only_rename_uses_a_safe_intermediate_path() {
         "content",
     );
 
-    let snapshot = run_rename(&repo, &store, "one", "DEMO");
+    run_rename(&repo, &store, "one", "DEMO").unwrap();
 
-    assert_eq!(snapshot.state, OperationState::Succeeded);
     let renamed = stored(&store, "one");
     assert_eq!(renamed.display_name, "DEMO");
     assert_eq!(renamed.root_relpath, "DEMO");
@@ -123,10 +117,8 @@ fn renaming_to_the_current_name_is_a_no_op() {
         "content",
     );
 
-    let snapshot = run_rename(&repo, &store, "one", "demo");
+    let result = run_rename(&repo, &store, "one", "demo").unwrap();
 
-    assert_eq!(snapshot.state, OperationState::Succeeded);
-    let result: InstalledSkill = serde_json::from_value(snapshot.result.unwrap()).unwrap();
     assert_eq!(result, original);
     assert!(skill_path(&repo, "demo").join("SKILL.md").is_file());
 }
@@ -143,10 +135,9 @@ fn rename_rejects_unsafe_names_without_touching_files() {
         "content",
     );
 
-    let snapshot = run_rename(&repo, &store, "one", "bad/name");
+    let error = run_rename(&repo, &store, "one", "bad/name").unwrap_err();
 
-    assert_eq!(snapshot.state, OperationState::Failed);
-    assert_eq!(snapshot.error.unwrap().code, ErrorCode::InvalidInput);
+    assert_eq!(error.code, ErrorCode::InvalidInput);
     assert!(skill_path(&repo, "demo").join("SKILL.md").is_file());
     assert_eq!(stored(&store, "one").root_relpath, "demo");
 }
@@ -171,10 +162,9 @@ fn rename_conflicts_when_the_target_root_key_is_taken() {
         "content",
     );
 
-    let snapshot = run_rename(&repo, &store, "one", "other");
+    let error = run_rename(&repo, &store, "one", "other").unwrap_err();
 
-    assert_eq!(snapshot.state, OperationState::Failed);
-    assert_eq!(snapshot.error.unwrap().code, ErrorCode::Conflict);
+    assert_eq!(error.code, ErrorCode::Conflict);
     assert_eq!(stored(&store, "one").root_relpath, "demo");
     assert_eq!(stored(&store, "two").root_relpath, "other");
     assert!(skill_path(&repo, "demo").join("SKILL.md").is_file());
@@ -194,10 +184,9 @@ fn rename_fails_when_the_local_directory_is_missing() {
     );
     fs::remove_dir_all(skill_path(&repo, "demo")).unwrap();
 
-    let snapshot = run_rename(&repo, &store, "one", "renamed");
+    let error = run_rename(&repo, &store, "one", "renamed").unwrap_err();
 
-    assert_eq!(snapshot.state, OperationState::Failed);
-    assert_eq!(snapshot.error.unwrap().code, ErrorCode::NotFound);
+    assert_eq!(error.code, ErrorCode::NotFound);
     assert_eq!(stored(&store, "one").root_relpath, "demo");
     assert!(!skill_path(&repo, "renamed").exists());
 }
@@ -222,10 +211,9 @@ fn rename_rolls_the_directory_back_when_the_database_update_fails() {
         .unwrap();
     drop(connection);
 
-    let snapshot = run_rename(&repo, &store, "one", "renamed");
+    let error = run_rename(&repo, &store, "one", "renamed").unwrap_err();
 
-    assert_eq!(snapshot.state, OperationState::Failed);
-    assert_eq!(snapshot.error.unwrap().code, ErrorCode::Database);
+    assert_eq!(error.code, ErrorCode::Database);
     assert!(skill_path(&repo, "demo").join("SKILL.md").is_file());
     assert!(!skill_path(&repo, "renamed").exists());
     assert_eq!(stored(&store, "one").root_relpath, "demo");

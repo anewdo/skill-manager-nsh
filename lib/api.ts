@@ -7,15 +7,19 @@ import type {
   AgentPatch,
   AgentRecord,
   AgentUpdateResult,
+  CheckUpdatesReport,
   ConnectivityCheck,
   ContentSummary,
+  DeleteReport,
+  DeploymentOutcome,
   DownloadedSource,
   DeployMode,
   InstalledSkill,
+  InstallResult,
+  JobEvent,
   LocalDiscovery,
+  LocalImportReport,
   LocalState,
-  OperationEvent,
-  OperationSnapshot,
   PathInfo,
   PendingInspection,
   Settings,
@@ -25,37 +29,70 @@ import type {
   UrlDiscovery,
 } from "./types";
 
+type JobEventCallback = (event: JobEvent) => void;
+
 interface NativeModules {
   AppNative: {
     schemaVersion(): number;
     discoverUrlImport(input: string): Promise<unknown>;
     discardUrlImport(): Promise<void>;
     urlImportSnapshot(): Promise<unknown>;
-    importUrlCandidates(sessionId: string, ids: unknown): unknown;
+    importUrlCandidates(
+      sessionId: string,
+      ids: unknown,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
     chooseLocalImport(kind: string): Promise<unknown>;
     discoverLocalImport(paths: unknown): Promise<unknown>;
     scanAgentsLocalImport(): Promise<unknown>;
     rescanLocalImport(): Promise<unknown>;
     localImportSnapshot(): Promise<unknown>;
     discardLocalImport(): Promise<unknown>;
-    importLocalCandidates(ids: unknown): unknown;
+    importLocalCandidates(
+      ids: unknown,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
     shutdownLocalImport(): Promise<void>;
-    installFromSource(source: unknown, label: unknown): unknown;
-    activeOperation(): unknown;
-    operationSnapshot(id: string): unknown;
-    cancelOperation(id: string): unknown;
-    subscribeOperations(onEvent: (value: OperationEvent) => void): Promise<void>;
+    installFromSource(
+      source: unknown,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
+    cancelJob(id: string): void;
     setSkillDeployment(
       agentKey: string,
       skillId: string,
       enabled: boolean,
       mode: DeployMode,
-    ): unknown;
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
     dataDirectory(): Promise<unknown>;
-    renameSkill(id: string, newName: string): unknown;
-    deleteSkills(ids: unknown, confirmModified: boolean): unknown;
-    checkUpdates(ids: unknown): unknown;
-    applyUpdate(id: string, conflictPolicy: string): unknown;
+    renameSkill(
+      id: string,
+      newName: string,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
+    deleteSkills(
+      ids: unknown,
+      confirmModified: boolean,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
+    checkUpdates(
+      ids: unknown,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
+    applyUpdate(
+      id: string,
+      conflictPolicy: string,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
   };
   HttpNative: {
     request(url: string, timeoutMs: number, maxBytes: number): Promise<string>;
@@ -111,8 +148,13 @@ export async function urlImportSnapshot(): Promise<UrlDiscovery | null> {
   return await AppNative.urlImportSnapshot() as UrlDiscovery | null;
 }
 
-export function importUrlCandidates(sessionId: string, ids: string[]): string {
-  return AppNative.importUrlCandidates(sessionId, ids) as string;
+export async function importUrlCandidates(
+  sessionId: string,
+  ids: string[],
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<LocalImportReport> {
+  return await AppNative.importUrlCandidates(sessionId, ids, jobId, onEvent) as LocalImportReport;
 }
 
 export async function chooseLocalImport(kind: "folder" | "zip"): Promise<LocalDiscovery | null> {
@@ -139,8 +181,12 @@ export async function discardLocalImport(): Promise<LocalDiscovery> {
   return await AppNative.discardLocalImport() as LocalDiscovery;
 }
 
-export function importLocalCandidates(ids: string[]): string {
-  return AppNative.importLocalCandidates(ids) as string;
+export async function importLocalCandidates(
+  ids: string[],
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<LocalImportReport> {
+  return await AppNative.importLocalCandidates(ids, jobId, onEvent) as LocalImportReport;
 }
 
 export async function shutdownLocalImport(): Promise<void> {
@@ -266,39 +312,35 @@ export async function deleteAgent(agentKey: string): Promise<AgentDeleteResult> 
   return await AgentsNative.delete(agentKey) as AgentDeleteResult;
 }
 
-export function installFromSource(
+export async function installFromSource(
   source: SkillSource,
-  label: { name: string; source: string },
-): string {
-  return AppNative.installFromSource(source, label) as string;
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<InstallResult> {
+  return await AppNative.installFromSource(source, jobId, onEvent) as InstallResult;
 }
 
-export function activeOperation(): OperationSnapshot | null {
-  return AppNative.activeOperation() as OperationSnapshot | null;
+/** Requests cancellation of a queued or running native job. */
+export function cancelJob(id: string): void {
+  AppNative.cancelJob(id);
 }
 
-export function operationSnapshot(id: string): OperationSnapshot | null {
-  return AppNative.operationSnapshot(id) as OperationSnapshot | null;
-}
-
-export function cancelOperation(id: string): OperationSnapshot {
-  return AppNative.cancelOperation(id) as OperationSnapshot;
-}
-
-export async function subscribeOperations(
-  onEvent: (event: OperationEvent) => void,
-): Promise<void> {
-  return await AppNative.subscribeOperations(onEvent);
-}
-
-/** Queues one Skill deployment or retraction and returns its operation id. */
-export function setSkillDeployment(
+export async function setSkillDeployment(
   agentKey: string,
   skillId: string,
   enabled: boolean,
   mode: DeployMode,
-): string {
-  return AppNative.setSkillDeployment(agentKey, skillId, enabled, mode) as string;
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<DeploymentOutcome> {
+  return await AppNative.setSkillDeployment(
+    agentKey,
+    skillId,
+    enabled,
+    mode,
+    jobId,
+    onEvent,
+  ) as DeploymentOutcome;
 }
 
 export async function testConnectivity(): Promise<ConnectivityCheck[]> {
@@ -309,18 +351,47 @@ export async function dataDirectory(): Promise<string> {
   return await AppNative.dataDirectory() as string;
 }
 
-export function renameSkill(id: string, newName: string): string {
-  return AppNative.renameSkill(id, newName) as string;
+export async function renameSkill(
+  id: string,
+  newName: string,
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<InstalledSkill> {
+  return await AppNative.renameSkill(id, newName, jobId, onEvent) as InstalledSkill;
 }
 
-export function deleteSkills(ids: string[], confirmModified = false): string {
-  return AppNative.deleteSkills(ids, confirmModified) as string;
+export async function deleteSkills(
+  ids: string[],
+  confirmModified: boolean,
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<DeleteReport> {
+  return await AppNative.deleteSkills(
+    ids,
+    confirmModified,
+    jobId,
+    onEvent,
+  ) as DeleteReport;
 }
 
-export function checkUpdates(ids: string[]): string {
-  return AppNative.checkUpdates(ids) as string;
+export async function checkUpdates(
+  ids: string[],
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<CheckUpdatesReport> {
+  return await AppNative.checkUpdates(ids, jobId, onEvent) as CheckUpdatesReport;
 }
 
-export function applyUpdate(id: string, conflictPolicy: UpdateConflictPolicy): string {
-  return AppNative.applyUpdate(id, conflictPolicy) as string;
+export async function applyUpdate(
+  id: string,
+  conflictPolicy: UpdateConflictPolicy,
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<InstalledSkill> {
+  return await AppNative.applyUpdate(
+    id,
+    conflictPolicy,
+    jobId,
+    onEvent,
+  ) as InstalledSkill;
 }
