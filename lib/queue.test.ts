@@ -16,6 +16,12 @@ function progress(phase: string) {
   return { phase, cancellable: true };
 }
 
+async function flush(times = 6): Promise<void> {
+  for (let index = 0; index < times; index += 1) {
+    await Promise.resolve();
+  }
+}
+
 test("queue tracks started, progress, result and terminal callbacks", async () => {
   const pending = deferred<string>();
   const terminals: OperationSnapshot[] = [];
@@ -33,7 +39,7 @@ test("queue tracks started, progress, result and terminal callbacks", async () =
       return pending.promise;
     },
   });
-  await Promise.resolve();
+  await flush();
 
   expect(queue.operation(id)?.state).toBe("running");
   expect(queue.operation(id)?.label?.name).toBe("Demo");
@@ -41,8 +47,7 @@ test("queue tracks started, progress, result and terminal callbacks", async () =
   expect(queue.activeOperation()?.id).toBe(id);
 
   pending.resolve("installed");
-  await Promise.resolve();
-  await Promise.resolve();
+  await flush();
 
   expect(queue.operation(id)?.state).toBe("succeeded");
   expect(queue.operation(id)?.result).toBe("installed");
@@ -58,53 +63,65 @@ test("queue cancel requests native cancellation and settles cancelled once", asy
     cancelJob: (id) => requested.push(id),
     onTerminal: (snapshot) => terminals.push(snapshot),
   });
+  let job: OperationJob | null = null;
 
   const id = queue.start({
     kind: "delete",
-    run: (job) => {
-      job.onEvent({ type: "started", lane: "maintenance" });
+    run: (current) => {
+      job = current;
+      current.onEvent({ type: "started", lane: "maintenance" });
       return pending.promise;
     },
   });
-  await Promise.resolve();
+  await flush();
 
   queue.cancel(id);
   expect(requested).toEqual([id]);
   expect(queue.operation(id)?.cancel_requested).toBe(true);
   expect(queue.operation(id)?.state).toBe("running");
+  expect(job!.isCancelRequested()).toBe(true);
 
   pending.reject({ code: "CANCELLED", message: "operation was cancelled", retryable: false });
-  await Promise.resolve();
-  await Promise.resolve();
+  await flush();
 
   expect(queue.operation(id)?.state).toBe("cancelled");
   expect(queue.operation(id)?.error?.code).toBe("CANCELLED");
   expect(terminals.map((snapshot) => snapshot.state)).toEqual(["cancelled"]);
 });
 
-test("active operation prefers transfer, then maintenance, then the oldest queued", async () => {
-  const pending: { job: OperationJob; resolve: () => void }[] = [];
+test("lanes run concurrently and serialize work of the same lane", async () => {
+  const resolvers = new Map<string, () => void>();
+  const started: string[] = [];
   const queue = createOperationQueue({ cancelJob: () => {} });
-  const run = (job: OperationJob) =>
-    new Promise<void>((resolve) => {
-      pending.push({ job, resolve });
+  const run = (name: string) => (job: OperationJob) => {
+    started.push(name);
+    return new Promise<void>((resolve) => {
+      resolvers.set(job.id, resolve);
     });
+  };
 
-  const transferId = queue.start({ kind: "install", run });
-  const maintenanceId = queue.start({ kind: "delete", run });
-  await Promise.resolve();
+  const transferId = queue.start({ kind: "install", run: run("transfer-1") });
+  const maintenanceId = queue.start({ kind: "delete", run: run("maintenance-1") });
+  const queuedTransferId = queue.start({ kind: "import_local", run: run("transfer-2") });
+  await flush();
+
+  expect(started).toEqual(["transfer-1", "maintenance-1"]);
+  expect(queue.operation(queuedTransferId)?.state).toBe("queued");
   expect(queue.activeOperation()?.id).toBe(transferId);
 
-  pending[1].job.onEvent({ type: "started", lane: "maintenance" });
+  resolvers.get(transferId)!();
+  await flush();
+
+  expect(started).toEqual(["transfer-1", "maintenance-1", "transfer-2"]);
+  expect(queue.operation(transferId)?.state).toBe("succeeded");
+  expect(queue.activeOperation()?.id).toBe(queuedTransferId);
+
+  resolvers.get(queuedTransferId)!();
+  await flush();
   expect(queue.activeOperation()?.id).toBe(maintenanceId);
 
-  pending[0].job.onEvent({ type: "started", lane: "transfer" });
-  expect(queue.activeOperation()?.id).toBe(transferId);
-
-  pending[0].resolve();
-  pending[1].resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  resolvers.get(maintenanceId)!();
+  await flush();
   expect(queue.activeOperation()).toBeNull();
 });
 
@@ -121,8 +138,7 @@ test("queue start defers run and settles a synchronous throw as failed", async (
 
   expect(ran).toBe(false);
   expect(queue.operation(id)?.state).toBe("queued");
-  await Promise.resolve();
-  await Promise.resolve();
+  await flush();
   expect(ran).toBe(true);
   expect(queue.operation(id)?.state).toBe("failed");
   expect(queue.operation(id)?.error?.code).toBe("CONFLICT");
@@ -150,7 +166,7 @@ test("queue retries a cancel requested before the native job is registered", asy
       });
     },
   });
-  await Promise.resolve();
+  await flush();
 
   queue.cancel(id);
   expect(queue.operation(id)?.cancel_requested).toBe(true);
@@ -161,11 +177,10 @@ test("queue retries a cancel requested before the native job is registered", asy
   expect(accepted).toEqual([id]);
 
   finish();
-  await Promise.resolve();
-  await Promise.resolve();
+  await flush();
 });
 
-test("queue ignores NOT_FOUND on cancel and reports other cancel failures", () => {
+test("queue ignores NOT_FOUND on cancel and reports other cancel failures", async () => {
   let mode: "not_found" | "internal" = "internal";
   const failures: AppError[] = [];
   const queue = createOperationQueue({
@@ -182,6 +197,7 @@ test("queue ignores NOT_FOUND on cancel and reports other cancel failures", () =
     kind: "rename",
     run: () => new Promise<void>(() => {}),
   });
+  await flush();
 
   queue.cancel(id);
   expect(failures.length).toBe(1);
@@ -192,4 +208,81 @@ test("queue ignores NOT_FOUND on cancel and reports other cancel failures", () =
   queue.cancel(id);
   expect(failures.length).toBe(1);
   expect(queue.operation(id)?.cancel_requested).toBe(true);
+});
+
+test("queued cancellation never runs or opens a native job", async () => {
+  const requested: string[] = [];
+  const opened: string[] = [];
+  const ran: string[] = [];
+  const queue = createOperationQueue({
+    cancelJob: (id) => requested.push(id),
+    openJob: (id) => {
+      opened.push(id);
+    },
+    closeJob: () => {},
+  });
+  let finishFirst!: () => void;
+  const firstId = queue.start({
+    kind: "install",
+    run: (job) => {
+      ran.push(job.id);
+      return new Promise<void>((resolve) => {
+        finishFirst = resolve;
+      });
+    },
+  });
+  const secondId = queue.start({
+    kind: "import_local",
+    run: (job) => {
+      ran.push(job.id);
+      return Promise.resolve();
+    },
+  });
+  await flush();
+
+  queue.cancel(secondId);
+  expect(queue.operation(secondId)?.state).toBe("cancelled");
+  expect(requested).toEqual([]);
+  expect(opened).toEqual([firstId]);
+
+  finishFirst();
+  await flush();
+  expect(ran).toEqual([firstId]);
+  expect(opened).toEqual([firstId]);
+});
+
+test("cancelling while the native token opens settles without running", async () => {
+  let releaseOpen!: () => void;
+  const closed: string[] = [];
+  const accepted: string[] = [];
+  const queue = createOperationQueue({
+    cancelJob: (id) => accepted.push(id),
+    openJob: () =>
+      new Promise<void>((resolve) => {
+        releaseOpen = resolve;
+      }),
+    closeJob: (id) => {
+      closed.push(id);
+    },
+  });
+  let ran = false;
+  const id = queue.start({
+    kind: "install",
+    run: () => {
+      ran = true;
+      return Promise.resolve();
+    },
+  });
+  await flush();
+  expect(queue.operation(id)?.state).toBe("running");
+
+  queue.cancel(id);
+  expect(queue.operation(id)?.cancel_requested).toBe(true);
+  expect(accepted).toEqual([id]);
+
+  releaseOpen();
+  await flush();
+  expect(ran).toBe(false);
+  expect(queue.operation(id)?.state).toBe("cancelled");
+  expect(closed).toEqual([id]);
 });

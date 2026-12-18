@@ -5,6 +5,7 @@ import * as api from "../lib/api";
 import { loadDeploymentSummary } from "../lib/deploy";
 import { appError, conflictSkillId, describeError, toAppError } from "../lib/errors";
 import { loadSkillDescriptions, loadSkills } from "../lib/library";
+import { installFromSource } from "../lib/install";
 import { homeDirectory } from "../lib/paths";
 import { createOperationQueue, type StartOperationInput } from "../lib/queue";
 import { normalizeSettingsPatch } from "../lib/settings";
@@ -111,6 +112,8 @@ export function createAppStore(): AppStore {
   let downloads: Downloads;
   const queue = createOperationQueue({
     cancelJob: (id) => api.cancelJob(id),
+    openJob: (id) => api.openJob(id),
+    closeJob: (id) => api.closeJob(id),
     onLibraryChanged: () => {
       void refreshSkills();
       void refreshDescriptions();
@@ -463,7 +466,7 @@ export function createAppStore(): AppStore {
     const operationId = queue.start({
       kind: "install",
       label,
-      run: (job) => api.installFromSource(source, job.id, job.onEvent),
+      run: (job) => installFromSource(source, job),
     });
     installs.set([
       ...installs(),

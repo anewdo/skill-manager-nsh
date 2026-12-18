@@ -14,6 +14,10 @@ import type {
 export interface OperationQueueOptions {
   /** Requests native cancellation for an operation that is still queued or running. */
   cancelJob(id: string): void;
+  /** Opens the shared native job token before the operation runs. */
+  openJob?(id: string): Promise<void> | void;
+  /** Closes the shared native job token after the operation finishes. */
+  closeJob?(id: string): Promise<void> | void;
   onLibraryChanged?(): void;
   onDeploymentChanged?(): void;
   onProgress?(snapshot: OperationSnapshot): void;
@@ -41,6 +45,10 @@ function isTerminal(snapshot: OperationSnapshot): boolean {
   );
 }
 
+function laneFor(kind: OperationKind): OperationLane {
+  return kind === "delete" || kind === "rename" || kind === "deploy" ? "maintenance" : "transfer";
+}
+
 let nextSequence = 0;
 
 function nextId(): string {
@@ -48,16 +56,19 @@ function nextId(): string {
   return `${Date.now().toString(36)}-${nextSequence.toString(36)}`;
 }
 
-function cancelledError(): AppError {
+export function cancelledOperationError(): AppError {
   return { code: "CANCELLED", message: "operation was cancelled", retryable: false };
 }
 
-/** The app's operation queue: snapshots, active selection, progress and cancellation. */
+/** The app's operation queue: snapshots, lane scheduling, progress and cancellation. */
 export function createOperationQueue(options: OperationQueueOptions): OperationQueue {
   const operations = signal<Record<string, OperationSnapshot>>({});
   const activeOperation = signal<OperationSnapshot | null>(null);
   const queuedOrder: string[] = [];
   const running = new Map<string, { lane: OperationLane; since: number }>();
+  const pendingRuns = new Map<string, (job: OperationJob) => Promise<unknown>>();
+  const laneQueues: Record<OperationLane, string[]> = { transfer: [], maintenance: [] };
+  const laneRunning: Record<OperationLane, boolean> = { transfer: false, maintenance: false };
 
   function computeActive(): OperationSnapshot | null {
     let best: { id: string; lane: number; since: number } | null = null;
@@ -131,11 +142,12 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       return;
     }
     if (event.type === "started") {
-      removeQueued(id);
       if (!running.has(id)) {
         running.set(id, { lane: event.lane, since: Date.now() });
       }
-      update(id, { ...current, state: "running", updated_at: Date.now() });
+      if (current.state !== "running") {
+        update(id, { ...current, state: "running", updated_at: Date.now() });
+      }
       if (current.cancel_requested) {
         requestCancel(id);
       }
@@ -154,8 +166,91 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     options.onProgress?.(next);
   }
 
+  async function execute(
+    id: string,
+    run: (job: OperationJob) => Promise<unknown>,
+  ): Promise<void> {
+    let opened = false;
+    try {
+      if (options.openJob !== undefined) {
+        await options.openJob(id);
+        opened = true;
+      }
+      const afterOpen = operations()[id];
+      if (afterOpen === undefined || isTerminal(afterOpen)) {
+        return;
+      }
+      if (afterOpen.cancel_requested) {
+        requestCancel(id);
+        settle(id, "cancelled", null, cancelledOperationError());
+        return;
+      }
+      const job: OperationJob = {
+        id,
+        onEvent: (event) => handleEvent(id, event),
+        isCancelRequested: () => operations()[id]?.cancel_requested ?? false,
+      };
+      const result = await run(job);
+      settle(id, "succeeded", result, null);
+    } catch (error) {
+      const failure = toAppError(error);
+      settle(id, failure.code === "CANCELLED" ? "cancelled" : "failed", null, failure);
+    } finally {
+      if (opened && options.closeJob !== undefined) {
+        try {
+          await options.closeJob(id);
+        } catch {
+          // Closing a per-job token must never change the operation outcome.
+        }
+      }
+      const current = operations()[id];
+      if (current !== undefined && !isTerminal(current)) {
+        settle(id, "failed", null, {
+          code: "INTERNAL",
+          message: "operation finished without settling",
+          retryable: false,
+        });
+      }
+      running.delete(id);
+    }
+  }
+
+  async function drainLane(lane: OperationLane): Promise<void> {
+    if (laneRunning[lane]) return;
+    laneRunning[lane] = true;
+    try {
+      while (true) {
+        const id = laneQueues[lane][0];
+        if (id === undefined) break;
+        laneQueues[lane].shift();
+        const run = pendingRuns.get(id);
+        pendingRuns.delete(id);
+        const current = operations()[id];
+        if (current === undefined || isTerminal(current) || run === undefined) {
+          removeQueued(id);
+          continue;
+        }
+        removeQueued(id);
+        if (current.cancel_requested) {
+          settle(id, "cancelled", null, cancelledOperationError());
+          continue;
+        }
+        running.set(id, { lane, since: Date.now() });
+        update(id, { ...current, state: "running", updated_at: Date.now() });
+        await execute(id, run);
+      }
+    } finally {
+      laneRunning[lane] = false;
+    }
+  }
+
+  function scheduleLane(lane: OperationLane): void {
+    void Promise.resolve().then(() => drainLane(lane));
+  }
+
   function start<T>(input: StartOperationInput<T>): string {
     const id = nextId();
+    const lane = laneFor(input.kind);
     const now = Date.now();
     const snapshot: OperationSnapshot = {
       id,
@@ -170,29 +265,10 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       updated_at: now,
     };
     queuedOrder.push(id);
+    laneQueues[lane].push(id);
+    pendingRuns.set(id, input.run);
     update(id, snapshot);
-    const job: OperationJob = {
-      id,
-      onEvent: (event) => handleEvent(id, event),
-    };
-    void (async () => {
-      await Promise.resolve();
-      const current = operations()[id];
-      if (current === undefined || isTerminal(current)) {
-        return;
-      }
-      if (current.cancel_requested) {
-        settle(id, "cancelled", null, cancelledError());
-        return;
-      }
-      try {
-        const result = await input.run(job);
-        settle(id, "succeeded", result, null);
-      } catch (error) {
-        const failure = toAppError(error);
-        settle(id, failure.code === "CANCELLED" ? "cancelled" : "failed", null, failure);
-      }
-    })();
+    scheduleLane(lane);
     return id;
   }
 
@@ -213,6 +289,18 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
   function cancel(id: string): void {
     const current = operations()[id];
     if (current === undefined || isTerminal(current)) {
+      return;
+    }
+    if (!running.has(id)) {
+      // A queued operation has not opened its native token yet; drop it from its lane.
+      const lane = laneFor(current.kind);
+      const queue = laneQueues[lane];
+      const index = queue.indexOf(id);
+      if (index >= 0) {
+        queue.splice(index, 1);
+      }
+      pendingRuns.delete(id);
+      settle(id, "cancelled", null, cancelledOperationError());
       return;
     }
     if (requestCancel(id) === "failed") {
