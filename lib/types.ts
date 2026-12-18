@@ -217,8 +217,14 @@ export interface SettingsPatch {
   deploy_mode?: DeployMode;
 }
 
-export interface CacheClearReport {
-  cleared_entries: number;
+/** A remote Skill download held by the native layer until released. */
+export interface DownloadedSource {
+  id: string;
+  source: SkillSource;
+  root: string;
+  relative_root: string;
+  revision: string | null;
+  digest: string | null;
 }
 
 export type ConnectivityTarget = "github" | "skills_sh";

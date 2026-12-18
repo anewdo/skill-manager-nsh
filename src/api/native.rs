@@ -8,26 +8,21 @@ use crate::core::agents::{config, paths, service};
 use crate::core::central_repo::CentralRepo;
 use crate::core::deploy;
 use crate::core::error::{AppError, Result};
-use crate::core::http;
 use crate::core::library;
 use crate::core::local_import::session::LocalImports;
 use crate::core::log;
-use crate::core::market;
 use crate::core::model::{
     DeployMode, InstalledSkill, OperationEvent, OperationKind, OperationLabel, Settings,
     SettingsPatch, SkillSource, UpdateConflictPolicy,
 };
 use crate::core::operations::OperationQueue;
 use crate::core::settings;
-use crate::core::sources::{preview, skills_sh::LeaderboardKind};
 use crate::core::store::Store;
 use crate::core::url_import::session::UrlImports;
 
-struct AppState {
-    repo: CentralRepo,
-    store: Arc<Store>,
-    market: market::MarketCache,
-    preview: preview::PreviewCache,
+pub(crate) struct AppState {
+    pub(crate) repo: CentralRepo,
+    pub(crate) store: Arc<Store>,
     local_imports: LocalImports,
     local_operation: Mutex<Option<String>>,
     url_imports: UrlImports,
@@ -223,51 +218,6 @@ impl AppNative {
     /// Returns the current SQLite schema version.
     pub fn schema_version() -> u32 {
         crate::core::migrations::LATEST_VERSION
-    }
-
-    /// Loads a skills.sh leaderboard from the network.
-    pub async fn market_leaderboard(
-        kind: String,
-        force_refresh: bool,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let kind = LeaderboardKind::parse(&kind).map_err(js_error)?;
-        run_json(move || {
-            let state = app_state()?;
-            let proxy = state.store.settings()?.proxy;
-            market::leaderboard(&state.market, &proxy, kind, force_refresh)
-        })
-        .await
-    }
-
-    /// Searches skills.sh on the network.
-    pub async fn market_search(
-        query: String,
-        limit: u32,
-        force_refresh: bool,
-    ) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
-            let state = app_state()?;
-            let proxy = state.store.settings()?.proxy;
-            market::search(&state.market, &proxy, &query, limit as usize, force_refresh)
-        })
-        .await
-    }
-
-    /// 显式预览优先读取已安装文件，未安装项使用短期内存缓存或远端下载。
-    pub async fn market_preview(source: JsonValue) -> std::result::Result<JsonValue, JsError> {
-        let source: SkillSource = serde_json::from_value(source).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid skill source: {error}"
-            )))
-        })?;
-        run_json(move || {
-            let state = app_state()?;
-            let network = state.store.settings()?.network();
-            let preview =
-                preview::load(&state.preview, &state.store, &state.repo, source, &network)?;
-            Ok(preview)
-        })
-        .await
     }
 
     /// Queues the skill of a remote Skill source and returns its operation ID.
@@ -556,26 +506,6 @@ impl AppNative {
         run_json(|| deploy::service::library_summary(&app_state()?.store)).await
     }
 
-    /// Clears the in-memory market and preview caches and reports the removed count.
-    pub async fn clear_cache() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| {
-            let state = app_state()?;
-            let mut report = market::clear_cache(&state.market);
-            report.cleared_entries += state.preview.clear();
-            Ok(report)
-        })
-        .await
-    }
-
-    /// Probes the download sources through the configured proxy.
-    pub async fn test_connectivity() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| {
-            let proxy = app_state()?.store.settings()?.proxy;
-            http::test_connectivity(&proxy)
-        })
-        .await
-    }
-
     /// Returns the absolute data directory owned by this application.
     pub async fn data_directory() -> std::result::Result<JsonValue, JsError> {
         run_json(|| Ok(app_state()?.repo.root().display().to_string())).await
@@ -688,7 +618,7 @@ impl AppNative {
     }
 }
 
-fn app_state() -> Result<Arc<AppState>> {
+pub(crate) fn app_state() -> Result<Arc<AppState>> {
     APP_STATE
         .get_or_init(|| {
             let repo = CentralRepo::default_location()?;
@@ -697,8 +627,6 @@ fn app_state() -> Result<Arc<AppState>> {
             Ok(Arc::new(AppState {
                 repo,
                 store: Arc::new(store),
-                market: market::MarketCache::new(),
-                preview: preview::PreviewCache::new(),
                 local_imports: LocalImports::default(),
                 local_operation: Mutex::new(None),
                 url_imports: UrlImports::default(),
@@ -736,7 +664,7 @@ fn import_available(operation: &Mutex<Option<String>>) -> Result<MutexGuard<'_, 
     Ok(guard)
 }
 
-fn operations() -> &'static OperationQueue {
+pub(crate) fn operations() -> &'static OperationQueue {
     OPERATIONS.get_or_init(OperationQueue::new)
 }
 
@@ -745,7 +673,7 @@ fn parse_id_list(value: JsonValue) -> Result<Vec<String>> {
         .map_err(|error| AppError::invalid_input(format!("invalid id list: {error}")))
 }
 
-async fn run_json<T>(
+pub(crate) async fn run_json<T>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> std::result::Result<JsonValue, JsError>
 where
@@ -758,13 +686,25 @@ where
     to_json(value)
 }
 
-fn to_json<T: Serialize>(value: T) -> std::result::Result<JsonValue, JsError> {
+pub(crate) async fn run_value<T>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> std::result::Result<T, JsError>
+where
+    T: Send + 'static,
+{
+    blocking(work)
+        .await
+        .map_err(|error| js_error(AppError::internal(format!("blocking task failed: {error}"))))?
+        .map_err(js_error)
+}
+
+pub(crate) fn to_json<T: Serialize>(value: T) -> std::result::Result<JsonValue, JsError> {
     serde_json::to_value(value)
         .map_err(AppError::from)
         .map_err(js_error)
 }
 
-fn js_error(error: AppError) -> JsError {
+pub(crate) fn js_error(error: AppError) -> JsError {
     let mut js = JsError::Error(error.message)
         .with("code", error.code.as_str())
         .with("retryable", error.retryable);

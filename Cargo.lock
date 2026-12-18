@@ -1857,7 +1857,6 @@ dependencies = [
  "hex",
  "junction",
  "nsh-core",
- "regex",
  "reqwest",
  "rfd",
  "rusqlite",

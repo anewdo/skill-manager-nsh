@@ -8,7 +8,6 @@ pub mod http;
 pub mod library;
 pub mod local_import;
 pub mod log;
-pub mod market;
 pub mod metadata;
 pub mod migrations;
 pub mod model;

@@ -6,22 +6,19 @@ import type {
   AgentSkillPreview,
   AgentSummary,
   AgentWriteResult,
-  CacheClearReport,
   DeploymentDrawer,
   DeployMode,
+  DownloadedSource,
   SkillDeploymentSummary,
   LocalDiscovery,
   ConnectivityCheck,
   InstalledSkill,
   SkillDescription,
   SkillDetail,
-  LeaderboardKind,
-  MarketplaceSkill,
   OperationEvent,
   OperationSnapshot,
   Settings,
   SettingsPatch,
-  SkillPreview,
   SkillSource,
   UpdateConflictPolicy,
   UrlDiscovery,
@@ -42,9 +39,6 @@ interface NativeModules {
     discardLocalImport(): Promise<unknown>;
     importLocalCandidates(ids: unknown): unknown;
     shutdownLocalImport(): Promise<void>;
-    marketLeaderboard(kind: string, forceRefresh: boolean): Promise<unknown>;
-    marketSearch(query: string, limit: number, forceRefresh: boolean): Promise<unknown>;
-    marketPreview(source: unknown): Promise<unknown>;
     installFromSource(source: unknown, label: unknown): unknown;
     activeOperation(): unknown;
     operationSnapshot(id: string): unknown;
@@ -69,8 +63,6 @@ interface NativeModules {
       mode: DeployMode,
     ): unknown;
     deploymentSummary(): Promise<unknown>;
-    clearCache(): Promise<unknown>;
-    testConnectivity(): Promise<unknown>;
     dataDirectory(): Promise<unknown>;
     homeDirectory(): Promise<unknown>;
     listSkills(): Promise<unknown>;
@@ -81,9 +73,18 @@ interface NativeModules {
     checkUpdates(ids: unknown): unknown;
     applyUpdate(id: string, conflictPolicy: string): unknown;
   };
+  HttpNative: {
+    request(url: string, timeoutMs: number, maxBytes: number): Promise<string>;
+    testConnectivity(): Promise<unknown>;
+  };
+  SourcesNative: {
+    download(source: unknown): Promise<unknown>;
+    release(id: string): Promise<void>;
+  };
 }
 
-const { AppNative } = nativeModule<NativeModules>("skills-manager-nsh/native");
+const { AppNative, HttpNative, SourcesNative } =
+  nativeModule<NativeModules>("skills-manager-nsh/native");
 
 export async function discoverUrlImport(input: string): Promise<UrlDiscovery> {
   return await AppNative.discoverUrlImport(input) as UrlDiscovery;
@@ -137,23 +138,23 @@ export function schemaVersion(): number {
   return AppNative.schemaVersion();
 }
 
-export async function marketLeaderboard(
-  kind: LeaderboardKind,
-  forceRefresh = false,
-): Promise<MarketplaceSkill[]> {
-  return await AppNative.marketLeaderboard(kind, forceRefresh) as MarketplaceSkill[];
+/** Fetches a URL with the app's proxy settings and returns its UTF-8 body. */
+export async function httpRequest(
+  url: string,
+  timeoutMs: number,
+  maxBytes: number,
+): Promise<string> {
+  return await HttpNative.request(url, timeoutMs, maxBytes);
 }
 
-export async function marketSearch(
-  query: string,
-  limit = 60,
-  forceRefresh = false,
-): Promise<MarketplaceSkill[]> {
-  return await AppNative.marketSearch(query, limit, forceRefresh) as MarketplaceSkill[];
+/** Downloads a remote Skill source and keeps its files until released. */
+export async function downloadSource(source: SkillSource): Promise<DownloadedSource> {
+  return await SourcesNative.download(source) as DownloadedSource;
 }
 
-export async function marketPreview(source: SkillSource): Promise<SkillPreview> {
-  return await AppNative.marketPreview(source) as SkillPreview;
+/** Releases a downloaded Skill and removes its temporary files. */
+export async function releaseDownload(id: string): Promise<void> {
+  await SourcesNative.release(id);
 }
 
 export function installFromSource(
@@ -251,12 +252,8 @@ export async function deploymentSummary(): Promise<SkillDeploymentSummary[]> {
   return await AppNative.deploymentSummary() as SkillDeploymentSummary[];
 }
 
-export async function clearCache(): Promise<CacheClearReport> {
-  return await AppNative.clearCache() as CacheClearReport;
-}
-
 export async function testConnectivity(): Promise<ConnectivityCheck[]> {
-  return await AppNative.testConnectivity() as ConnectivityCheck[];
+  return await HttpNative.testConnectivity() as ConnectivityCheck[];
 }
 
 export async function dataDirectory(): Promise<string> {

@@ -24,6 +24,20 @@ function isErrorCode(value: unknown): value is ErrorCode {
   return typeof value === "string" && (errorCodes as string[]).includes(value);
 }
 
+/** Builds a structured error that crosses the native boundary unchanged. */
+export function appError(
+  code: ErrorCode,
+  message: string,
+  options: { retryable?: boolean; details?: unknown } = {},
+): AppError {
+  return {
+    code,
+    message,
+    retryable: options.retryable === true,
+    details: options.details,
+  };
+}
+
 /** The structured error the native module rejected with, kept as it is. */
 export function toAppError(error: unknown): AppError {
   if (typeof error === "object" && error !== null) {

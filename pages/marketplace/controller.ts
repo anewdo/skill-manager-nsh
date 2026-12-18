@@ -1,6 +1,7 @@
 import { cleanup, computed, signal, type ListRef, type ScrollEvent } from "nsh";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
+import { fetchLeaderboard, loadSkillPreview, searchMarket } from "../../lib/market";
 import type { AppError, LeaderboardKind, MarketplaceSkill, SkillPreview } from "../../lib/types";
 import type { AppStore } from "../../store";
 import {
@@ -51,6 +52,14 @@ export function createMarketplaceController(store: AppStore) {
   let previewSequence = 0;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
+  let dataDir: string | null = null;
+
+  async function resolveDataDir(): Promise<string> {
+    if (dataDir === null) {
+      dataDir = await api.dataDirectory();
+    }
+    return dataDir;
+  }
 
   function stopSearchTimer(): void {
     if (searchTimer !== null) {
@@ -68,8 +77,8 @@ export function createMarketplaceController(store: AppStore) {
     try {
       const result =
         term !== ""
-          ? await api.marketSearch(term, SEARCH_LIMIT, force)
-          : await api.marketLeaderboard(kind(), force);
+          ? await searchMarket(term, SEARCH_LIMIT, force)
+          : await fetchLeaderboard(kind(), force);
       if (request === loadSequence) {
         entries.set(result);
       }
@@ -207,7 +216,10 @@ export function createMarketplaceController(store: AppStore) {
       if (request === previewSequence) previewLoading.set(true);
     }, PREVIEW_LOADING_DELAY_MS);
     try {
-      const result = await api.marketPreview(entry.lineage);
+      const result = await loadSkillPreview(entry.lineage, {
+        skills: store.skills(),
+        dataDir: await resolveDataDir(),
+      });
       if (request === previewSequence) {
         preview.set(result);
       }

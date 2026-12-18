@@ -1,8 +1,9 @@
+use std::io::Read;
 use std::time::{Duration, Instant};
 
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, Response};
 
-use super::error::{AppError, Result};
+use super::error::{AppError, ErrorCode, Result};
 use super::model::{ConnectivityCheck, ProxyMode, ProxySettings};
 
 const CONNECTIVITY_TARGETS: [(&str, &str); 2] = [
@@ -42,6 +43,64 @@ pub fn normalize_proxy(proxy: &ProxySettings) -> Result<ProxySettings> {
         mode: proxy.mode,
         custom_url: Some(custom_url),
     })
+}
+
+/// Fetches a URL through the configured proxy and returns its UTF-8 body.
+pub fn get_text(
+    proxy: &ProxySettings,
+    url: &str,
+    timeout: Duration,
+    max_bytes: u64,
+) -> Result<String> {
+    let client = build_client(proxy, timeout)?;
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|error| network_error(url, error))?
+        .error_for_status()
+        .map_err(|error| network_error(url, error))?;
+    read_text(response, url, max_bytes)
+}
+
+fn read_text(response: Response, url: &str, max_bytes: u64) -> Result<String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes)
+    {
+        return Err(invalid_response("response exceeds the size limit"));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            AppError::new(
+                ErrorCode::Network,
+                format!("failed to read response from {url}: {error}"),
+            )
+            .retryable(true)
+        })?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(invalid_response("response exceeds the size limit"));
+    }
+    String::from_utf8(bytes).map_err(|_| invalid_response("response is not UTF-8"))
+}
+
+fn network_error(url: &str, error: reqwest::Error) -> AppError {
+    let retryable = error.is_timeout()
+        || error.is_connect()
+        || error.status().is_some_and(|status| {
+            status.as_u16() == 408 || status.as_u16() == 429 || status.is_server_error()
+        });
+    AppError::new(
+        ErrorCode::Network,
+        format!("request failed for {url}: {error}"),
+    )
+    .retryable(retryable)
+}
+
+fn invalid_response(message: impl Into<String>) -> AppError {
+    AppError::new(ErrorCode::Network, message)
 }
 
 /// Probes every download source through the configured proxy.
