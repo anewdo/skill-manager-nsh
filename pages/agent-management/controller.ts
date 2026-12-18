@@ -1,6 +1,7 @@
 import { signal } from "nsh";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
+import { homeDirectory } from "../../lib/paths";
 import type { AgentDraft, AgentPatch, AgentSummary } from "../../lib/types";
 import type { AppStore } from "../../store";
 import { createCardDrag, type DragStart } from "./drag";
@@ -27,7 +28,7 @@ interface FormError {
  */
 export function createAgentManagementController(store: AppStore) {
   const text = store.text;
-  const home = signal<string | null>(null);
+  const home = signal<string | null>(homeDirectory());
 
   const editing = signal<{ key: string; field: AgentEditField } | null>(null);
   const draft = signal("");
@@ -50,11 +51,6 @@ export function createAgentManagementController(store: AppStore) {
     agents: () => store.agents(),
     saveOrder: (keys) => store.setAgentOrder(keys),
   });
-
-  void api
-    .homeDirectory()
-    .then((directory) => home.set(directory))
-    .catch(() => home.set(null));
 
   function pathLabel(path: string): string {
     return abbreviateHome(path, home());

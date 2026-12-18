@@ -1,6 +1,5 @@
 use super::common::*;
-use crate::core::agents::scan::AgentEntryKind;
-use crate::core::agents::{paths as agent_paths, service as agent_service};
+use crate::core::agents::paths as agent_paths;
 use crate::core::content_identity::content_hash;
 use crate::core::deploy::common::BACKUP_PREFIX;
 use crate::core::deploy::{baseline, service as deploy_service};
@@ -162,37 +161,6 @@ fn agent_scan_only_returns_unmanaged_physical_skill_folders_and_ignores_links() 
     assert_eq!(discovery.sources[0].status, "ready");
     assert_eq!(discovery.sources[0].path, agent_paths::display(&env.root));
 
-    let snapshot =
-        agent_service::directory_snapshot(&env.store, &env.repo, &env.home, AGENT).unwrap();
-    let entry = |name: &str| {
-        snapshot
-            .entries
-            .iter()
-            .find(|entry| entry.name == name)
-            .unwrap()
-    };
-    assert_eq!(entry("physical").kind, AgentEntryKind::Skill);
-    assert!(!entry("physical").managed);
-    assert_eq!(entry("managed").kind, AgentEntryKind::Skill);
-    assert!(entry("managed").managed);
-    assert_eq!(entry("dangling").kind, AgentEntryKind::DanglingLink);
-    assert!(!entry("external").managed);
-    assert!(!entry("library-link").managed);
-    if fs::canonicalize(env.root.join("external")).is_ok() {
-        assert_eq!(entry("external").kind, AgentEntryKind::ExternalLink);
-        assert_eq!(entry("library-link").kind, AgentEntryKind::LibraryLink);
-    } else {
-        // A virtualized volume can hide junction targets from the process.
-        assert_eq!(entry("external").kind, AgentEntryKind::DanglingLink);
-        assert_eq!(entry("library-link").kind, AgentEntryKind::DanglingLink);
-    }
-    assert!(
-        snapshot
-            .entries
-            .iter()
-            .all(|entry| entry.name != "ordinary")
-    );
-    assert!(snapshot.entries.iter().all(|entry| entry.name != "invalid"));
     assert!(
         discovery
             .candidates

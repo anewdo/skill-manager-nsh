@@ -1,24 +1,26 @@
 import { nativeModule } from "nsh";
 import type {
-  AgentDirectorySnapshot,
+  AgentAdapter,
+  AgentDeleteResult,
+  AgentDeploymentRecord,
   AgentDraft,
   AgentPatch,
-  AgentSkillPreview,
-  AgentSummary,
-  AgentWriteResult,
+  AgentRecord,
+  AgentUpdateResult,
+  ConnectivityCheck,
+  DownloadedSource,
   DeploymentDrawer,
   DeployMode,
-  DownloadedSource,
-  SkillDeploymentSummary,
-  LocalDiscovery,
-  ConnectivityCheck,
   InstalledSkill,
-  SkillDescription,
-  SkillDetail,
+  LocalDiscovery,
   OperationEvent,
   OperationSnapshot,
+  PathInfo,
+  PendingInspection,
   Settings,
-  SettingsPatch,
+  SkillDeploymentSummary,
+  SkillDescription,
+  SkillDetail,
   SkillSource,
   UpdateConflictPolicy,
   UrlDiscovery,
@@ -44,17 +46,6 @@ interface NativeModules {
     operationSnapshot(id: string): unknown;
     cancelOperation(id: string): unknown;
     subscribeOperations(onEvent: (value: OperationEvent) => void): Promise<void>;
-    getSettings(): Promise<unknown>;
-    updateSettings(patch: unknown): Promise<unknown>;
-    listAgents(): Promise<unknown>;
-    agentDirectory(agentKey: string): Promise<unknown>;
-    agentSkillPreview(agentKey: string, entryPath: string): Promise<unknown>;
-    setAgentVisible(agentKey: string, visible: boolean): Promise<unknown>;
-    setAgentOrder(agentKeys: string[]): Promise<unknown>;
-    chooseAgentDirectory(): Promise<unknown>;
-    createAgent(draft: unknown): Promise<unknown>;
-    updateAgent(agentKey: string, patch: unknown): Promise<unknown>;
-    deleteAgent(agentKey: string): Promise<unknown>;
     deploymentDrawer(agentKey: string): Promise<unknown>;
     setSkillDeployment(
       agentKey: string,
@@ -64,7 +55,6 @@ interface NativeModules {
     ): unknown;
     deploymentSummary(): Promise<unknown>;
     dataDirectory(): Promise<unknown>;
-    homeDirectory(): Promise<unknown>;
     listSkills(): Promise<unknown>;
     skillDescriptions(): Promise<unknown>;
     skillDetail(id: string): Promise<unknown>;
@@ -81,9 +71,28 @@ interface NativeModules {
     download(source: unknown): Promise<unknown>;
     release(id: string): Promise<void>;
   };
+  FsNative: {
+    inspectPaths(paths: string[]): Promise<unknown>;
+    listDirectory(path: string): Promise<unknown>;
+    readTextFile(path: string, maxBytes: number): Promise<string>;
+  };
+  StoreNative: {
+    agentRecords(): Promise<unknown>;
+    deploymentsForRoot(root: string): Promise<unknown>;
+    getSettings(): Promise<unknown>;
+    saveSettings(settings: unknown): Promise<unknown>;
+  };
+  AgentsNative: {
+    adapters(): Promise<unknown>;
+    inspectPending(agentKeys: string[]): Promise<unknown>;
+    chooseDirectory(): Promise<unknown>;
+    create(draft: unknown): Promise<unknown>;
+    update(agentKey: string, patch: unknown): Promise<unknown>;
+    delete(agentKey: string): Promise<unknown>;
+  };
 }
 
-const { AppNative, HttpNative, SourcesNative } =
+const { AppNative, HttpNative, SourcesNative, FsNative, StoreNative, AgentsNative } =
   nativeModule<NativeModules>("skills-manager-nsh/native");
 
 export async function discoverUrlImport(input: string): Promise<UrlDiscovery> {
@@ -157,6 +166,67 @@ export async function releaseDownload(id: string): Promise<void> {
   await SourcesNative.release(id);
 }
 
+/** Inspects paths without following links, including Windows junction detection. */
+export async function inspectPaths(paths: string[]): Promise<PathInfo[]> {
+  return await FsNative.inspectPaths(paths) as PathInfo[];
+}
+
+/** Lists one directory's entry names, sorted. */
+export async function listDirectory(path: string): Promise<string[]> {
+  return await FsNative.listDirectory(path) as string[];
+}
+
+/** Reads a UTF-8 text file within a byte limit. */
+export async function readTextFile(path: string, maxBytes: number): Promise<string> {
+  return await FsNative.readTextFile(path, maxBytes);
+}
+
+export async function agentRecords(): Promise<AgentRecord[]> {
+  return await StoreNative.agentRecords() as AgentRecord[];
+}
+
+export async function deploymentsForRoot(root: string): Promise<AgentDeploymentRecord[]> {
+  return await StoreNative.deploymentsForRoot(root) as AgentDeploymentRecord[];
+}
+
+export async function getSettings(): Promise<Settings> {
+  return await StoreNative.getSettings() as Settings;
+}
+
+export async function saveSettings(settings: Settings): Promise<Settings> {
+  return await StoreNative.saveSettings(settings) as Settings;
+}
+
+export async function agentAdapters(): Promise<AgentAdapter[]> {
+  return await AgentsNative.adapters() as AgentAdapter[];
+}
+
+export async function inspectPending(
+  agentKeys: string[],
+): Promise<Record<string, PendingInspection>> {
+  return await AgentsNative.inspectPending(agentKeys) as Record<string, PendingInspection>;
+}
+
+/** Opens the platform directory picker; null means the user cancelled. */
+export async function chooseAgentDirectory(): Promise<string | null> {
+  return await AgentsNative.chooseDirectory() as string | null;
+}
+
+export async function createAgent(draft: AgentDraft): Promise<AgentRecord> {
+  return await AgentsNative.create(draft) as AgentRecord;
+}
+
+export async function updateAgent(
+  agentKey: string,
+  patch: AgentPatch,
+): Promise<AgentUpdateResult> {
+  return await AgentsNative.update(agentKey, patch) as AgentUpdateResult;
+}
+
+export async function deleteAgent(agentKey: string): Promise<AgentDeleteResult> {
+  return await AgentsNative.delete(agentKey) as AgentDeleteResult;
+}
+
 export function installFromSource(
   source: SkillSource,
   label: { name: string; source: string },
@@ -180,58 +250,6 @@ export async function subscribeOperations(
   onEvent: (event: OperationEvent) => void,
 ): Promise<void> {
   return await AppNative.subscribeOperations(onEvent);
-}
-
-export async function getSettings(): Promise<Settings> {
-  return await AppNative.getSettings() as Settings;
-}
-
-export async function updateSettings(patch: SettingsPatch): Promise<Settings> {
-  return await AppNative.updateSettings(patch) as Settings;
-}
-
-export async function listAgents(): Promise<AgentSummary[]> {
-  return await AppNative.listAgents() as AgentSummary[];
-}
-
-export async function agentDirectory(agentKey: string): Promise<AgentDirectorySnapshot> {
-  return await AppNative.agentDirectory(agentKey) as AgentDirectorySnapshot;
-}
-
-export async function agentSkillPreview(
-  agentKey: string,
-  entryPath: string,
-): Promise<AgentSkillPreview> {
-  return await AppNative.agentSkillPreview(agentKey, entryPath) as AgentSkillPreview;
-}
-
-export async function setAgentVisible(agentKey: string, visible: boolean): Promise<AgentSummary[]> {
-  return await AppNative.setAgentVisible(agentKey, visible) as AgentSummary[];
-}
-
-/** Saves the order the Agents were dragged into and returns the reordered list. */
-export async function setAgentOrder(agentKeys: string[]): Promise<AgentSummary[]> {
-  return await AppNative.setAgentOrder(agentKeys) as AgentSummary[];
-}
-
-/** Opens the platform directory picker; null means the user cancelled. */
-export async function chooseAgentDirectory(): Promise<string | null> {
-  return await AppNative.chooseAgentDirectory() as string | null;
-}
-
-export async function createAgent(draft: AgentDraft): Promise<AgentSummary[]> {
-  return await AppNative.createAgent(draft) as AgentSummary[];
-}
-
-export async function updateAgent(
-  agentKey: string,
-  patch: AgentPatch,
-): Promise<AgentWriteResult> {
-  return await AppNative.updateAgent(agentKey, patch) as AgentWriteResult;
-}
-
-export async function deleteAgent(agentKey: string): Promise<AgentWriteResult> {
-  return await AppNative.deleteAgent(agentKey) as AgentWriteResult;
 }
 
 export async function deploymentDrawer(agentKey: string): Promise<DeploymentDrawer> {
@@ -258,11 +276,6 @@ export async function testConnectivity(): Promise<ConnectivityCheck[]> {
 
 export async function dataDirectory(): Promise<string> {
   return await AppNative.dataDirectory() as string;
-}
-
-/** The user's home directory, the one `~` stands for. */
-export async function homeDirectory(): Promise<string> {
-  return await AppNative.homeDirectory() as string;
 }
 
 export async function listSkills(): Promise<InstalledSkill[]> {

@@ -80,7 +80,7 @@ string_enum!(DeployMode, {
     Copy => "copy"
 });
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRecord {
     pub key: String,
     pub display_name: String,
@@ -115,7 +115,7 @@ pub struct DeployTargetRecord {
     pub project_path: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDeploymentRecord {
     pub skill_id: String,
     pub dir_name: String,
@@ -475,78 +475,6 @@ impl Default for Settings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct ProxyPatch {
-    #[serde(default)]
-    pub mode: Option<ProxyMode>,
-    #[serde(default)]
-    pub custom_url: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct GithubMirrorPatch {
-    #[serde(default)]
-    pub enabled: Option<bool>,
-    #[serde(default)]
-    pub url: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct SettingsPatch {
-    #[serde(default)]
-    pub language: Option<Language>,
-    #[serde(default)]
-    pub theme: Option<Theme>,
-    #[serde(default)]
-    pub proxy: Option<ProxyPatch>,
-    #[serde(default)]
-    pub github_mirror: Option<GithubMirrorPatch>,
-    #[serde(default)]
-    pub show_market_avatars: Option<bool>,
-    #[serde(default)]
-    pub deploy_mode: Option<DeployMode>,
-}
-
-impl SettingsPatch {
-    pub fn apply_to(self, current: &Settings) -> Settings {
-        let proxy = match self.proxy {
-            Some(patch) => ProxySettings {
-                mode: patch.mode.unwrap_or(current.proxy.mode),
-                custom_url: patch
-                    .custom_url
-                    .or_else(|| current.proxy.custom_url.clone()),
-            },
-            None => current.proxy.clone(),
-        };
-        let github_mirror = match self.github_mirror {
-            Some(patch) => GithubMirror {
-                enabled: patch.enabled.unwrap_or(current.github_mirror.enabled),
-                url: patch
-                    .url
-                    .unwrap_or_else(|| current.github_mirror.url.clone()),
-            },
-            None => current.github_mirror.clone(),
-        };
-        Settings {
-            language: self.language.unwrap_or(current.language),
-            theme: self.theme.unwrap_or(current.theme),
-            proxy,
-            github_mirror,
-            show_market_avatars: self
-                .show_market_avatars
-                .unwrap_or(current.show_market_avatars),
-            hidden_agents: current.hidden_agents.clone(),
-            agent_order: current.agent_order.clone(),
-            deploy_mode: self.deploy_mode.unwrap_or(current.deploy_mode),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CacheClearReport {
-    pub cleared_entries: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConnectivityCheck {
     pub target: String,
@@ -559,53 +487,8 @@ pub struct ConnectivityCheck {
 mod tests {
     use super::*;
 
-    fn patch(value: serde_json::Value) -> SettingsPatch {
-        serde_json::from_value(value).unwrap()
-    }
-
     #[test]
-    fn empty_patch_keeps_the_current_settings() {
-        let current = Settings::default();
-        assert_eq!(patch(serde_json::json!({})).apply_to(&current), current);
-    }
-
-    #[test]
-    fn partial_patches_merge_fields() {
-        let current = Settings {
-            language: Language::En,
-            theme: Theme::Dark,
-            proxy: ProxySettings {
-                mode: ProxyMode::Custom,
-                custom_url: Some("http://127.0.0.1:7897".to_string()),
-            },
-            ..Settings::default()
-        };
-
-        let merged = patch(serde_json::json!({ "theme": "light" })).apply_to(&current);
-        assert_eq!(merged.language, Language::En);
-        assert_eq!(merged.theme, Theme::Light);
-        assert_eq!(merged.proxy, current.proxy);
-    }
-
-    #[test]
-    fn avatars_are_shown_unless_the_patch_turns_them_off() {
-        let current = Settings::default();
-        assert!(current.show_market_avatars);
-
-        let merged = patch(serde_json::json!({ "show_market_avatars": false })).apply_to(&current);
-        assert!(!merged.show_market_avatars);
-        assert_eq!(
-            patch(serde_json::json!({ "theme": "dark" })).apply_to(&merged),
-            Settings {
-                theme: Theme::Dark,
-                show_market_avatars: false,
-                ..current
-            }
-        );
-    }
-
-    #[test]
-    fn older_saved_settings_take_defaults_and_deploy_mode_applies() {
+    fn older_saved_settings_take_defaults() {
         let saved = serde_json::from_value::<Settings>(serde_json::json!({
             "language": "en",
             "theme": "dark",
@@ -617,41 +500,28 @@ mod tests {
         assert!(saved.show_market_avatars);
         assert!(saved.hidden_agents.is_empty());
         assert_eq!(saved.deploy_mode, DeployMode::Link);
-
-        assert_eq!(
-            patch(serde_json::json!({ "deploy_mode": "copy" }))
-                .apply_to(&saved)
-                .deploy_mode,
-            DeployMode::Copy
-        );
-    }
-
-    #[test]
-    fn proxy_patch_keeps_the_previous_url_when_it_is_omitted() {
-        let current = Settings {
-            proxy: ProxySettings {
-                mode: ProxyMode::Custom,
-                custom_url: Some("http://127.0.0.1:7897".to_string()),
-            },
-            ..Settings::default()
-        };
-
-        let merged = patch(serde_json::json!({ "proxy": { "mode": "system" } })).apply_to(&current);
-        assert_eq!(merged.proxy.mode, ProxyMode::System);
-        assert_eq!(
-            merged.proxy.custom_url.as_deref(),
-            Some("http://127.0.0.1:7897")
-        );
     }
 
     #[test]
     fn unknown_enum_values_do_not_deserialize() {
         for value in [
-            serde_json::json!({ "language": "fr" }),
-            serde_json::json!({ "theme": "blue" }),
-            serde_json::json!({ "proxy": { "mode": "proxy" } }),
+            serde_json::json!({
+                "language": "fr",
+                "theme": "dark",
+                "proxy": { "mode": "system", "custom_url": null }
+            }),
+            serde_json::json!({
+                "language": "en",
+                "theme": "blue",
+                "proxy": { "mode": "system", "custom_url": null }
+            }),
+            serde_json::json!({
+                "language": "en",
+                "theme": "dark",
+                "proxy": { "mode": "proxy", "custom_url": null }
+            }),
         ] {
-            assert!(serde_json::from_value::<SettingsPatch>(value).is_err());
+            assert!(serde_json::from_value::<Settings>(value).is_err());
         }
     }
 }

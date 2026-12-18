@@ -1,6 +1,7 @@
 import { effect, signal } from "nsh";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
+import { tryNormalizeProxyUrl } from "../../lib/settings";
 import type {
   AppError,
   ConnectivityCheck,
@@ -117,8 +118,8 @@ export function createSettingsController(store: AppStore) {
       return false;
     }
     const saved = store.settings()?.proxy;
-    const normalized = url.includes("://") ? url : `http://${url}`;
-    if (saved?.mode === "custom" && saved.custom_url === normalized) {
+    const normalized = tryNormalizeProxyUrl(url);
+    if (normalized !== null && saved?.mode === "custom" && saved.custom_url === normalized) {
       return true;
     }
     return await persist({ proxy: { mode: "custom", custom_url: url } });

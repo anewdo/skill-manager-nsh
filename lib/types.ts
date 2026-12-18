@@ -204,6 +204,8 @@ export interface Settings {
   github_mirror: GithubMirrorSettings;
   show_market_avatars: boolean;
   hidden_agents: string[];
+  /** The user's Agent order; Agents left out follow in their default order. */
+  agent_order: string[];
   /** How new deployments are made; existing ones keep the mode they used. */
   deploy_mode: DeployMode;
 }
@@ -214,6 +216,8 @@ export interface SettingsPatch {
   proxy?: ProxyPatch;
   github_mirror?: GithubMirrorPatch;
   show_market_avatars?: boolean;
+  hidden_agents?: string[];
+  agent_order?: string[];
   deploy_mode?: DeployMode;
 }
 
@@ -323,6 +327,48 @@ export interface UrlDiscovery {
 
 export type DeployMode = "link" | "copy";
 
+/** A built-in Agent adapter from the native registry. */
+export interface AgentAdapter {
+  key: string;
+  display_name: string;
+  skills_dir: string;
+  detection_dir: string;
+  project_skills_dir: string;
+}
+
+/** What the native layer observes about one path without following links. */
+export interface PathInfo {
+  exists: boolean;
+  is_link: boolean;
+  is_dir: boolean;
+  is_file: boolean;
+  size: number | null;
+  link_target: string | null;
+  canonical: string | null;
+  dangling: boolean;
+  target_exists: boolean;
+  target_is_dir: boolean;
+  target_is_file: boolean;
+  target_size: number | null;
+  error: string | null;
+  link_error: string | null;
+  canonical_error: string | null;
+}
+
+/** Unfinished deployment state for one Agent. */
+export interface PendingInspection {
+  paused: boolean;
+  notes: string[];
+}
+
+/** One deployment record rooted at an Agent's Skills directory. */
+export interface AgentDeploymentRecord {
+  skill_id: string;
+  dir_name: string;
+  dir_key: string;
+  mode: DeployMode;
+}
+
 /** One built-in or custom Agent with detection and navigation display state. */
 export interface AgentSummary {
   key: string;
@@ -351,9 +397,22 @@ export interface ReleaseFailure {
   message: string;
 }
 
-/** A custom Agent write: the refreshed list, plus cleanups left for the user. */
-export interface AgentWriteResult {
-  agents: AgentSummary[];
+/** A stored custom Agent. */
+export interface AgentRecord {
+  key: string;
+  display_name: string;
+  global_skills_path: string;
+  project_skills_path: string | null;
+}
+
+/** An updated custom Agent, plus cleanups left for the user. */
+export interface AgentUpdateResult {
+  agent: AgentRecord;
+  warnings: ReleaseFailure[];
+}
+
+/** A deleted custom Agent, plus cleanups left for the user. */
+export interface AgentDeleteResult {
   warnings: ReleaseFailure[];
 }
 

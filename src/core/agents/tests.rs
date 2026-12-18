@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::paths::display;
 use super::registry;
-use super::{config, paths, service};
+use super::{config, paths};
 use crate::core::central_repo::CentralRepo;
 use crate::core::error::{ErrorCode, Result};
 use crate::core::model::{
@@ -74,120 +74,6 @@ fn directory_link(source: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(source, link)
 }
 
-fn sql_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\'', "''")
-}
-
-#[test]
-fn detection_reads_the_home_and_creates_nothing() {
-    let (_temp, _repo, store, home) = context();
-    fs::create_dir_all(home.join(".claude")).unwrap();
-
-    let agents = service::list(&store, &_repo, &home).unwrap();
-    let claude = agents
-        .iter()
-        .find(|agent| agent.key == "claude_code")
-        .unwrap();
-    let codex = agents.iter().find(|agent| agent.key == "codex").unwrap();
-
-    assert!(claude.detected);
-    assert!(claude.visible);
-    assert!(!codex.detected);
-    assert!(!codex.path_exists);
-    assert_eq!(codex.main_path, display(&home.join(".codex")));
-    assert_eq!(
-        codex.skills_path,
-        display(&home.join(".codex").join("skills"))
-    );
-
-    assert!(!home.join(".claude").join("skills").exists());
-    assert!(!home.join(".codex").exists());
-    assert!(agents.iter().all(|agent| agent.visible));
-    assert!(store.agent_records().unwrap().is_empty());
-}
-
-#[test]
-fn visibility_persists_without_touching_agent_records() {
-    let temp = TempDir::new();
-    let database = temp.path().join("app.db");
-    let home = temp.path().join("home");
-    fs::create_dir_all(&home).unwrap();
-
-    {
-        let store = Store::open_database(&database).unwrap();
-        service::set_visible(&store, "codex", false).unwrap();
-    }
-
-    let store = Store::open_database(&database).unwrap();
-    let repo = CentralRepo::new(temp.path().join("central"));
-    assert_eq!(store.settings().unwrap().hidden_agents, ["codex"]);
-    let agents = service::list(&store, &repo, &home).unwrap();
-    let codex = agents.iter().find(|agent| agent.key == "codex").unwrap();
-    assert!(!codex.visible);
-    assert!(!codex.detected);
-    assert!(store.agent_records().unwrap().is_empty());
-
-    service::set_visible(&store, "codex", true).unwrap();
-    assert!(store.settings().unwrap().hidden_agents.is_empty());
-}
-
-#[test]
-fn custom_agents_are_visible_and_manageable_by_default() {
-    let (temp, _repo, store, home) = context();
-    let global_skills = temp.path().join("custom-skills");
-    fs::create_dir_all(&global_skills).unwrap();
-    store
-        .execute_batch_for_test(&format!(
-            "INSERT INTO agents (key, display_name, global_skills_path, updated_at)
-             VALUES ('my_agent', 'My Agent', '{}', 1)",
-            sql_path(&global_skills)
-        ))
-        .unwrap();
-
-    let record = store.agent_record("my_agent").unwrap().unwrap();
-    assert_eq!(record.global_skills_path, display(&global_skills));
-    assert_eq!(record.project_skills_path, None);
-
-    let agents = service::list(&store, &_repo, &home).unwrap();
-    let custom = agents.iter().find(|agent| agent.key == "my_agent").unwrap();
-    assert!(custom.visible);
-    assert!(custom.detected);
-    assert!(custom.path_exists);
-    assert_eq!(custom.display_name, "My Agent");
-    assert_eq!(custom.main_path, display(&global_skills));
-    assert_eq!(custom.skills_path, display(&global_skills));
-}
-
-#[test]
-fn unknown_agents_are_rejected() {
-    let (_temp, repo, store, home) = context();
-
-    assert_eq!(
-        service::directory_snapshot(&store, &repo, &home, "missing")
-            .unwrap_err()
-            .code,
-        ErrorCode::NotFound
-    );
-    assert!(service::set_visible(&store, "missing", false).is_err());
-}
-
-#[test]
-fn missing_main_directory_is_an_empty_snapshot_without_creation() {
-    let (_temp, repo, store, home) = context();
-
-    let snapshot = service::directory_snapshot(&store, &repo, &home, "cursor").unwrap();
-
-    assert!(!snapshot.exists);
-    assert!(snapshot.entries.is_empty());
-    assert!(snapshot.error.is_none());
-    assert_eq!(
-        snapshot.root_path,
-        display(&home.join(".cursor").join("skills"))
-    );
-    assert!(!home.join(".cursor").exists());
-    assert!(!paths::normalize(&home.join(".cursor").join("skills")).exists());
-}
-
 fn draft(name: &str, global: &Path, project: Option<&str>) -> config::AgentDraft {
     config::AgentDraft {
         display_name: name.to_owned(),
@@ -223,29 +109,6 @@ fn assert_conflict(result: Result<AgentRecord>, reason: &str, agent: &str) {
     let details = details(&error);
     assert_eq!(details["reason"], reason, "{}", error.message);
     assert_eq!(details["agent"], agent, "{}", error.message);
-}
-
-#[test]
-fn built_in_agents_expose_their_project_workspace() {
-    let (_temp, _repo, store, home) = context();
-    let agents = service::list(&store, &_repo, &home).unwrap();
-    let claude = agents
-        .iter()
-        .find(|agent| agent.key == "claude_code")
-        .unwrap();
-    assert!(!claude.is_custom);
-    assert_eq!(
-        claude.project_skills_path.as_deref(),
-        Some(".claude/skills")
-    );
-    let antigravity = agents
-        .iter()
-        .find(|agent| agent.key == "antigravity")
-        .unwrap();
-    assert_eq!(
-        antigravity.project_skills_path.as_deref(),
-        Some(".agents/skills")
-    );
 }
 
 #[test]
@@ -370,18 +233,6 @@ fn create_saves_a_custom_agent_with_its_global_target() {
             project_skills_path: Some("my/skills".to_owned()),
         }
     );
-
-    let agent = service::list(&store, &repo, &home)
-        .unwrap()
-        .into_iter()
-        .find(|agent| agent.key == record.key)
-        .unwrap();
-    assert!(agent.is_custom);
-    assert!(agent.visible);
-    assert!(agent.detected);
-    assert_eq!(agent.display_name, "My Agent");
-    assert_eq!(agent.skills_path, display(&directory));
-    assert_eq!(agent.project_skills_path.as_deref(), Some("my/skills"));
 
     let targets = store.deploy_targets().unwrap();
     assert_eq!(targets.len(), 1);
@@ -530,12 +381,6 @@ fn a_linked_skills_directory_is_accepted() {
     let record = config::create(&store, &repo, &home, draft("Linked", &link, None)).unwrap();
 
     assert_eq!(record.global_skills_path, display(&link));
-    let agent = service::list(&store, &repo, &home)
-        .unwrap()
-        .into_iter()
-        .find(|agent| agent.key == record.key)
-        .unwrap();
-    assert!(agent.path_exists);
 }
 
 #[test]

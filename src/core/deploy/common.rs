@@ -84,7 +84,7 @@ pub struct SkillDeploymentSummary {
 }
 
 /// What a marker inspection found for one Agent.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PendingInspection {
     pub paused: bool,
     pub notes: Vec<String>,

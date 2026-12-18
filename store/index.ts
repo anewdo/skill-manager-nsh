@@ -1,7 +1,10 @@
 import { setColorScheme, signal, type Signal } from "nsh";
 import type { ToastMessage, ToastTone } from "../components/ui";
+import { computeAgentSummaries, loadAgentAdapters } from "../lib/agents";
 import * as api from "../lib/api";
-import { conflictSkillId, describeError, toAppError } from "../lib/errors";
+import { appError, conflictSkillId, describeError, toAppError } from "../lib/errors";
+import { homeDirectory } from "../lib/paths";
+import { normalizeSettingsPatch } from "../lib/settings";
 import { translate, type MessageKey, type MessageParams } from "../i18n";
 import { reconcileSelection } from "./agents";
 import type {
@@ -116,6 +119,7 @@ export function createAppStore(): AppStore {
   let skillsRequest = 0;
   let agentsRequest = 0;
   let settingsQueue: Promise<unknown> = Promise.resolve();
+  let settingsReady: Promise<void> | null = null;
   let agentVisibilityQueue: Promise<unknown> = Promise.resolve();
 
   const text: TextFn = (key, params) =>
@@ -243,7 +247,28 @@ export function createAppStore(): AppStore {
   async function refreshAgents(): Promise<void> {
     const request = ++agentsRequest;
     try {
-      const list = await api.listAgents();
+      if (settings() === null && settingsReady !== null) {
+        await settingsReady;
+      }
+      const current = settings();
+      if (current === null) {
+        throw settingsError() ?? appError("INTERNAL", "settings are unavailable");
+      }
+      const adapters = await loadAgentAdapters();
+      const records = await api.agentRecords();
+      const builtinKeys = new Set(adapters.map((adapter) => adapter.key));
+      const keys = [
+        ...adapters.map((adapter) => adapter.key),
+        ...records.filter((record) => !builtinKeys.has(record.key)).map((record) => record.key),
+      ];
+      const pending = await api.inspectPending(keys);
+      const list = await computeAgentSummaries({
+        adapters,
+        records,
+        settings: current,
+        home: homeDirectory(),
+        pending,
+      });
       if (request !== agentsRequest) {
         return;
       }
@@ -272,10 +297,25 @@ export function createAppStore(): AppStore {
     const pending = new Set(agentVisibilityPending());
     pending.add(key);
     agentVisibilityPending.set(pending);
-    const request = agentVisibilityQueue.then(() => api.setAgentVisible(key, visible));
+    const request = agentVisibilityQueue.then(async () => {
+      if (!agents().some((agent) => agent.key === key)) {
+        throw appError("NOT_FOUND", `unknown agent: ${key}`);
+      }
+      const current = settings();
+      if (current === null) {
+        throw appError("INTERNAL", "settings are unavailable");
+      }
+      const hidden = current.hidden_agents.filter((item) => item !== key);
+      if (!visible) {
+        hidden.push(key);
+        hidden.sort();
+      }
+      await saveSettings({ hidden_agents: hidden });
+      await refreshAgents();
+    });
     agentVisibilityQueue = request.catch(() => undefined);
     try {
-      applyAgents(await request);
+      await request;
     } catch (error) {
       notifyFailure("agents.visibilityFailed", error);
     } finally {
@@ -296,7 +336,18 @@ export function createAppStore(): AppStore {
       ),
     );
     try {
-      applyAgents(await api.setAgentOrder(keys));
+      const known = new Set(agents().map((agent) => agent.key));
+      const order: string[] = [];
+      for (const key of keys) {
+        if (!known.has(key)) {
+          throw appError("NOT_FOUND", `unknown agent: ${key}`);
+        }
+        if (!order.includes(key)) {
+          order.push(key);
+        }
+      }
+      await saveSettings({ agent_order: order });
+      await refreshAgents();
     } catch (error) {
       notifyFailure("agents.orderFailed", error);
       await refreshAgents();
@@ -304,18 +355,19 @@ export function createAppStore(): AppStore {
   }
 
   async function createAgent(draft: AgentDraft): Promise<void> {
-    applyAgents(await api.createAgent(draft));
+    await api.createAgent(draft);
+    await refreshAgents();
   }
 
   async function updateAgent(key: string, patch: AgentPatch): Promise<void> {
     const result = await api.updateAgent(key, patch);
-    applyAgents(result.agents);
+    await refreshAgents();
     reportReleaseFailures(result.warnings);
   }
 
   async function deleteAgent(key: string): Promise<void> {
     const result = await api.deleteAgent(key);
-    applyAgents(result.agents);
+    await refreshAgents();
     reportReleaseFailures(result.warnings);
   }
 
@@ -366,7 +418,7 @@ export function createAppStore(): AppStore {
       syncError.set(toAppError(error));
     });
     downloads.start();
-    void loadSettings();
+    settingsReady = loadSettings();
     void refreshSkills();
     void refreshDescriptions();
     void refreshAgents();
@@ -381,13 +433,20 @@ export function createAppStore(): AppStore {
    * other with an older snapshot.
    */
   async function saveSettings(patch: SettingsPatch): Promise<Settings> {
-    const request = settingsQueue.then(() => api.updateSettings(patch));
+    const request = settingsQueue.then(async () => {
+      const current = settings();
+      if (current === null) {
+        throw appError("INTERNAL", "settings are unavailable");
+      }
+      const normalized = normalizeSettingsPatch(current, patch);
+      const value = await api.saveSettings(normalized);
+      settings.set(value);
+      settingsError.set(null);
+      setColorScheme(value.theme);
+      return value;
+    });
     settingsQueue = request.catch(() => undefined);
-    const value = await request;
-    settings.set(value);
-    settingsError.set(null);
-    setColorScheme(value.theme);
-    return value;
+    return await request;
   }
 
   function operation(id: string): OperationSnapshot | null {

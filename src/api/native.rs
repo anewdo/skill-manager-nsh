@@ -2,9 +2,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
-use serde_json::json;
 
-use crate::core::agents::{config, paths, service};
+use crate::core::agents::paths;
 use crate::core::central_repo::CentralRepo;
 use crate::core::deploy;
 use crate::core::error::{AppError, Result};
@@ -12,11 +11,10 @@ use crate::core::library;
 use crate::core::local_import::session::LocalImports;
 use crate::core::log;
 use crate::core::model::{
-    DeployMode, InstalledSkill, OperationEvent, OperationKind, OperationLabel, Settings,
-    SettingsPatch, SkillSource, UpdateConflictPolicy,
+    DeployMode, InstalledSkill, OperationEvent, OperationKind, OperationLabel, SkillSource,
+    UpdateConflictPolicy,
 };
 use crate::core::operations::OperationQueue;
-use crate::core::settings;
 use crate::core::store::Store;
 use crate::core::url_import::session::UrlImports;
 
@@ -283,180 +281,6 @@ impl AppNative {
         }
     }
 
-    /// Reads the persisted application settings.
-    pub async fn get_settings() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| {
-            let settings: Settings = app_state()?.store.settings()?;
-            Ok(settings)
-        })
-        .await
-    }
-
-    /// Applies a partial settings patch and returns the persisted settings.
-    pub async fn update_settings(patch: JsonValue) -> std::result::Result<JsonValue, JsError> {
-        let patch: SettingsPatch = serde_json::from_value(patch).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid settings patch: {error}"
-            )))
-        })?;
-        run_json(move || settings::update(&app_state()?.store, patch)).await
-    }
-
-    /// Lists built-in and custom Agents with detection and display preferences.
-    pub async fn list_agents() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| {
-            let state = app_state()?;
-            service::list(&state.store, &state.repo, &paths::home_directory()?)
-        })
-        .await
-    }
-
-    /// Reads one Agent's main Skills directory without modifying it.
-    pub async fn agent_directory(agent_key: String) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
-            let state = app_state()?;
-            service::directory_snapshot(
-                &state.store,
-                &state.repo,
-                &paths::home_directory()?,
-                &agent_key,
-            )
-        })
-        .await
-    }
-
-    /// Reads the SKILL.md of one observed directory entry for an explicit preview.
-    pub async fn agent_skill_preview(
-        agent_key: String,
-        entry_path: String,
-    ) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
-            let state = app_state()?;
-            service::skill_preview(
-                &state.store,
-                &paths::home_directory()?,
-                &agent_key,
-                &entry_path,
-            )
-        })
-        .await
-    }
-
-    /// Persists whether an Agent appears in the navigation and returns the refreshed list.
-    pub async fn set_agent_visible(
-        agent_key: String,
-        visible: bool,
-    ) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
-            let state = app_state()?;
-            service::set_visible(&state.store, &agent_key, visible)?;
-            service::list(&state.store, &state.repo, &paths::home_directory()?)
-        })
-        .await
-    }
-
-    /// Persists the order the Agents were dragged into and returns the refreshed list.
-    pub async fn set_agent_order(
-        agent_keys: Vec<String>,
-    ) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
-            let state = app_state()?;
-            service::set_order(&state.store, agent_keys)?;
-            service::list(&state.store, &state.repo, &paths::home_directory()?)
-        })
-        .await
-    }
-
-    /// Opens the platform directory picker for a custom Agent's Skills directory.
-    /// The picker only reaches existing directories; an empty answer means the
-    /// user cancelled, and the field keeps what it showed.
-    pub async fn choose_agent_directory() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| {
-            Ok(rfd::FileDialog::new()
-                .pick_folder()
-                .map(|path| paths::display(&path)))
-        })
-        .await
-    }
-
-    /// Creates a custom Agent on the maintenance lane and returns the refreshed list.
-    pub async fn create_agent(draft: JsonValue) -> std::result::Result<JsonValue, JsError> {
-        let draft: config::AgentDraft = serde_json::from_value(draft).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid agent draft: {error}"
-            )))
-        })?;
-        run_json(move || {
-            let state = app_state()?;
-            let home = paths::home_directory()?;
-            let job_state = state.clone();
-            let job_home = home.clone();
-            operations().run_in_maintenance(move || {
-                config::create(&job_state.store, &job_state.repo, &job_home, draft)
-            })?;
-            service::list(&state.store, &state.repo, &home)
-        })
-        .await
-    }
-
-    /// Applies a patch to a custom Agent and returns the refreshed list.
-    ///
-    /// The old Skills directory is released after the record moves; a site that
-    /// could not be cleaned up comes back as a warning for the user to handle.
-    pub async fn update_agent(
-        agent_key: String,
-        patch: JsonValue,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let patch: config::AgentPatch = serde_json::from_value(patch).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid agent patch: {error}"
-            )))
-        })?;
-        run_json(move || {
-            let state = app_state()?;
-            let home = paths::home_directory()?;
-            let job_state = state.clone();
-            let job_home = home.clone();
-            let job_key = agent_key.clone();
-            let warnings = operations().run_local(move |context| {
-                let (_, release) = config::update(
-                    &job_state.store,
-                    &job_state.repo,
-                    &job_home,
-                    &job_key,
-                    patch,
-                )?;
-                if release.changed {
-                    context.deployment_changed();
-                }
-                Ok(release.failures)
-            })?;
-            let agents = service::list(&state.store, &state.repo, &home)?;
-            Ok(json!({ "agents": agents, "warnings": warnings }))
-        })
-        .await
-    }
-
-    /// Removes a custom Agent and returns the refreshed list.
-    pub async fn delete_agent(agent_key: String) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
-            let state = app_state()?;
-            let home = paths::home_directory()?;
-            let job_state = state.clone();
-            let job_key = agent_key.clone();
-            let warnings = operations().run_local(move |context| {
-                let release = config::delete(&job_state.store, &job_state.repo, &job_key)?;
-                if release.changed {
-                    context.deployment_changed();
-                }
-                Ok(release.failures)
-            })?;
-            let agents = service::list(&state.store, &state.repo, &home)?;
-            Ok(json!({ "agents": agents, "warnings": warnings }))
-        })
-        .await
-    }
-
     /// The library as the deployment drawer shows it for one Agent.
     pub async fn deployment_drawer(agent_key: String) -> std::result::Result<JsonValue, JsError> {
         run_json(move || {
@@ -509,14 +333,6 @@ impl AppNative {
     /// Returns the absolute data directory owned by this application.
     pub async fn data_directory() -> std::result::Result<JsonValue, JsError> {
         run_json(|| Ok(app_state()?.repo.root().display().to_string())).await
-    }
-
-    /// Returns the user's home directory, the one `~` stands for.
-    ///
-    /// It comes from the platform rather than the data directory, so moving the
-    /// data directory never changes what a path is abbreviated against.
-    pub async fn home_directory() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| Ok(paths::display(&paths::home_directory()?))).await
     }
 
     /// Lists every Skill in the library.

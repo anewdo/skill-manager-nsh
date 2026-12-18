@@ -8,4 +8,7 @@ fn native(registry: &mut Registry) {
     registry.module::<api::native::AppNative>();
     registry.module::<api::http::HttpNative>();
     registry.module::<api::sources::SourcesNative>();
+    registry.module::<api::fs::FsNative>();
+    registry.module::<api::store::StoreNative>();
+    registry.module::<api::agents::AgentsNative>();
 }

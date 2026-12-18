@@ -34,17 +34,6 @@ pub fn build_client(proxy: &ProxySettings, timeout: Duration) -> Result<Client> 
     builder.build().map_err(AppError::internal)
 }
 
-/// Validates the proxy settings and stores the custom URL with an explicit scheme.
-pub fn normalize_proxy(proxy: &ProxySettings) -> Result<ProxySettings> {
-    let Some(custom_url) = custom_proxy_url(proxy)? else {
-        return Ok(proxy.clone());
-    };
-    Ok(ProxySettings {
-        mode: proxy.mode,
-        custom_url: Some(custom_url),
-    })
-}
-
 /// Fetches a URL through the configured proxy and returns its UTF-8 body.
 pub fn get_text(
     proxy: &ProxySettings,

@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, signal, type Signal, untracked } from "nsh";
 import * as api from "../../lib/api";
-import { toAppError } from "../../lib/errors";
+import { previewAgentSkill, scanAgentDirectory } from "../../lib/agents";
+import { appError, toAppError } from "../../lib/errors";
 import type {
   AgentDirectoryEntry,
   AgentDirectorySnapshot,
@@ -75,6 +76,14 @@ export function createAgentsController(store: AppStore) {
   const previewLoading = signal(false);
   const previewError = signal<AppError | null>(null);
   let previewSequence = 0;
+  let dataDir: string | null = null;
+
+  async function resolveDataDir(): Promise<string> {
+    if (dataDir === null) {
+      dataDir = await api.dataDirectory();
+    }
+    return dataDir;
+  }
 
   const drawerOpen = signal(false);
   const drawerKey = signal<string | null>(null);
@@ -133,7 +142,15 @@ export function createAgentsController(store: AppStore) {
     sequences.set(key, request);
     setKeyActive(scanning, key, true);
     try {
-      const result = await api.agentDirectory(key);
+      const target = agentByKey(store.agents(), key);
+      if (target === null) {
+        throw appError("NOT_FOUND", `unknown agent: ${key}`);
+      }
+      const result = await scanAgentDirectory({
+        agent: target,
+        skills: store.skills(),
+        dataDir: await resolveDataDir(),
+      });
       if (sequences.get(key) === request) {
         scans.set(applySnapshot(scans(), result));
       }
@@ -462,7 +479,11 @@ export function createAgentsController(store: AppStore) {
     previewError.set(null);
     previewLoading.set(true);
     try {
-      const result = await api.agentSkillPreview(key, entry.path);
+      const target = agentByKey(store.agents(), key);
+      if (target === null) {
+        throw appError("NOT_FOUND", `unknown agent: ${key}`);
+      }
+      const result = await previewAgentSkill({ agent: target, entryPath: entry.path });
       if (request === previewSequence) {
         preview.set(result);
       }
