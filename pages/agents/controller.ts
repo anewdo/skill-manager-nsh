@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, signal, type Signal, untracked } from "nsh";
 import * as api from "../../lib/api";
 import { previewAgentSkill, scanAgentDirectory } from "../../lib/agents";
+import { loadDeploymentDrawer } from "../../lib/deploy";
 import { appError, toAppError } from "../../lib/errors";
 import type {
   AgentDirectoryEntry,
@@ -183,7 +184,14 @@ export function createAgentsController(store: AppStore) {
     drawerSequences.set(key, request);
     setKeyActive(drawerLoading, key, true);
     try {
-      const result = await api.deploymentDrawer(key);
+      const target = agentByKey(store.agents(), key);
+      if (target === null) {
+        throw appError("NOT_FOUND", `unknown agent: ${key}`);
+      }
+      const result = await loadDeploymentDrawer({
+        agent: target,
+        dataDir: await resolveDataDir(),
+      });
       if (drawerSequences.get(key) !== request) {
         return;
       }

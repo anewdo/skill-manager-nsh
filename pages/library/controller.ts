@@ -1,6 +1,7 @@
 import { computed, effect, signal } from "nsh";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
+import { loadSkillDetail } from "../../lib/library";
 import type { MessageKey } from "../../i18n";
 import type {
   AppError,
@@ -171,7 +172,7 @@ export function createLibraryController(store: AppStore) {
     detailLoading.set(true);
     detailError.set(null);
     try {
-      const result = await api.skillDetail(id);
+      const result = await loadSkillDetail(id);
       if (request === detailSequence) {
         detail.set(result);
       }

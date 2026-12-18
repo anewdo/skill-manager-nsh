@@ -8,19 +8,18 @@ import type {
   AgentRecord,
   AgentUpdateResult,
   ConnectivityCheck,
+  ContentSummary,
   DownloadedSource,
-  DeploymentDrawer,
   DeployMode,
   InstalledSkill,
   LocalDiscovery,
+  LocalState,
   OperationEvent,
   OperationSnapshot,
   PathInfo,
   PendingInspection,
   Settings,
-  SkillDeploymentSummary,
-  SkillDescription,
-  SkillDetail,
+  SkillDeploymentPair,
   SkillSource,
   UpdateConflictPolicy,
   UrlDiscovery,
@@ -46,18 +45,13 @@ interface NativeModules {
     operationSnapshot(id: string): unknown;
     cancelOperation(id: string): unknown;
     subscribeOperations(onEvent: (value: OperationEvent) => void): Promise<void>;
-    deploymentDrawer(agentKey: string): Promise<unknown>;
     setSkillDeployment(
       agentKey: string,
       skillId: string,
       enabled: boolean,
       mode: DeployMode,
     ): unknown;
-    deploymentSummary(): Promise<unknown>;
     dataDirectory(): Promise<unknown>;
-    listSkills(): Promise<unknown>;
-    skillDescriptions(): Promise<unknown>;
-    skillDetail(id: string): Promise<unknown>;
     renameSkill(id: string, newName: string): unknown;
     deleteSkills(ids: unknown, confirmModified: boolean): unknown;
     checkUpdates(ids: unknown): unknown;
@@ -75,8 +69,18 @@ interface NativeModules {
     inspectPaths(paths: string[]): Promise<unknown>;
     listDirectory(path: string): Promise<unknown>;
     readTextFile(path: string, maxBytes: number): Promise<string>;
+    contentSummary(path: string): Promise<unknown>;
   };
   StoreNative: {
+    skills(): Promise<unknown>;
+    skill(id: string): Promise<unknown>;
+    updateSkillLocalState(
+      id: string,
+      currentHash: string | null,
+      localState: LocalState,
+      updatedAt: number,
+    ): Promise<unknown>;
+    deploymentPairs(): Promise<unknown>;
     agentRecords(): Promise<unknown>;
     deploymentsForRoot(root: string): Promise<unknown>;
     getSettings(): Promise<unknown>;
@@ -181,6 +185,41 @@ export async function readTextFile(path: string, maxBytes: number): Promise<stri
   return await FsNative.readTextFile(path, maxBytes);
 }
 
+/** Computes a directory tree's content hash, file count and total bytes. */
+export async function contentSummary(path: string): Promise<ContentSummary> {
+  return await FsNative.contentSummary(path) as ContentSummary;
+}
+
+/** Returns every Skill record in listing order. */
+export async function storeSkills(): Promise<InstalledSkill[]> {
+  return await StoreNative.skills() as InstalledSkill[];
+}
+
+/** Reads one Skill record, or null when it does not exist. */
+export async function storeSkill(id: string): Promise<InstalledSkill | null> {
+  return await StoreNative.skill(id) as InstalledSkill | null;
+}
+
+/** Updates one Skill's observed local state and returns its record. */
+export async function updateSkillLocalState(
+  id: string,
+  currentHash: string | null,
+  localState: LocalState,
+  updatedAt: number,
+): Promise<InstalledSkill> {
+  return await StoreNative.updateSkillLocalState(
+    id,
+    currentHash,
+    localState,
+    updatedAt,
+  ) as InstalledSkill;
+}
+
+/** Returns every Skill and Agent pair recorded as deployed. */
+export async function deploymentPairs(): Promise<SkillDeploymentPair[]> {
+  return await StoreNative.deploymentPairs() as SkillDeploymentPair[];
+}
+
 export async function agentRecords(): Promise<AgentRecord[]> {
   return await StoreNative.agentRecords() as AgentRecord[];
 }
@@ -252,10 +291,6 @@ export async function subscribeOperations(
   return await AppNative.subscribeOperations(onEvent);
 }
 
-export async function deploymentDrawer(agentKey: string): Promise<DeploymentDrawer> {
-  return await AppNative.deploymentDrawer(agentKey) as DeploymentDrawer;
-}
-
 /** Queues one Skill deployment or retraction and returns its operation id. */
 export function setSkillDeployment(
   agentKey: string,
@@ -266,29 +301,12 @@ export function setSkillDeployment(
   return AppNative.setSkillDeployment(agentKey, skillId, enabled, mode) as string;
 }
 
-export async function deploymentSummary(): Promise<SkillDeploymentSummary[]> {
-  return await AppNative.deploymentSummary() as SkillDeploymentSummary[];
-}
-
 export async function testConnectivity(): Promise<ConnectivityCheck[]> {
   return await HttpNative.testConnectivity() as ConnectivityCheck[];
 }
 
 export async function dataDirectory(): Promise<string> {
   return await AppNative.dataDirectory() as string;
-}
-
-export async function listSkills(): Promise<InstalledSkill[]> {
-  return await AppNative.listSkills() as InstalledSkill[];
-}
-
-export async function skillDetail(id: string): Promise<SkillDetail> {
-  return await AppNative.skillDetail(id) as SkillDetail;
-}
-
-/** Every Skill's SKILL.md description; unreadable manifests come back null. */
-export async function skillDescriptions(): Promise<SkillDescription[]> {
-  return await AppNative.skillDescriptions() as SkillDescription[];
 }
 
 export function renameSkill(id: string, newName: string): string {

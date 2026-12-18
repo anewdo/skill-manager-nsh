@@ -350,9 +350,24 @@ export interface PathInfo {
   target_is_dir: boolean;
   target_is_file: boolean;
   target_size: number | null;
+  /** `stat` (following links) failed with an error other than NotFound. */
+  target_error: string | null;
   error: string | null;
   link_error: string | null;
   canonical_error: string | null;
+}
+
+/** A directory tree's content identity and size. */
+export interface ContentSummary {
+  hash: string;
+  file_count: number;
+  total_bytes: number;
+}
+
+/** One Skill and Agent pair recorded as deployed. */
+export interface SkillDeploymentPair {
+  skill_id: string;
+  agent_key: string;
 }
 
 /** Unfinished deployment state for one Agent. */

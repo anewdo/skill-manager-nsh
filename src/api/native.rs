@@ -11,8 +11,7 @@ use crate::core::library;
 use crate::core::local_import::session::LocalImports;
 use crate::core::log;
 use crate::core::model::{
-    DeployMode, InstalledSkill, OperationEvent, OperationKind, OperationLabel, SkillSource,
-    UpdateConflictPolicy,
+    DeployMode, OperationEvent, OperationKind, OperationLabel, SkillSource, UpdateConflictPolicy,
 };
 use crate::core::operations::OperationQueue;
 use crate::core::store::Store;
@@ -281,20 +280,6 @@ impl AppNative {
         }
     }
 
-    /// The library as the deployment drawer shows it for one Agent.
-    pub async fn deployment_drawer(agent_key: String) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
-            let state = app_state()?;
-            deploy::service::drawer(
-                &state.store,
-                &state.repo,
-                &paths::home_directory()?,
-                &agent_key,
-            )
-        })
-        .await
-    }
-
     /// Queues a Skill deployment or retraction on the local commit lane.
     pub fn set_skill_deployment(
         agent_key: String,
@@ -325,43 +310,9 @@ impl AppNative {
         to_json(operation)
     }
 
-    /// Which Agents each Skill is recorded as deployed to.
-    pub async fn deployment_summary() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| deploy::service::library_summary(&app_state()?.store)).await
-    }
-
     /// Returns the absolute data directory owned by this application.
     pub async fn data_directory() -> std::result::Result<JsonValue, JsError> {
         run_json(|| Ok(app_state()?.repo.root().display().to_string())).await
-    }
-
-    /// Lists every Skill in the library.
-    pub async fn list_skills() -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
-            let state = app_state()?;
-            let skills: Vec<InstalledSkill> =
-                library::inspect::list_skills(&state.repo, &state.store)?;
-            Ok(skills)
-        })
-        .await
-    }
-
-    /// Reads each Skill's SKILL.md description without inspecting its files.
-    pub async fn skill_descriptions() -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
-            let state = app_state()?;
-            library::inspect::skill_descriptions(&state.repo, &state.store)
-        })
-        .await
-    }
-
-    /// Reads one skill together with its locally observed Skill state.
-    pub async fn skill_detail(id: String) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
-            let state = app_state()?;
-            library::inspect::skill_detail(&state.repo, &state.store, &id)
-        })
-        .await
     }
 
     /// Queues a rename and returns its operation ID.

@@ -2,7 +2,9 @@ import { setColorScheme, signal, type Signal } from "nsh";
 import type { ToastMessage, ToastTone } from "../components/ui";
 import { computeAgentSummaries, loadAgentAdapters } from "../lib/agents";
 import * as api from "../lib/api";
+import { loadDeploymentSummary } from "../lib/deploy";
 import { appError, conflictSkillId, describeError, toAppError } from "../lib/errors";
+import { loadSkillDescriptions, loadSkills } from "../lib/library";
 import { homeDirectory } from "../lib/paths";
 import { normalizeSettingsPatch } from "../lib/settings";
 import { translate, type MessageKey, type MessageParams } from "../i18n";
@@ -13,7 +15,6 @@ import type {
   AgentSummary,
   AppError,
   DeploymentAgent,
-  SkillDeploymentSummary,
   InstalledSkill,
   InstallResult,
   OperationEvent,
@@ -201,7 +202,7 @@ export function createAppStore(): AppStore {
   async function refreshSkills(): Promise<void> {
     const request = ++skillsRequest;
     try {
-      const list = await api.listSkills();
+      const list = await loadSkills();
       if (request !== skillsRequest) {
         return;
       }
@@ -218,7 +219,7 @@ export function createAppStore(): AppStore {
   /** Reads every Skill's SKILL.md description; a failure leaves the last ones in place. */
   async function refreshDescriptions(): Promise<void> {
     try {
-      const list = await api.skillDescriptions();
+      const list = await loadSkillDescriptions();
       const bySkill: Record<string, string> = {};
       for (const item of list) {
         if (item.description !== null) {
@@ -233,7 +234,7 @@ export function createAppStore(): AppStore {
 
   async function refreshDeployments(): Promise<void> {
     try {
-      const list: SkillDeploymentSummary[] = await api.deploymentSummary();
+      const list = await loadDeploymentSummary();
       const bySkill: Record<string, DeploymentAgent[]> = {};
       for (const summary of list) {
         bySkill[summary.skill_id] = summary.agents;

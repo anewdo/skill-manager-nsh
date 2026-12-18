@@ -72,7 +72,7 @@ pub fn read_target(link: &Path) -> Option<String> {
     target_of(link).ok().map(|target| paths::display(&target))
 }
 
-fn target_of(link: &Path) -> Result<std::path::PathBuf> {
+pub(crate) fn target_of(link: &Path) -> Result<std::path::PathBuf> {
     #[cfg(windows)]
     {
         match junction::get_target(link) {

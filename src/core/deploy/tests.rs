@@ -5,7 +5,6 @@ use std::thread;
 
 use super::authorize::EntryState;
 use super::baseline;
-use super::common::CandidateState;
 use super::service;
 use crate::core::agents::common::is_link;
 use crate::core::agents::paths;
@@ -294,8 +293,6 @@ fn a_skill_can_override_the_default_deployment_mode() {
     assert!(!is_link(
         &fs::symlink_metadata(env.root.join("demo")).unwrap()
     ));
-    let drawer = service::drawer(&env.store, &env.repo, &env.home, &env.agent).unwrap();
-    assert_eq!(drawer.candidates[0].mode, Some(DeployMode::Copy));
 }
 
 #[test]
@@ -394,36 +391,6 @@ fn a_database_failure_removes_the_new_copy_and_keeps_no_marker() {
 }
 
 #[test]
-fn the_drawer_reports_deployed_available_and_blocked_entries() {
-    let env = env(DeployMode::Link);
-    add_skill(&env, "one", "taken");
-    add_skill(&env, "two", "free");
-    add_skill(&env, "three", "open");
-    add_skill(&env, "four", "blocked-file");
-    deploy(&env, "one", true).unwrap();
-    fs::create_dir_all(env.root.join("free")).unwrap();
-    fs::write(env.root.join("free/keep.txt"), b"mine").unwrap();
-    fs::write(env.root.join("blocked-file"), b"mine").unwrap();
-
-    let drawer = service::drawer(&env.store, &env.repo, &env.home, &env.agent).unwrap();
-    assert!(!drawer.paused);
-    let by_id = |id: &str| {
-        drawer
-            .candidates
-            .iter()
-            .find(|candidate| candidate.skill_id == id)
-            .unwrap()
-    };
-    assert_eq!(by_id("one").state, CandidateState::Deployed);
-    assert_eq!(by_id("two").state, CandidateState::Blocked);
-    assert_eq!(by_id("two").reason.as_deref(), Some("name_conflict"));
-    assert_eq!(by_id("three").state, CandidateState::Available);
-    assert_eq!(by_id("four").state, CandidateState::Blocked);
-    assert_eq!(by_id("four").reason.as_deref(), Some("file_conflict"));
-    assert!(deployment_record(&env, "three").is_none());
-}
-
-#[test]
 fn an_unrecorded_library_link_blocks_a_new_deployment_and_stays_untouched() {
     let env = env(DeployMode::Link);
     add_skill(&env, "one", "demo");
@@ -442,13 +409,6 @@ fn an_unrecorded_library_link_blocks_a_new_deployment_and_stays_untouched() {
             .unwrap()
             .is_empty()
     );
-    let drawer = service::drawer(&env.store, &env.repo, &env.home, &env.agent).unwrap();
-    let candidate = drawer
-        .candidates
-        .iter()
-        .find(|candidate| candidate.skill_id == "one")
-        .unwrap();
-    assert_eq!(candidate.state, CandidateState::Blocked);
 }
 
 #[test]
@@ -554,19 +514,6 @@ fn an_interrupted_copy_replacement_pauses_and_names_its_backup() {
     assert!(inspection.paused);
     assert!(inspection.notes[0].contains(&paths::display(&backup)));
     assert!(backup.join("SKILL.md").is_file());
-}
-
-#[test]
-fn the_library_summary_names_the_agents_a_skill_is_deployed_to() {
-    let env = env(DeployMode::Link);
-    add_skill(&env, "one", "demo");
-    deploy(&env, "one", true).unwrap();
-
-    let summary = service::library_summary(&env.store).unwrap();
-    assert_eq!(summary.len(), 1);
-    assert_eq!(summary[0].skill_id, "one");
-    assert_eq!(summary[0].agents[0].key, env.agent);
-    assert_eq!(summary[0].agents[0].display_name, "Test Agent");
 }
 
 #[test]

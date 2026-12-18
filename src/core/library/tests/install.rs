@@ -1,7 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::common::*;
-use crate::core::library::inspect::list_skills;
 use crate::core::library::install::{InstallOutcome, install_with_download};
 use crate::core::model::{OperationKind, OperationSnapshot, OperationState};
 use crate::core::operations::OperationQueue;
@@ -174,30 +173,6 @@ fn reinstalls_a_lineage_whose_local_files_were_deleted() {
     assert_eq!(store.skill(&restored.id).unwrap(), Some(restored.clone()));
     let content = fs::read_to_string(skill_path(&repo, "demo").join("SKILL.md")).unwrap();
     assert!(content.contains("restored"));
-}
-
-#[test]
-fn listing_reports_deleted_skills_as_missing() {
-    let (_temp, repo, store) = setup();
-    let existing = add_existing(
-        &repo,
-        &store,
-        "existing",
-        source("owner/repo"),
-        "demo",
-        "original",
-    );
-    fs::remove_dir_all(skill_path(&repo, "demo")).unwrap();
-
-    let skills = list_skills(&repo, &store).unwrap();
-
-    assert_eq!(skills.len(), 1);
-    assert_eq!(skills[0].local_state, LocalState::Missing);
-    assert_eq!(skills[0].current_hash, existing.current_hash);
-    assert_eq!(
-        store.skill("existing").unwrap().unwrap().local_state,
-        LocalState::Missing
-    );
 }
 
 #[test]

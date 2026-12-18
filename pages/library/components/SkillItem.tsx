@@ -64,19 +64,19 @@ function SkillBadges(props: { skill: InstalledSkill; text: TextFn }) {
 
 /** The Agents a Skill is deployed to, as their marks; the rest are counted. */
 function DeploymentIcons(props: { deployed: readonly DeploymentAgent[]; size?: number }) {
-  const shown = props.deployed.slice(0, MAX_DEPLOYED_ICONS);
-  const rest = props.deployed.length - shown.length;
+  const shown = () => props.deployed.slice(0, MAX_DEPLOYED_ICONS);
+  const rest = () => props.deployed.length - shown().length;
   return (
     <If when={props.deployed.length > 0}>
       {() => (
         <View class="flex-row items-center gap-1">
-          <Each of={shown} key={(agent) => agent.key}>
+          <Each of={shown()} key={(agent) => agent.key}>
             {(agent) => <AgentBrand agentKey={agent().key} size={props.size ?? 18} />}
           </Each>
-          <If when={rest > 0}>
+          <If when={rest() > 0}>
             {() => (
               <Label variant="caption" tone="muted">
-                {`+${rest}`}
+                {`+${rest()}`}
               </Label>
             )}
           </If>
@@ -90,7 +90,7 @@ function SkillActions(props: SkillItemProps) {
   // A deployed Skill can still update and be deleted: links follow the library,
   // copies are refreshed, and deleting retracts the deployments. Renaming would
   // break the recorded directory name.
-  const deployed = props.deployed.length > 0;
+  const deployed = () => props.deployed.length > 0;
   return (
     <View class="flex-row items-center gap-1">
       <If when={isUpdateAvailable(props.skill)}>
@@ -128,7 +128,7 @@ function SkillActions(props: SkillItemProps) {
       <IconButton
         icon="rename"
         label={props.text("library.rename")}
-        disabled={props.busy || deployed}
+        disabled={props.busy || deployed()}
         onPress={() => props.onRename(props.skill)}
         testID={`library-rename-${props.skill.display_name}`}
       />

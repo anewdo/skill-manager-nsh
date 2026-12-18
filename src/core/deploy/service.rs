@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,12 +10,11 @@ use uuid::Uuid;
 use super::authorize::{self, EntryState};
 use super::baseline;
 use super::common::{
-    BACKUP_PREFIX, CandidateState, DeploymentAgent, DeploymentCandidate, DeploymentDrawer,
-    DeploymentOutcome, PendingInspection, STAGING_PREFIX, SkillDeploymentSummary, library_dir_name,
+    BACKUP_PREFIX, DeploymentOutcome, PendingInspection, STAGING_PREFIX, library_dir_name,
 };
 use super::copy;
 use super::link;
-use crate::core::agents::{paths, registry, service as agent_service};
+use crate::core::agents::{paths, service as agent_service};
 use crate::core::central_repo::CentralRepo;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{
@@ -25,57 +23,6 @@ use crate::core::model::{
 };
 use crate::core::operations::OperationContext;
 use crate::core::store::Store;
-
-/// The library as the deployment drawer shows it, with what the target holds.
-pub fn drawer(
-    store: &Store,
-    repo: &CentralRepo,
-    home: &Path,
-    agent_key: &str,
-) -> Result<DeploymentDrawer> {
-    let agent = agent_service::resolve(store, agent_key, home)?;
-    let root = &agent.skills_path;
-    let inspection = inspect_pending(store, repo, agent_key)?;
-    let target = target_for_root(store, root)?;
-    let records: HashMap<String, DeploymentRecord> = match &target {
-        Some(target) => store
-            .deployment_records_for_target(&target.id)?
-            .into_iter()
-            .map(|record| (record.skill_id.clone(), record))
-            .collect(),
-        None => HashMap::new(),
-    };
-    let occupied: HashMap<String, String> = records
-        .values()
-        .map(|record| (record.dir_key.clone(), record.skill_id.clone()))
-        .collect();
-
-    let mut skills = store.list_skills()?;
-    skills.sort_by(|left, right| {
-        paths::name_key(&left.display_name)
-            .cmp(&paths::name_key(&right.display_name))
-            .then_with(|| left.display_name.cmp(&right.display_name))
-    });
-
-    let mut candidates = Vec::with_capacity(skills.len());
-    for skill in &skills {
-        candidates.push(candidate_for(
-            repo,
-            root,
-            skill,
-            records.get(&skill.id),
-            &occupied,
-        ));
-    }
-
-    Ok(DeploymentDrawer {
-        agent_key: agent.key,
-        root_path: paths::display(root),
-        paused: inspection.paused,
-        notes: inspection.notes,
-        candidates,
-    })
-}
 
 /// What one deployment write asks for: which Skill, on or off, and optionally
 /// the mode for this Skill instead of the saved default.
@@ -1215,118 +1162,6 @@ pub fn inspect_pending(
         }
     }
     Ok(inspection)
-}
-
-/// Which Agents each Skill is recorded as deployed to.
-pub fn library_summary(store: &Store) -> Result<Vec<SkillDeploymentSummary>> {
-    let custom: HashMap<String, String> = store
-        .agent_records()?
-        .into_iter()
-        .map(|record| (record.key, record.display_name))
-        .collect();
-    let mut grouped: Vec<SkillDeploymentSummary> = Vec::new();
-    for (skill_id, agent_key) in store.deployment_summary()? {
-        let display_name = registry::adapter(&agent_key)
-            .map(|adapter| adapter.display_name.to_owned())
-            .or_else(|| custom.get(&agent_key).cloned())
-            .unwrap_or_else(|| agent_key.clone());
-        let entry = SkillDeploymentSummary {
-            skill_id: skill_id.clone(),
-            agents: vec![DeploymentAgent {
-                key: agent_key,
-                display_name,
-            }],
-        };
-        match grouped.last_mut() {
-            Some(last) if last.skill_id == skill_id => last.agents.extend(entry.agents),
-            _ => grouped.push(entry),
-        }
-    }
-    Ok(grouped)
-}
-
-fn candidate_for(
-    repo: &CentralRepo,
-    root: &Path,
-    skill: &InstalledSkill,
-    record: Option<&DeploymentRecord>,
-    occupied: &HashMap<String, String>,
-) -> DeploymentCandidate {
-    let dir_name = record
-        .map(|record| record.dir_name.clone())
-        .unwrap_or_else(|| library_dir_name(&skill.root_relpath).to_owned());
-    let final_path = root.join(&dir_name);
-    let source = repo.skill_path(&skill.root_relpath);
-    let source_ok = source.as_ref().is_ok_and(|path| {
-        fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
-    });
-
-    if let Some(record) = record {
-        let detail = match &source {
-            Ok(source) => match (record.mode, authorize::classify(&final_path, Some(source))) {
-                (DeployMode::Link, EntryState::LinkToSkill) => None,
-                (DeployMode::Copy, EntryState::RealDirectory) => None,
-                (_, EntryState::Missing) => Some("deployment_missing".to_owned()),
-                (_, state) => Some(
-                    authorize::blocked_reason(&state)
-                        .1
-                        .unwrap_or_else(|| "entry_differs".to_owned()),
-                ),
-            },
-            Err(_) => Some("skill_files_missing".to_owned()),
-        };
-        return DeploymentCandidate {
-            skill_id: skill.id.clone(),
-            display_name: skill.display_name.clone(),
-            state: CandidateState::Deployed,
-            mode: Some(record.mode),
-            reason: None,
-            detail,
-        };
-    }
-    if !source_ok {
-        return DeploymentCandidate {
-            skill_id: skill.id.clone(),
-            display_name: skill.display_name.clone(),
-            state: CandidateState::Blocked,
-            mode: None,
-            reason: Some("skill_missing".to_owned()),
-            detail: source.ok().map(|path| paths::display(&path)),
-        };
-    }
-    let dir_key = paths::name_key(&dir_name);
-    if let Some(other) = occupied.get(&dir_key) {
-        return DeploymentCandidate {
-            skill_id: skill.id.clone(),
-            display_name: skill.display_name.clone(),
-            state: CandidateState::Blocked,
-            mode: None,
-            reason: Some("name_taken".to_owned()),
-            detail: Some(other.clone()),
-        };
-    }
-    let source = source.expect("a checked skill path");
-    match authorize::classify(&final_path, Some(&source)) {
-        EntryState::Missing => DeploymentCandidate {
-            skill_id: skill.id.clone(),
-            display_name: skill.display_name.clone(),
-            state: CandidateState::Available,
-            mode: None,
-            reason: None,
-            detail: None,
-        },
-        state => {
-            let (reason, detail) = authorize::blocked_reason(&state);
-            DeploymentCandidate {
-                skill_id: skill.id.clone(),
-                display_name: skill.display_name.clone(),
-                state: CandidateState::Blocked,
-                mode: None,
-                reason: Some(reason.to_owned()),
-                detail: detail.or_else(|| Some(paths::display(&final_path))),
-            }
-        }
-    }
 }
 
 pub(crate) fn target_for_root(store: &Store, root: &Path) -> Result<Option<DeployTargetRecord>> {

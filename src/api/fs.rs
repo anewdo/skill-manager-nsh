@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::api::native::{run_json, run_value};
 use crate::core::agents::common::is_link;
 use crate::core::agents::paths;
+use crate::core::deploy::link;
 use crate::core::error::{AppError, ErrorCode};
 
 /// Filesystem observations shared with the TSX layer.
@@ -39,6 +40,8 @@ pub struct PathInfo {
     pub target_is_file: bool,
     /// Size of the followed target, from `stat`.
     pub target_size: Option<u64>,
+    /// `fs::metadata` (following links) failed with an error other than NotFound.
+    pub target_error: Option<String>,
     pub error: Option<String>,
     pub link_error: Option<String>,
     pub canonical_error: Option<String>,
@@ -90,6 +93,11 @@ impl FsNative {
         })
         .await
     }
+
+    /// Computes a directory tree's content hash, file count and total bytes.
+    pub async fn content_summary(path: String) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || crate::core::content_identity::content_summary(Path::new(&path))).await
+    }
 }
 
 fn too_large(max_bytes: u64) -> AppError {
@@ -115,7 +123,7 @@ fn inspect(path: &Path) -> PathInfo {
     }
 
     if info.is_link {
-        match fs::read_link(path) {
+        match link::target_of(path) {
             Ok(target) => {
                 let resolved = if target.is_absolute() {
                     target
@@ -130,11 +138,15 @@ fn inspect(path: &Path) -> PathInfo {
         }
     }
 
-    if let Ok(metadata) = fs::metadata(path) {
-        info.target_exists = true;
-        info.target_is_dir = metadata.is_dir();
-        info.target_is_file = metadata.is_file();
-        info.target_size = Some(metadata.len());
+    match fs::metadata(path) {
+        Ok(metadata) => {
+            info.target_exists = true;
+            info.target_is_dir = metadata.is_dir();
+            info.target_is_file = metadata.is_file();
+            info.target_size = Some(metadata.len());
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => info.target_error = Some(error.to_string()),
     }
 
     match fs::canonicalize(path) {
