@@ -63,23 +63,23 @@ export interface ButtonProps {
 }
 
 export function Button(props: ButtonProps) {
-  const variant = props.variant ?? "secondary";
+  const variant = () => props.variant ?? "secondary";
   return (
     <BaseButton
-      class={cx(buttonBase, buttonVariantClass[variant], buttonSizeClass[props.size ?? "md"])}
+      class={cx(buttonBase, buttonVariantClass[variant()], buttonSizeClass[props.size ?? "md"])}
       disabled={props.disabled === true || props.busy === true}
       onPress={props.onPress}
       testID={props.testID}
     >
       <If when={props.busy === true}>
-        {() => <Spinner size={14} color={buttonIconColor[variant]} />}
+        {() => <Spinner size={14} color={buttonIconColor[variant()]} />}
       </If>
       <If when={props.busy === true ? undefined : props.icon}>
-        {(icon) => <Icon name={icon()} size={14} color={buttonIconColor[variant]} />}
+        {(icon) => <Icon name={icon()} size={14} color={buttonIconColor[variant()]} />}
       </If>
       <Label
         variant={props.size === "sm" ? "caption" : "body"}
-        tone={buttonTone[variant]}
+        tone={buttonTone[variant()]}
         class="font-medium"
       >
         {props.label}
@@ -153,24 +153,24 @@ const iconButtonColor: Record<IconButtonTone, IconColor> = {
 };
 
 export function IconButton(props: IconButtonProps) {
-  const size = props.size ?? "md";
-  const tone = props.tone ?? "default";
-  const color = iconButtonColor[tone];
+  const size = () => props.size ?? "md";
+  const tone = () => props.tone ?? "default";
+  const color = () => iconButtonColor[tone()];
   return (
     <BaseButton
-      class={iconButtonClass[tone][size]}
+      class={iconButtonClass[tone()][size()]}
       disabled={props.disabled === true || props.busy === true}
       onPress={props.onPress}
       accessibilityLabel={props.label}
       tooltip={<Tip text={props.label} />}
-      hitSlop={size === "sm" ? 4 : undefined}
+      hitSlop={size() === "sm" ? 4 : undefined}
       testID={props.testID}
     >
       <If
         when={props.busy === true}
-        else={<Icon name={props.icon} size={size === "sm" ? 14 : 16} color={color} />}
+        else={<Icon name={props.icon} size={size() === "sm" ? 14 : 16} color={color()} />}
       >
-        {() => <Spinner size={size === "sm" ? 12 : 14} color={color} />}
+        {() => <Spinner size={size() === "sm" ? 12 : 14} color={color()} />}
       </If>
     </BaseButton>
   );
