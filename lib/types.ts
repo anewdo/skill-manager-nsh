@@ -72,18 +72,19 @@ export interface OperationSnapshot {
 
 export type OperationLane = "transfer" | "maintenance";
 
-/** What a native job reports while it runs. */
+/** What a native primitive reports while its operation runs. */
 export type JobEvent =
-  | { type: "started"; lane: OperationLane }
   | { type: "progress"; progress: OperationProgress }
   | { type: "library-changed" }
   | { type: "deployment-changed" };
 
-/** The identity and event channel a native job receives from the queue. */
+/** The identity, cancellation and maintenance coordination for one operation. */
 export interface OperationJob {
   id: string;
   onEvent: (event: JobEvent) => void;
   isCancelRequested(): boolean;
+  /** Runs a formal write section exclusively with maintenance-lane operations. */
+  runInMaintenance<T>(task: () => Promise<T>): Promise<T>;
 }
 
 export interface SkillSource {

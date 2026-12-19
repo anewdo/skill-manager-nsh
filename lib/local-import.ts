@@ -501,6 +501,7 @@ export function createLocalImportSession(): LocalImportSession {
             cancellable: true,
           });
           staged = await api.stageLocalSkill(record.root, record.metadata, job.id);
+          const handleId = staged.id;
           emitProgress(job, {
             phase: "validating",
             current,
@@ -515,22 +516,23 @@ export function createLocalImportSession(): LocalImportSession {
             detail: candidate.name,
             cancellable: false,
           };
-          const outcome =
+          const outcome = await job.runInMaintenance(() =>
             record.takeover !== null && record.recordSource === null
-              ? await api.commitTakeover(
-                  staged.id,
+              ? api.commitTakeover(
+                  handleId,
                   record.takeover,
                   installing,
                   job.id,
                   job.onEvent,
                 )
-              : await api.commitPrepared(
-                  staged.id,
+              : api.commitPrepared(
+                  handleId,
                   record.recordSource,
                   installing,
                   job.id,
                   job.onEvent,
-                );
+                ),
+          );
           const status = outcome.reused ? "existing" : outcome.updated ? "updated" : "added";
           const item: LocalImportItem = {
             candidate_id: candidate.id,

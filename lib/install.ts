@@ -7,7 +7,9 @@ export async function installFromSource(
   source: SkillSource,
   job: OperationJob,
 ): Promise<InstallResult> {
-  const prepared = await api.prepareInstall(source, job.id, job.onEvent);
+  const prepared = await job.runInMaintenance(() =>
+    api.prepareInstall(source, job.id, job.onEvent),
+  );
   emitProgress(job, {
     phase: "downloading",
     cancellable: true,
@@ -18,12 +20,14 @@ export async function installFromSource(
       phase: "validating",
       cancellable: true,
     });
-    const outcome = await api.commitPrepared(
-      downloaded.id,
-      prepared,
-      { phase: "installing", cancellable: false },
-      job.id,
-      job.onEvent,
+    const outcome = await job.runInMaintenance(() =>
+      api.commitPrepared(
+        downloaded.id,
+        prepared,
+        { phase: "installing", cancellable: false },
+        job.id,
+        job.onEvent,
+      ),
     );
     return {
       ...outcome.skill,

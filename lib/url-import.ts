@@ -336,6 +336,7 @@ export function createUrlImportSession(): UrlImportSession {
             entry.metadata,
             job.id,
           );
+          const handleId = staged.id;
           const installing = {
             phase: "installing",
             current: itemPosition,
@@ -343,12 +344,14 @@ export function createUrlImportSession(): UrlImportSession {
             detail: candidate.name,
             cancellable: false,
           };
-          const outcome = await api.commitPrepared(
-            staged.id,
-            candidate.source,
-            installing,
-            job.id,
-            job.onEvent,
+          const outcome = await job.runInMaintenance(() =>
+            api.commitPrepared(
+              handleId,
+              candidate.source,
+              installing,
+              job.id,
+              job.onEvent,
+            ),
           );
           bySource.set(candidate.source.source_key, outcome.skill);
           const status = outcome.reused ? "existing" : "added";

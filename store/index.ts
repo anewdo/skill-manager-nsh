@@ -306,19 +306,19 @@ export function createAppStore(): AppStore {
   }
 
   async function createAgent(draft: AgentDraft): Promise<void> {
-    await api.createAgent(draft);
+    await queue.runMaintenance(() => api.createAgent(draft));
     await refreshAgents();
   }
 
   async function updateAgent(key: string, patch: AgentPatch): Promise<void> {
-    const result = await api.updateAgent(key, patch);
+    const result = await queue.runMaintenance(() => api.updateAgent(key, patch));
     await refreshAgents();
     await refreshDeployments();
     reportReleaseFailures(result.warnings);
   }
 
   async function deleteAgent(key: string): Promise<void> {
-    const result = await api.deleteAgent(key);
+    const result = await queue.runMaintenance(() => api.deleteAgent(key));
     await refreshAgents();
     await refreshDeployments();
     reportReleaseFailures(result.warnings);

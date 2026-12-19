@@ -37,6 +37,8 @@ export interface OperationQueue {
   start<T>(input: StartOperationInput<T>): string;
   cancel(id: string): void;
   operation(id: string): OperationSnapshot | null;
+  /** Runs a formal write exclusively with maintenance-lane operations. */
+  runMaintenance<T>(task: () => Promise<T>): Promise<T>;
 }
 
 function isTerminal(snapshot: OperationSnapshot): boolean {
@@ -69,6 +71,46 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
   const pendingRuns = new Map<string, (job: OperationJob) => Promise<unknown>>();
   const laneQueues: Record<OperationLane, string[]> = { transfer: [], maintenance: [] };
   const laneRunning: Record<OperationLane, boolean> = { transfer: false, maintenance: false };
+
+  // Formal writes share one maintenance lock: maintenance-lane operations hold
+  // it for their full run, and transfer-lane commits join it for their commit.
+  let maintenanceBusy = false;
+  const maintenanceWaiters: (() => void)[] = [];
+
+  async function acquireMaintenance(): Promise<void> {
+    if (!maintenanceBusy) {
+      maintenanceBusy = true;
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      maintenanceWaiters.push(resolve);
+    });
+  }
+
+  function releaseMaintenance(): void {
+    const next = maintenanceWaiters.shift();
+    if (next !== undefined) {
+      next();
+    } else {
+      maintenanceBusy = false;
+    }
+  }
+
+  async function runMaintenance<T>(task: () => Promise<T>): Promise<T> {
+    await acquireMaintenance();
+    try {
+      return await task();
+    } finally {
+      releaseMaintenance();
+    }
+  }
+
+  function ensureJobActive(id: string): void {
+    const current = operations()[id];
+    if (current === undefined || isTerminal(current) || current.cancel_requested) {
+      throw cancelledOperationError();
+    }
+  }
 
   function computeActive(): OperationSnapshot | null {
     let best: { id: string; lane: number; since: number } | null = null;
@@ -138,22 +180,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       options.onDeploymentChanged?.();
       return;
     }
-    if (isTerminal(current)) {
-      return;
-    }
-    if (event.type === "started") {
-      if (!running.has(id)) {
-        running.set(id, { lane: event.lane, since: Date.now() });
-      }
-      if (current.state !== "running") {
-        update(id, { ...current, state: "running", updated_at: Date.now() });
-      }
-      if (current.cancel_requested) {
-        requestCancel(id);
-      }
-      return;
-    }
-    if (!running.has(id)) {
+    if (isTerminal(current) || !running.has(id)) {
       return;
     }
     const next: OperationSnapshot = {
@@ -169,6 +196,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
   async function execute(
     id: string,
     run: (job: OperationJob) => Promise<unknown>,
+    lane: OperationLane,
   ): Promise<void> {
     let opened = false;
     try {
@@ -189,6 +217,19 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
         id,
         onEvent: (event) => handleEvent(id, event),
         isCancelRequested: () => operations()[id]?.cancel_requested ?? false,
+        runInMaintenance: async <T>(task: () => Promise<T>): Promise<T> => {
+          if (lane === "maintenance") {
+            ensureJobActive(id);
+            return await task();
+          }
+          await acquireMaintenance();
+          try {
+            ensureJobActive(id);
+            return await task();
+          } finally {
+            releaseMaintenance();
+          }
+        },
       };
       const result = await run(job);
       settle(id, "succeeded", result, null);
@@ -225,19 +266,28 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
         laneQueues[lane].shift();
         const run = pendingRuns.get(id);
         pendingRuns.delete(id);
-        const current = operations()[id];
-        if (current === undefined || isTerminal(current) || run === undefined) {
+        if (lane === "maintenance") {
+          await acquireMaintenance();
+        }
+        try {
+          const current = operations()[id];
+          if (current === undefined || isTerminal(current) || run === undefined) {
+            removeQueued(id);
+            continue;
+          }
           removeQueued(id);
-          continue;
+          if (current.cancel_requested) {
+            settle(id, "cancelled", null, cancelledOperationError());
+            continue;
+          }
+          running.set(id, { lane, since: Date.now() });
+          update(id, { ...current, state: "running", updated_at: Date.now() });
+          await execute(id, run, lane);
+        } finally {
+          if (lane === "maintenance") {
+            releaseMaintenance();
+          }
         }
-        removeQueued(id);
-        if (current.cancel_requested) {
-          settle(id, "cancelled", null, cancelledOperationError());
-          continue;
-        }
-        running.set(id, { lane, since: Date.now() });
-        update(id, { ...current, state: "running", updated_at: Date.now() });
-        await execute(id, run);
       }
     } finally {
       laneRunning[lane] = false;
@@ -313,5 +363,5 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     return operations()[id] ?? null;
   }
 
-  return { operations, activeOperation, start, cancel, operation };
+  return { operations, activeOperation, start, cancel, operation, runMaintenance };
 }
