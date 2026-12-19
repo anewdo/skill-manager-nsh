@@ -8,16 +8,18 @@ import type {
   AgentPatch,
   AgentRecord,
   AgentUpdateResult,
-  CheckUpdatesReport,
   CommitOutcome,
   ConnectivityCheck,
   ContentSummary,
-  DeleteReport,
+  DeletedItem,
   DeploymentOutcome,
   DirectoryScan,
   DownloadedSource,
   DeployMode,
   ExtractedArchive,
+  GitRemoteTarget,
+  GitSnapshot,
+  GitVerification,
   InstalledSkill,
   JobEvent,
   LocalState,
@@ -30,9 +32,13 @@ import type {
   SkillScanResult,
   SkillSource,
   SkillMetadata,
+  SnapshotDownload,
+  SnapshotSkill,
   StagedSkill,
   TakeoverOrigin,
   UpdateConflictPolicy,
+  UpdatePreparation,
+  UpdateState,
   UrlRootValidation,
   UrlSnapshotDiscovery,
 } from "./types";
@@ -41,7 +47,6 @@ type JobEventCallback = (event: JobEvent) => void;
 
 interface NativeModules {
   AppNative: {
-    schemaVersion(): number;
     cancelJob(id: string): void;
     setSkillDeployment(
       agentKey: string,
@@ -52,35 +57,13 @@ interface NativeModules {
       onEvent: JobEventCallback,
     ): Promise<unknown>;
     dataDirectory(): Promise<unknown>;
-    renameSkill(
-      id: string,
-      newName: string,
-      jobId: string,
-      onEvent: JobEventCallback,
-    ): Promise<unknown>;
-    deleteSkills(
-      ids: unknown,
-      confirmModified: boolean,
-      jobId: string,
-      onEvent: JobEventCallback,
-    ): Promise<unknown>;
-    checkUpdates(
-      ids: unknown,
-      jobId: string,
-      onEvent: JobEventCallback,
-    ): Promise<unknown>;
-    applyUpdate(
-      id: string,
-      conflictPolicy: string,
-      jobId: string,
-      onEvent: JobEventCallback,
-    ): Promise<unknown>;
   };
   HttpNative: {
     request(url: string, timeoutMs: number, maxBytes: number): Promise<string>;
     testConnectivity(): Promise<unknown>;
   };
   SourcesNative: {
+    canonicalize(source: unknown): Promise<unknown>;
     download(
       source: unknown,
       jobId: string,
@@ -104,13 +87,21 @@ interface NativeModules {
   StoreNative: {
     skills(): Promise<unknown>;
     skill(id: string): Promise<unknown>;
-    skillBySource(sourceKey: string): Promise<unknown>;
     updateSkillLocalState(
       id: string,
       currentHash: string | null,
       localState: LocalState,
       updatedAt: number,
     ): Promise<unknown>;
+    gitVerification(id: string): Promise<unknown>;
+    updateUpdateCheck(
+      id: string,
+      remoteRevision: string | null,
+      updateState: UpdateState,
+      checkedAt: number,
+      lastError: string | null,
+      verification: GitVerification | null,
+    ): Promise<void>;
     deploymentPairs(): Promise<unknown>;
     agentRecords(): Promise<unknown>;
     deploymentsForRoot(root: string): Promise<unknown>;
@@ -153,6 +144,33 @@ interface NativeModules {
       jobId: string,
       onEvent: JobEventCallback,
     ): Promise<unknown>;
+    renameSkill(
+      id: string,
+      newName: string,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
+    deleteSkill(
+      id: string,
+      confirmModified: boolean,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
+    prepareUpdate(
+      id: string,
+      conflictPolicy: UpdateConflictPolicy,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
+    applyPreparedUpdate(
+      handleId: string,
+      id: string,
+      expectedRootRelpath: string,
+      conflictPolicy: UpdateConflictPolicy,
+      progress: OperationProgress,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
   };
   GitNative: {
     discover(input: string, jobId: string): Promise<unknown>;
@@ -174,6 +192,31 @@ interface NativeModules {
       metadata: SkillMetadata,
       jobId: string,
     ): Promise<unknown>;
+    resolveTarget(
+      url: string,
+      gitRef: string | null,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
+    fetchSnapshot(
+      url: string,
+      reference: string,
+      revision: string,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
+    inspectSnapshotSkill(
+      snapshotId: string,
+      source: SkillSource,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
+    stageSnapshotSkill(
+      snapshotId: string,
+      root: string,
+      jobId: string,
+      onEvent: JobEventCallback,
+    ): Promise<unknown>;
     release(snapshotId: string): Promise<void>;
   };
 }
@@ -190,10 +233,6 @@ const {
   LibraryNative,
   GitNative,
 } = nativeModule<NativeModules>("skills-manager-nsh/native");
-
-export function schemaVersion(): number {
-  return AppNative.schemaVersion();
-}
 
 /** Fetches a URL with the app's proxy settings and returns its UTF-8 body. */
 export async function httpRequest(
@@ -274,6 +313,11 @@ export async function writeLogs(category: string, messages: string[]): Promise<v
   await FsNative.writeLogs(category, messages);
 }
 
+/** Validates a stored source and returns its canonical form. */
+export async function canonicalizeSource(source: SkillSource): Promise<SkillSource> {
+  return await SourcesNative.canonicalize(source) as SkillSource;
+}
+
 /** Canonicalizes an install source and rejects duplicate lineage before download. */
 export async function prepareInstall(
   source: SkillSource,
@@ -317,6 +361,66 @@ export async function commitTakeover(
   ) as CommitOutcome;
 }
 
+export async function renameSkill(
+  id: string,
+  newName: string,
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<InstalledSkill> {
+  return await LibraryNative.renameSkill(id, newName, jobId, onEvent) as InstalledSkill;
+}
+
+/** Deletes one Skill atomically, retracting deployments first when needed. */
+export async function deleteSkill(
+  id: string,
+  confirmModified: boolean,
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<DeletedItem> {
+  return await LibraryNative.deleteSkill(
+    id,
+    confirmModified,
+    jobId,
+    onEvent,
+  ) as DeletedItem;
+}
+
+/** Checks local update preconditions and returns the canonical source to download. */
+export async function prepareUpdate(
+  id: string,
+  conflictPolicy: UpdateConflictPolicy,
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<UpdatePreparation> {
+  return await LibraryNative.prepareUpdate(
+    id,
+    conflictPolicy,
+    jobId,
+    onEvent,
+  ) as UpdatePreparation;
+}
+
+/** Replaces one Skill's files and record with a staged download on the maintenance lane. */
+export async function applyPreparedUpdate(
+  handleId: string,
+  id: string,
+  expectedRootRelpath: string,
+  conflictPolicy: UpdateConflictPolicy,
+  progress: OperationProgress,
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<InstalledSkill> {
+  return await LibraryNative.applyPreparedUpdate(
+    handleId,
+    id,
+    expectedRootRelpath,
+    conflictPolicy,
+    progress,
+    jobId,
+    onEvent,
+  ) as InstalledSkill;
+}
+
 /** Fetches a GitHub URL snapshot and keeps it alive for one import session. */
 export async function discoverUrlSnapshot(
   input: string,
@@ -353,6 +457,68 @@ export async function stageUrlSkill(
   jobId: string,
 ): Promise<StagedSkill> {
   return await GitNative.stageSkill(snapshotId, root, metadata, jobId) as StagedSkill;
+}
+
+/** Resolves the remote reference and revision of a GitHub source URL. */
+export async function resolveGitTarget(
+  url: string,
+  gitRef: string | null,
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<GitRemoteTarget> {
+  return await GitNative.resolveTarget(
+    url,
+    gitRef,
+    jobId,
+    onEvent,
+  ) as GitRemoteTarget;
+}
+
+/** Fetches one remote revision as a snapshot and keeps its checkout alive. */
+export async function fetchGitSnapshot(
+  url: string,
+  reference: string,
+  revision: string,
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<GitSnapshot> {
+  return await GitNative.fetchSnapshot(
+    url,
+    reference,
+    revision,
+    jobId,
+    onEvent,
+  ) as GitSnapshot;
+}
+
+/** Resolves one snapshot Skill root and its Git identity. */
+export async function inspectSnapshotSkill(
+  snapshotId: string,
+  source: SkillSource,
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<SnapshotSkill> {
+  return await GitNative.inspectSnapshotSkill(
+    snapshotId,
+    source,
+    jobId,
+    onEvent,
+  ) as SnapshotSkill;
+}
+
+/** Downloads one resolved snapshot Skill into a staged handle. */
+export async function stageSnapshotSkill(
+  snapshotId: string,
+  root: string,
+  jobId: string,
+  onEvent: JobEventCallback,
+): Promise<SnapshotDownload> {
+  return await GitNative.stageSnapshotSkill(
+    snapshotId,
+    root,
+    jobId,
+    onEvent,
+  ) as SnapshotDownload;
 }
 
 /** Releases one snapshot handle and its checkout directory. */
@@ -416,11 +582,6 @@ export async function storeSkill(id: string): Promise<InstalledSkill | null> {
   return await StoreNative.skill(id) as InstalledSkill | null;
 }
 
-/** Reads the Skill record installed from one source key, or null. */
-export async function skillBySource(sourceKey: string): Promise<InstalledSkill | null> {
-  return await StoreNative.skillBySource(sourceKey) as InstalledSkill | null;
-}
-
 /** Updates one Skill's observed local state and returns its record. */
 export async function updateSkillLocalState(
   id: string,
@@ -434,6 +595,30 @@ export async function updateSkillLocalState(
     localState,
     updatedAt,
   ) as InstalledSkill;
+}
+
+/** Reads one Skill's stored Git verification, or null when none exists. */
+export async function gitVerification(id: string): Promise<GitVerification | null> {
+  return await StoreNative.gitVerification(id) as GitVerification | null;
+}
+
+/** Records one update check result. */
+export async function updateUpdateCheck(
+  id: string,
+  remoteRevision: string | null,
+  updateState: UpdateState,
+  checkedAt: number,
+  lastError: string | null,
+  verification: GitVerification | null,
+): Promise<void> {
+  await StoreNative.updateUpdateCheck(
+    id,
+    remoteRevision,
+    updateState,
+    checkedAt,
+    lastError,
+    verification,
+  );
 }
 
 /** Returns every Skill and Agent pair recorded as deployed. */
@@ -516,49 +701,4 @@ export async function testConnectivity(): Promise<ConnectivityCheck[]> {
 
 export async function dataDirectory(): Promise<string> {
   return await AppNative.dataDirectory() as string;
-}
-
-export async function renameSkill(
-  id: string,
-  newName: string,
-  jobId: string,
-  onEvent: JobEventCallback,
-): Promise<InstalledSkill> {
-  return await AppNative.renameSkill(id, newName, jobId, onEvent) as InstalledSkill;
-}
-
-export async function deleteSkills(
-  ids: string[],
-  confirmModified: boolean,
-  jobId: string,
-  onEvent: JobEventCallback,
-): Promise<DeleteReport> {
-  return await AppNative.deleteSkills(
-    ids,
-    confirmModified,
-    jobId,
-    onEvent,
-  ) as DeleteReport;
-}
-
-export async function checkUpdates(
-  ids: string[],
-  jobId: string,
-  onEvent: JobEventCallback,
-): Promise<CheckUpdatesReport> {
-  return await AppNative.checkUpdates(ids, jobId, onEvent) as CheckUpdatesReport;
-}
-
-export async function applyUpdate(
-  id: string,
-  conflictPolicy: UpdateConflictPolicy,
-  jobId: string,
-  onEvent: JobEventCallback,
-): Promise<InstalledSkill> {
-  return await AppNative.applyUpdate(
-    id,
-    conflictPolicy,
-    jobId,
-    onEvent,
-  ) as InstalledSkill;
 }

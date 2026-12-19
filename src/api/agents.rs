@@ -4,7 +4,7 @@ use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::api::native::{app_state, js_error, operations, run_json};
+use crate::api::native::{app_state, js_error, run_json};
 use crate::core::agents::{config, paths, registry};
 use crate::core::deploy;
 use crate::core::error::AppError;
@@ -71,7 +71,7 @@ impl AgentsNative {
         .await
     }
 
-    /// Creates a custom Agent on the maintenance lane.
+    /// Creates a custom Agent.
     pub async fn create(draft: JsonValue) -> std::result::Result<JsonValue, JsError> {
         let draft: config::AgentDraft = serde_json::from_value(draft).map_err(|error| {
             js_error(AppError::invalid_input(format!(
@@ -81,11 +81,7 @@ impl AgentsNative {
         run_json(move || {
             let state = app_state()?;
             let home = paths::home_directory()?;
-            let job_state = state.clone();
-            let job_home = home.clone();
-            operations().run_in_maintenance(move || {
-                config::create(&job_state.store, &job_state.repo, &job_home, draft)
-            })
+            config::create(&state.store, &state.repo, &home, draft)
         })
         .await
     }
@@ -103,17 +99,8 @@ impl AgentsNative {
         run_json(move || {
             let state = app_state()?;
             let home = paths::home_directory()?;
-            let job_state = state.clone();
-            let job_home = home.clone();
-            let (agent, release) = operations().run_in_maintenance(move || {
-                config::update(
-                    &job_state.store,
-                    &job_state.repo,
-                    &job_home,
-                    &agent_key,
-                    patch,
-                )
-            })?;
+            let (agent, release) =
+                config::update(&state.store, &state.repo, &home, &agent_key, patch)?;
             Ok(json!({ "agent": agent, "warnings": release.failures }))
         })
         .await
@@ -123,10 +110,7 @@ impl AgentsNative {
     pub async fn delete(agent_key: String) -> std::result::Result<JsonValue, JsError> {
         run_json(move || {
             let state = app_state()?;
-            let job_state = state.clone();
-            let release = operations().run_in_maintenance(move || {
-                config::delete(&job_state.store, &job_state.repo, &agent_key)
-            })?;
+            let release = config::delete(&state.store, &state.repo, &agent_key)?;
             Ok(json!({ "warnings": release.failures }))
         })
         .await

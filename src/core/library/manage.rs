@@ -5,14 +5,14 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::common::{
-    batch_progress, deployed_error, ensure_target_missing, last_component, local_modified_error,
-    progress, skill_not_found,
+    deployed_error, ensure_target_missing, last_component, local_modified_error, progress,
+    skill_not_found,
 };
 use super::inspect::inspect_local;
 use crate::core::central_repo::CentralRepo;
 use crate::core::deploy::service::retract_skill;
 use crate::core::error::{AppError, ErrorCode, Result};
-use crate::core::model::{BatchItemFailure, DeleteReport, DeletedItem, InstalledSkill, LocalState};
+use crate::core::model::{DeletedItem, InstalledSkill, LocalState};
 use crate::core::naming::{RenameKind, classify_rename, root_key};
 use crate::core::operations::OperationContext;
 use crate::core::store::Store;
@@ -77,56 +77,15 @@ pub fn rename_skill(
         .ok_or_else(|| AppError::internal("skill disappeared after rename"))
 }
 
-pub fn delete_skills(
-    repo: &CentralRepo,
-    store: &Store,
-    ids: &[String],
-    confirm_modified: bool,
-    context: &OperationContext,
-) -> Result<DeleteReport> {
-    if ids.is_empty() {
-        return Err(AppError::invalid_input("at least one skill id is required"));
-    }
-    let mut report = DeleteReport {
-        deleted: Vec::new(),
-        failed: Vec::new(),
-        cancelled: false,
-    };
-    let total = ids.len() as u64;
-
-    for (index, id) in ids.iter().enumerate() {
-        match context.progress(batch_progress("deleting", index as u64, total, true)) {
-            Ok(()) => {}
-            Err(error) if error.code == ErrorCode::Cancelled => {
-                if index == 0 {
-                    return Err(error);
-                }
-                report.cancelled = true;
-                break;
-            }
-            Err(error) => return Err(error),
-        }
-        match delete_one(repo, store, id, confirm_modified, context) {
-            Ok(item) => {
-                context.library_changed();
-                report.deleted.push(item);
-            }
-            Err(error) => report.failed.push(BatchItemFailure {
-                id: id.clone(),
-                error,
-            }),
-        }
-    }
-    Ok(report)
-}
-
-fn delete_one(
+/// Deletes one Skill, retracting its deployments and removing its files and record.
+pub fn delete_skill(
     repo: &CentralRepo,
     store: &Store,
     id: &str,
     confirm_modified: bool,
     context: &OperationContext,
 ) -> Result<DeletedItem> {
+    context.check_cancelled()?;
     let skill = store.skill(id)?.ok_or_else(skill_not_found)?;
     let inspection = inspect_local(repo, &skill)?;
 
@@ -156,6 +115,7 @@ fn delete_one(
     };
     if inspection.summary.is_none() {
         store.delete_skill_record(id)?;
+        context.library_changed();
         return Ok(item);
     }
 
@@ -183,6 +143,7 @@ fn delete_one(
             ),
         ));
     }
+    context.library_changed();
     Ok(item)
 }
 

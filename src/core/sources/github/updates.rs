@@ -1,14 +1,12 @@
-use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::Path;
 
 use super::process::run_git;
-use super::repository::{prepare_download, resolve_skill_root};
+use super::repository::resolve_skill_root;
 use super::snapshot::RepositorySnapshot;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{ProxySettings, SkillSource};
 use crate::core::network::{self, NetworkSettings};
-use crate::core::sources::common::{DownloadObserver, DownloadedSkill};
+use crate::core::sources::common::DownloadObserver;
 
 #[derive(Debug, Clone)]
 pub struct RemoteTarget {
@@ -69,119 +67,6 @@ pub fn resolve_target(
         reference: resolved,
         revision,
     })
-}
-
-// 测试在受控仓库边界观测获取行为，生产入口始终使用规范化的托管来源。
-pub trait GitUpdateTransport {
-    fn resolve(
-        &mut self,
-        source: &SkillSource,
-        observer: &dyn DownloadObserver,
-    ) -> Result<RemoteTarget>;
-    fn fetch(
-        &mut self,
-        target: &RemoteTarget,
-        observer: &dyn DownloadObserver,
-    ) -> Result<RepositorySnapshot>;
-    fn download(
-        &mut self,
-        snapshot: &RepositorySnapshot,
-        root: &str,
-        observer: &dyn DownloadObserver,
-    ) -> Result<DownloadedSkill>;
-}
-
-pub struct GitRepositories<'a> {
-    pub staging: &'a Path,
-    pub network: &'a NetworkSettings,
-}
-
-impl GitUpdateTransport for GitRepositories<'_> {
-    fn resolve(
-        &mut self,
-        source: &SkillSource,
-        observer: &dyn DownloadObserver,
-    ) -> Result<RemoteTarget> {
-        resolve_target(
-            source
-                .url
-                .as_deref()
-                .expect("canonical Git source has a URL"),
-            source.git_ref.as_deref(),
-            self.network,
-            observer,
-        )
-    }
-
-    fn fetch(
-        &mut self,
-        target: &RemoteTarget,
-        observer: &dyn DownloadObserver,
-    ) -> Result<RepositorySnapshot> {
-        let mut snapshot = RepositorySnapshot::fetch(
-            self.staging,
-            &target.url,
-            &target.revision,
-            self.network,
-            observer,
-        )?;
-        snapshot.reference = target.reference.clone();
-        Ok(snapshot)
-    }
-
-    fn download(
-        &mut self,
-        snapshot: &RepositorySnapshot,
-        root: &str,
-        observer: &dyn DownloadObserver,
-    ) -> Result<DownloadedSkill> {
-        prepare_download(snapshot, root, self.staging, &self.network.proxy, observer)
-    }
-}
-
-#[derive(Default)]
-pub struct UpdateSnapshots {
-    targets: BTreeMap<(String, Option<String>), Result<RemoteTarget>>,
-    snapshots: BTreeMap<(String, String), Result<RepositorySnapshot>>,
-}
-
-impl UpdateSnapshots {
-    pub fn target(
-        &mut self,
-        source: &SkillSource,
-        transport: &mut impl GitUpdateTransport,
-        observer: &dyn DownloadObserver,
-    ) -> Result<RemoteTarget> {
-        let key = (source.url.clone().unwrap(), source.git_ref.clone());
-        if let Some(target) = self.targets.get(&key) {
-            return target.clone();
-        }
-        let target = transport.resolve(source, observer).map(|target| {
-            self.targets
-                .values()
-                .filter_map(|target| target.as_ref().ok())
-                .find(|existing| {
-                    existing.url == target.url && existing.reference == target.reference
-                })
-                .cloned()
-                .unwrap_or(target)
-        });
-        self.targets.insert(key, target.clone());
-        target
-    }
-
-    pub fn snapshot(
-        &mut self,
-        target: &RemoteTarget,
-        transport: &mut impl GitUpdateTransport,
-        observer: &dyn DownloadObserver,
-    ) -> Result<&RepositorySnapshot> {
-        self.snapshots
-            .entry((target.url.clone(), target.reference.clone()))
-            .or_insert_with(|| transport.fetch(target, observer))
-            .as_ref()
-            .map_err(Clone::clone)
-    }
 }
 
 pub fn skill_root(

@@ -6,11 +6,11 @@ use crate::core::test_support::TempDir;
 
 pub(super) use crate::core::central_repo::CentralRepo;
 pub(super) use crate::core::content_identity::content_hash;
-pub(super) use crate::core::error::{AppError, ErrorCode};
+pub(super) use crate::core::error::ErrorCode;
 use crate::core::library::common::last_component;
 use crate::core::metadata::{SkillCandidate, SkillMetadata};
 pub(super) use crate::core::model::{
-    DeleteReport, InstalledSkill, LocalState, SkillSource, UpdateConflictPolicy, UpdateState,
+    InstalledSkill, LocalState, SkillSource, UpdateConflictPolicy, UpdateState,
 };
 use crate::core::naming::root_key;
 pub(super) use crate::core::sources::common::DownloadedSkill;

@@ -56,7 +56,7 @@ pub(crate) fn prepare_install_source(
     context: &OperationContext,
 ) -> Result<SkillSource> {
     let source = canonical_source(source)?;
-    clear_missing_lineage_on_local(repo, store, &source, context)?;
+    clear_missing_lineage(repo, store, &source, context)?;
     Ok(source)
 }
 
@@ -122,7 +122,7 @@ pub(crate) fn commit_prepared(
         Some(source) => {
             let source = normalize_commit_source(source, downloaded)?;
             if source.is_remote() {
-                clear_missing_lineage_on_local(repo, store, &source, context)?;
+                clear_missing_lineage(repo, store, &source, context)?;
             }
             Some(source)
         }
@@ -438,18 +438,6 @@ fn is_skill_name_variant(candidate: &str, skill_name: &str) -> bool {
 /// A recorded lineage whose files disappeared is reinstalled from scratch: the
 /// stale record is dropped first, otherwise installing it again would be
 /// rejected as a duplicate source.
-fn clear_missing_lineage_on_local(
-    repo: &CentralRepo,
-    store: &Store,
-    source: &SkillSource,
-    context: &OperationContext,
-) -> Result<()> {
-    let repo = repo.clone();
-    let store = store.clone();
-    let source = source.clone();
-    context.run_local(move |lane| clear_missing_lineage(&repo, &store, &source, &lane))
-}
-
 fn clear_missing_lineage(
     repo: &CentralRepo,
     store: &Store,
@@ -478,6 +466,7 @@ fn clear_missing_lineage(
     context.library_changed();
     Ok(())
 }
+
 fn reject_existing_lineage(existing: &[InstalledSkill], source: &SkillSource) -> Result<()> {
     if !source.is_remote() {
         return Ok(());

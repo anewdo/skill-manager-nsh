@@ -4,7 +4,7 @@ use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 
 use crate::api::handles;
-use crate::api::native::{app_state, js_error, run_token_job, run_value};
+use crate::api::native::{app_state, js_error, run_json, run_token_job, run_value};
 use crate::core::agents::paths;
 use crate::core::error::AppError;
 use crate::core::model::SkillSource;
@@ -26,6 +26,16 @@ pub struct DownloadedSource {
 
 #[module]
 impl SourcesNative {
+    /// Validates a stored source and returns its canonical form.
+    pub async fn canonicalize(source: JsonValue) -> std::result::Result<JsonValue, JsError> {
+        let source: SkillSource = serde_json::from_value(source).map_err(|error| {
+            js_error(AppError::invalid_input(format!(
+                "invalid skill source: {error}"
+            )))
+        })?;
+        run_json(move || canonical_source(source)).await
+    }
+
     /// Downloads a remote Skill source and keeps its files until released.
     pub async fn download(
         source: JsonValue,

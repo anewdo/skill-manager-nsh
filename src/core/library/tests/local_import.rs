@@ -6,10 +6,9 @@ use crate::core::library::common::progress;
 use crate::core::library::install::{self, TakeoverOrigin};
 use crate::core::local_import::staging::stage_skill;
 use crate::core::metadata::SkillMetadata;
-use crate::core::model::{OperationKind, SourceType};
-use crate::core::operations::OperationQueue;
+use crate::core::model::SourceType;
+use crate::core::operations::test_context;
 use crate::core::sources::common::DownloadedSkill;
-use crate::core::test_support::run_job;
 
 fn expected(name: &str) -> SkillMetadata {
     SkillMetadata {
@@ -37,13 +36,12 @@ fn stage_local(
     source_root: &std::path::Path,
     metadata: &SkillMetadata,
 ) -> DownloadedSkill {
-    let queue = OperationQueue::new();
-    let staging = repo.staging_dir();
-    let source_root = source_root.to_path_buf();
-    let metadata = metadata.clone();
-    run_job(&queue, OperationKind::ImportLocal, move |context| {
-        stage_skill(&staging, &source_root, &metadata, &context)
-    })
+    stage_skill(
+        &repo.staging_dir(),
+        source_root,
+        metadata,
+        &test_context(false),
+    )
     .unwrap()
 }
 
@@ -53,21 +51,14 @@ fn commit_local(
     downloaded: DownloadedSkill,
     source: SkillSource,
 ) -> Result<install::CommitOutcome> {
-    let queue = OperationQueue::new();
-    let job_repo = repo.clone();
-    let job_store = store.clone();
-    run_job(&queue, OperationKind::ImportLocal, move |context| {
-        context.run_local(move |lane| {
-            install::commit_prepared(
-                &job_repo,
-                &job_store,
-                &downloaded,
-                Some(source),
-                &lane,
-                progress("installing", false),
-            )
-        })
-    })
+    install::commit_prepared(
+        repo,
+        store,
+        &downloaded,
+        Some(source),
+        &test_context(false),
+        progress("installing", false),
+    )
 }
 
 #[test]
@@ -143,12 +134,12 @@ fn staged_metadata_change_requires_a_rescan_and_local_source_is_revalidated() {
         "---\nname: renamed\ndescription: Demo skill\n---\nbody",
     )
     .unwrap();
-    let queue = OperationQueue::new();
-    let staging = repo.staging_dir();
-    let root = source_root.clone();
-    let error = run_job(&queue, OperationKind::ImportLocal, move |context| {
-        stage_skill(&staging, &root, &expected("alpha"), &context)
-    })
+    let error = stage_skill(
+        &repo.staging_dir(),
+        &source_root,
+        &expected("alpha"),
+        &test_context(false),
+    )
     .unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
     assert_eq!(
@@ -187,28 +178,22 @@ fn agent_candidate_takeover_records_the_copy_without_moving_its_files() {
         source_root: source_root.clone(),
         source_dir_name: "alpha".to_string(),
     };
-    let queue = OperationQueue::new();
-    let job_repo = repo.clone();
-    let job_store = store.clone();
-    let destination = source_root.clone();
-    let outcome = run_job(&queue, OperationKind::ImportLocal, move |context| {
-        let staged = stage_skill(
-            &job_repo.staging_dir(),
-            &destination,
-            &expected("alpha"),
-            &context,
-        )?;
-        context.run_local(move |lane| {
-            install::commit_takeover(
-                &job_repo,
-                &job_store,
-                &staged,
-                &origin,
-                &lane,
-                progress("installing", false),
-            )
-        })
-    })
+    let context = test_context(false);
+    let staged = stage_skill(
+        &repo.staging_dir(),
+        &source_root,
+        &expected("alpha"),
+        &context,
+    )
+    .unwrap();
+    let outcome = install::commit_takeover(
+        &repo,
+        &store,
+        &staged,
+        &origin,
+        &context,
+        progress("installing", false),
+    )
     .unwrap();
 
     assert!(!outcome.reused);
@@ -235,28 +220,22 @@ fn takeover_refuses_when_the_agent_directory_changed() {
         source_root: source_root.clone(),
         source_dir_name: "alpha".to_string(),
     };
-    let queue = OperationQueue::new();
-    let job_repo = repo.clone();
-    let job_store = store.clone();
-    let destination = source_root.clone();
-    let error = run_job(&queue, OperationKind::ImportLocal, move |context| {
-        let staged = stage_skill(
-            &job_repo.staging_dir(),
-            &destination,
-            &expected("alpha"),
-            &context,
-        )?;
-        context.run_local(move |lane| {
-            install::commit_takeover(
-                &job_repo,
-                &job_store,
-                &staged,
-                &origin,
-                &lane,
-                progress("installing", false),
-            )
-        })
-    })
+    let context = test_context(false);
+    let staged = stage_skill(
+        &repo.staging_dir(),
+        &source_root,
+        &expected("alpha"),
+        &context,
+    )
+    .unwrap();
+    let error = install::commit_takeover(
+        &repo,
+        &store,
+        &staged,
+        &origin,
+        &context,
+        progress("installing", false),
+    )
     .unwrap_err();
 
     assert_eq!(error.code, ErrorCode::Conflict);

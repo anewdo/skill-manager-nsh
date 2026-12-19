@@ -1,12 +1,8 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use super::common::*;
 use crate::core::error::Result;
 use crate::core::library::common::progress;
 use crate::core::library::install::{self, CommitOutcome};
-use crate::core::model::OperationKind;
-use crate::core::operations::OperationQueue;
-use crate::core::test_support::run_job;
+use crate::core::operations::test_context;
 
 fn run_install(
     repo: &CentralRepo,
@@ -14,24 +10,16 @@ fn run_install(
     source: SkillSource,
     downloaded: DownloadedSkill,
 ) -> Result<CommitOutcome> {
-    let queue = OperationQueue::new();
-    let job_repo = repo.clone();
-    let job_store = store.clone();
-    run_job(&queue, OperationKind::Install, move |context| {
-        let source = install::prepare_install_source(&job_repo, &job_store, source, &context)?;
-        context.progress(progress("downloading", true))?;
-        context.progress(progress("validating", true))?;
-        context.run_local(move |lane| {
-            install::commit_prepared(
-                &job_repo,
-                &job_store,
-                &downloaded,
-                Some(source),
-                &lane,
-                progress("installing", false),
-            )
-        })
-    })
+    let context = test_context(false);
+    let source = install::prepare_install_source(repo, store, source, &context)?;
+    install::commit_prepared(
+        repo,
+        store,
+        &downloaded,
+        Some(source),
+        &context,
+        progress("installing", false),
+    )
 }
 
 #[test]
@@ -90,19 +78,9 @@ fn same_lineage_conflicts_before_download_without_overwriting_files() {
         "demo",
         "original",
     );
-    let queue = OperationQueue::new();
-    let called = Arc::new(AtomicBool::new(false));
-    let job_called = called.clone();
-    let job_repo = repo.clone();
-    let job_store = store.clone();
-    let result: Result<()> = run_job(&queue, OperationKind::Install, move |context| {
-        install::prepare_install_source(&job_repo, &job_store, source("owner/repo"), &context)?;
-        job_called.store(true, Ordering::Release);
-        Err(AppError::internal("download should not run"))
-    });
-
-    assert!(!called.load(Ordering::Acquire));
-    let error = result.unwrap_err();
+    let error =
+        install::prepare_install_source(&repo, &store, source("owner/repo"), &test_context(false))
+            .unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
     assert_eq!(error.details.unwrap()["skillId"], "existing");
     let content = fs::read_to_string(skill_path(&repo, "demo").join("SKILL.md")).unwrap();

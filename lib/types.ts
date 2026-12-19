@@ -181,6 +181,57 @@ export interface CheckUpdatesReport {
   cancelled: boolean;
 }
 
+/** What a remote GitHub reference resolves to without fetching content. */
+export interface GitRemoteTarget {
+  url: string;
+  reference: string;
+  revision: string;
+}
+
+/** A fetched Git snapshot held by the native layer until released. */
+export interface GitSnapshot {
+  id: string;
+  reference: string;
+  revision: string;
+}
+
+/** One Skill tree at one Git revision. */
+export interface GitIdentity {
+  reference: string;
+  root: string;
+  revision: string;
+  tree: string;
+}
+
+/** A Git identity recorded with the Skill lineage and content hash it verified. */
+export interface GitVerification {
+  source: SkillSource;
+  identity: GitIdentity;
+  baseline_hash: string | null;
+  content_hash: string;
+}
+
+/** One resolved Skill root and its Git identity inside a snapshot. */
+export interface SnapshotSkill {
+  root: string;
+  identity: GitIdentity;
+}
+
+/** One staged snapshot Skill download held by the native layer until released. */
+export interface SnapshotDownload {
+  id: string;
+  root: string;
+  relative_root: string;
+  revision: string | null;
+  digest: string | null;
+}
+
+/** The Skill record and canonical source an update downloads for. */
+export interface UpdatePreparation {
+  skill: InstalledSkill;
+  source: SkillSource;
+}
+
 export interface ProxySettings {
   mode: ProxyMode;
   custom_url: string | null;

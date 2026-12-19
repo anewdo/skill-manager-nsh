@@ -1,12 +1,7 @@
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
-
-use super::error::{AppError, Result};
-use super::model::OperationKind;
-use super::operations::{JobEventSink, OperationContext, OperationQueue};
 
 /// Temporary directory for tests whose removal is prepared before it is
 /// retried: git writes read-only object files, which Windows refuses to delete,
@@ -83,38 +78,4 @@ fn clear_read_only(path: &Path) {
         permissions.set_readonly(false);
         let _ = fs::set_permissions(path, permissions);
     }
-}
-
-pub(crate) fn silent_sink() -> JobEventSink {
-    Arc::new(|_| {})
-}
-
-pub(crate) fn run_blocking<T: Send + 'static>(
-    queue: &OperationQueue,
-    kind: OperationKind,
-    id: String,
-    sink: JobEventSink,
-    job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let (sender, receiver) = mpsc::channel();
-    queue.submit(kind, id, sink, job, move |result| {
-        let _ = sender.send(result);
-    })?;
-    receiver
-        .recv()
-        .map_err(|_| AppError::internal("operation worker stopped"))?
-}
-
-pub(crate) fn run_job<T: Send + 'static>(
-    queue: &OperationQueue,
-    kind: OperationKind,
-    job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    run_blocking(
-        queue,
-        kind,
-        uuid::Uuid::new_v4().to_string(),
-        silent_sink(),
-        job,
-    )
 }

@@ -1,10 +1,8 @@
 use super::common::*;
 use crate::core::error::Result;
 use crate::core::library::manage::rename_skill;
-use crate::core::model::OperationKind;
 use crate::core::naming::root_key;
-use crate::core::operations::OperationQueue;
-use crate::core::test_support::run_job;
+use crate::core::operations::test_context;
 
 fn run_rename(
     repo: &CentralRepo,
@@ -12,14 +10,7 @@ fn run_rename(
     id: &str,
     new_name: &str,
 ) -> Result<InstalledSkill> {
-    let queue = OperationQueue::new();
-    let job_repo = repo.clone();
-    let job_store = store.clone();
-    let job_id = id.to_string();
-    let job_name = new_name.to_string();
-    run_job(&queue, OperationKind::Rename, move |context| {
-        rename_skill(&job_repo, &job_store, &job_id, &job_name, &context)
-    })
+    rename_skill(repo, store, id, new_name, &test_context(false))
 }
 
 #[test]

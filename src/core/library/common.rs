@@ -77,23 +77,6 @@ pub(super) fn last_component(relative: &str) -> &str {
     relative.rsplit(['/', '\\']).next().unwrap_or(relative)
 }
 
-pub(super) fn batch_progress(
-    phase: &str,
-    current: u64,
-    total: u64,
-    cancellable: bool,
-) -> OperationProgress {
-    OperationProgress {
-        phase: phase.to_string(),
-        current: Some(current),
-        total: Some(total),
-        bytes: None,
-        bytes_total: None,
-        detail: None,
-        cancellable,
-    }
-}
-
 pub(super) fn skill_not_found() -> AppError {
     AppError::new(ErrorCode::NotFound, "skill was not found")
 }

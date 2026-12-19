@@ -32,14 +32,4 @@ impl GitVerification {
             content_hash: hash.to_string(),
         })
     }
-
-    pub fn matches(&self, skill: &InstalledSkill, source: &SkillSource, reference: &str) -> bool {
-        self.source == *source
-            && self.baseline_hash == skill.baseline_hash
-            && self.identity.reference == reference
-            && source
-                .subpath
-                .as_ref()
-                .is_none_or(|root| root == &self.identity.root)
-    }
 }

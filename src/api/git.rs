@@ -5,12 +5,17 @@ use serde::Serialize;
 
 use crate::api::handles;
 use crate::api::native::{app_state, js_error, run_token_blocking, run_token_job, run_value};
+use crate::core::agents::paths;
 use crate::core::error::AppError;
 use crate::core::local_import::staging::stage_skill;
 use crate::core::metadata::SkillMetadata;
+use crate::core::model::SkillSource;
 use crate::core::skill_path::safe_relative_path;
+use crate::core::sources::github::common::GitIdentity;
 use crate::core::sources::github::input as github_input;
+use crate::core::sources::github::repository::prepare_download;
 use crate::core::sources::github::snapshot::RepositorySnapshot;
+use crate::core::sources::github::updates;
 
 /// Snapshot-level GitHub primitives for URL import orchestration in TSX.
 #[module]
@@ -41,6 +46,43 @@ struct RootValidation {
 struct StagedUrlSkill {
     id: String,
     relative_root: String,
+}
+
+#[derive(Serialize)]
+struct RemoteTargetPayload {
+    url: String,
+    reference: String,
+    revision: String,
+}
+
+#[derive(Serialize)]
+struct SnapshotHandle {
+    id: String,
+    reference: String,
+    revision: String,
+}
+
+#[derive(Serialize)]
+struct SnapshotSkill {
+    root: String,
+    identity: GitIdentity,
+}
+
+#[derive(Serialize)]
+struct SnapshotDownload {
+    id: String,
+    root: String,
+    relative_root: String,
+    revision: Option<String>,
+    digest: Option<String>,
+}
+
+fn parse_source(value: JsonValue) -> Result<SkillSource, JsError> {
+    serde_json::from_value(value).map_err(|error| {
+        js_error(AppError::invalid_input(format!(
+            "invalid skill source: {error}"
+        )))
+    })
 }
 
 fn parse_roots(value: JsonValue) -> Result<Vec<String>, JsError> {
@@ -170,6 +212,112 @@ impl GitNative {
             let payload = StagedUrlSkill {
                 id: id.clone(),
                 relative_root: downloaded.relative_root.clone(),
+            };
+            handles::insert_staged(id, Arc::new(downloaded));
+            Ok(payload)
+        })
+        .await
+    }
+
+    /// Resolves the remote reference and revision of a GitHub source URL.
+    pub async fn resolve_target(
+        url: String,
+        git_ref: Option<String>,
+        job_id: String,
+        on_event: Callback<JsonValue>,
+    ) -> std::result::Result<JsonValue, JsError> {
+        let state = app_state().map_err(js_error)?;
+        run_token_job(job_id, on_event, move |context| {
+            context.check_cancelled()?;
+            let network = state.store.settings()?.network();
+            let target = updates::resolve_target(&url, git_ref.as_deref(), &network, &context)?;
+            Ok(RemoteTargetPayload {
+                url: target.url,
+                reference: target.reference,
+                revision: target.revision,
+            })
+        })
+        .await
+    }
+
+    /// Fetches one remote revision as a snapshot and keeps its checkout alive.
+    pub async fn fetch_snapshot(
+        url: String,
+        reference: String,
+        revision: String,
+        job_id: String,
+        on_event: Callback<JsonValue>,
+    ) -> std::result::Result<JsonValue, JsError> {
+        let state = app_state().map_err(js_error)?;
+        run_token_job(job_id, on_event, move |context| {
+            context.check_cancelled()?;
+            let network = state.store.settings()?.network();
+            let mut snapshot = RepositorySnapshot::fetch(
+                &state.repo.staging_dir(),
+                &url,
+                &revision,
+                &network,
+                &context,
+            )?;
+            snapshot.reference = reference.clone();
+            let id = handles::new_id();
+            let payload = SnapshotHandle {
+                id: id.clone(),
+                reference,
+                revision: snapshot.revision.clone(),
+            };
+            handles::insert_snapshot(id, Arc::new(snapshot));
+            Ok(payload)
+        })
+        .await
+    }
+
+    /// Resolves one snapshot Skill root and its Git identity.
+    pub async fn inspect_snapshot_skill(
+        snapshot_id: String,
+        source: JsonValue,
+        job_id: String,
+        on_event: Callback<JsonValue>,
+    ) -> std::result::Result<JsonValue, JsError> {
+        let source = parse_source(source)?;
+        let state = app_state().map_err(js_error)?;
+        run_token_job(job_id, on_event, move |context| {
+            context.check_cancelled()?;
+            let snapshot = handles::snapshot(&snapshot_id)?;
+            let proxy = state.store.settings()?.proxy;
+            let root = updates::skill_root(&snapshot, &source, &proxy, &context)?;
+            let identity = snapshot.identity(&root, &proxy, &context)?;
+            Ok(SnapshotSkill { root, identity })
+        })
+        .await
+    }
+
+    /// Downloads one resolved snapshot Skill into a staged handle.
+    pub async fn stage_snapshot_skill(
+        snapshot_id: String,
+        root: String,
+        job_id: String,
+        on_event: Callback<JsonValue>,
+    ) -> std::result::Result<JsonValue, JsError> {
+        let state = app_state().map_err(js_error)?;
+        run_token_job(job_id, on_event, move |context| {
+            context.check_cancelled()?;
+            let snapshot = handles::snapshot(&snapshot_id)?;
+            let proxy = state.store.settings()?.proxy;
+            let downloaded = prepare_download(
+                &snapshot,
+                &root,
+                &state.repo.staging_dir(),
+                &proxy,
+                &context,
+            )?;
+            let id = handles::new_id();
+            let payload = SnapshotDownload {
+                id: id.clone(),
+                root: paths::display(&downloaded.skill_root),
+                relative_root: downloaded.relative_root.clone(),
+                revision: downloaded.revision.clone(),
+                digest: downloaded.digest.clone(),
             };
             handles::insert_staged(id, Arc::new(downloaded));
             Ok(payload)

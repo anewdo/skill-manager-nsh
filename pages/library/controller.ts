@@ -1,7 +1,8 @@
 import { computed, effect, signal } from "nsh";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
-import { loadSkillDetail } from "../../lib/library";
+import { deleteSkills, loadSkillDetail } from "../../lib/library";
+import { applyUpdate, checkUpdates } from "../../lib/update";
 import type { MessageKey } from "../../i18n";
 import type {
   AppError,
@@ -280,7 +281,7 @@ export function createLibraryController(store: AppStore) {
     pendingId.set(
       store.startOperation({
         kind: "delete",
-        run: (job) => api.deleteSkills(ids, confirmModified, job.id, job.onEvent),
+        run: (job) => deleteSkills(ids, confirmModified, job),
       }),
     );
   }
@@ -292,7 +293,7 @@ export function createLibraryController(store: AppStore) {
     pendingId.set(
       store.startOperation({
         kind: "apply_update",
-        run: (job) => api.applyUpdate(skill.id, policy, job.id, job.onEvent),
+        run: (job) => applyUpdate(skill.id, policy, job),
       }),
     );
   }
@@ -335,7 +336,7 @@ export function createLibraryController(store: AppStore) {
     globalCheckOp.set(
       store.startOperation({
         kind: "check_updates",
-        run: (job) => api.checkUpdates(ids, job.id, job.onEvent),
+        run: (job) => checkUpdates(ids, job),
       }),
     );
   }
@@ -346,7 +347,7 @@ export function createLibraryController(store: AppStore) {
     }
     const operationId = store.startOperation({
       kind: "check_updates",
-      run: (job) => api.checkUpdates([skill.id], job.id, job.onEvent),
+      run: (job) => checkUpdates([skill.id], job),
     });
     oneCheckOps.set({ ...oneCheckOps(), [skill.id]: operationId });
   }

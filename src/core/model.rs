@@ -181,19 +181,6 @@ string_enum!(UpdateState, {
     CheckFailed => "check_failed"
 });
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OperationKind {
-    Install,
-    ImportLocal,
-    ImportUrl,
-    CheckUpdates,
-    ApplyUpdate,
-    Delete,
-    Rename,
-    Deploy,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OperationProgress {
     pub phase: String,
@@ -303,34 +290,6 @@ impl UpdateConflictPolicy {
             ))),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BatchItemFailure {
-    pub id: String,
-    pub error: AppError,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DeleteReport {
-    pub deleted: Vec<DeletedItem>,
-    pub failed: Vec<BatchItemFailure>,
-    pub cancelled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct UpdateCheckItem {
-    pub id: String,
-    pub display_name: String,
-    pub update_state: UpdateState,
-    pub remote_revision: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CheckUpdatesReport {
-    pub checked: Vec<UpdateCheckItem>,
-    pub failed: Vec<BatchItemFailure>,
-    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

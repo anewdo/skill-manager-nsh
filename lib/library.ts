@@ -1,14 +1,17 @@
 import { join } from "path";
 import * as api from "./api";
 import { appError, toAppError } from "./errors";
+import { emitProgress } from "./job";
 import { parseSkillManifest } from "./manifest";
 import { displayPath } from "./paths";
 import type {
   AppError,
   ContentSummary,
+  DeleteReport,
   InstalledSkill,
   LocalSkillInfo,
   LocalState,
+  OperationJob,
   PathInfo,
   SkillDescription,
   SkillDetail,
@@ -227,6 +230,52 @@ function mapSkillMdReadError(error: unknown): AppError {
     return appError("INVALID_SKILL", "SKILL.md is not UTF-8");
   }
   return failure;
+}
+
+/** Deletes the given Skills one by one and reports each outcome. */
+export async function deleteSkills(
+  ids: string[],
+  confirmModified: boolean,
+  job: OperationJob,
+): Promise<DeleteReport> {
+  if (ids.length === 0) {
+    throw appError("INVALID_INPUT", "at least one skill id is required");
+  }
+  const report: DeleteReport = { deleted: [], failed: [], cancelled: false };
+  const total = ids.length;
+  for (let index = 0; index < ids.length; index += 1) {
+    const id = ids[index];
+    try {
+      emitProgress(job, {
+        phase: "deleting",
+        current: index,
+        total,
+        cancellable: true,
+      });
+    } catch (error) {
+      const failure = toAppError(error);
+      if (failure.code === "CANCELLED" && index > 0) {
+        report.cancelled = true;
+        break;
+      }
+      throw failure;
+    }
+    try {
+      const item = await api.deleteSkill(id, confirmModified, job.id, job.onEvent);
+      report.deleted.push(item);
+    } catch (error) {
+      const failure = toAppError(error);
+      if (failure.code === "CANCELLED") {
+        if (index === 0) {
+          throw failure;
+        }
+        report.cancelled = true;
+        break;
+      }
+      report.failed.push({ id, error: failure });
+    }
+  }
+  return report;
 }
 
 function safeRelativeSegments(relative: string): string[] {

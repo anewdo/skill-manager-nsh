@@ -1,126 +1,59 @@
 use super::common::*;
-use crate::core::library::update::{
-    apply_update_with_download, check_update_with_download, check_updates,
-    check_updates_with_download,
-};
+use crate::core::error::Result;
+use crate::core::library::common::progress;
+use crate::core::library::update::{UpdateCommit, apply_prepared_update, prepare_update};
+use crate::core::operations::{OperationContext, test_context};
 
 fn read_skill_md(repo: &CentralRepo, relative: &str) -> String {
     fs::read_to_string(skill_path(repo, relative).join("SKILL.md")).unwrap()
 }
 
-#[test]
-fn check_updates_compares_content_and_reports_each_item() {
-    let (_temp, repo, store) = setup();
-    add_existing(&repo, &store, "one", source("owner/one"), "demo", "content");
-    add_existing(
-        &repo,
-        &store,
-        "two",
-        source("owner/two"),
-        "other",
-        "content",
-    );
-    add_existing(
-        &repo,
-        &store,
-        "three",
-        source("owner/three"),
-        "third",
-        "content",
-    );
-    let ids = vec!["one".to_string(), "two".to_string(), "three".to_string()];
-
-    let report = check_updates_with_download(
-        &store,
-        &ids,
-        |id| match id {
-            "one" => Ok(downloaded(&repo, "demo", "content")),
-            "two" => Ok(downloaded(&repo, "other", "changed")),
-            _ => Err(AppError::new(ErrorCode::Network, "offline")),
+fn apply_download(
+    repo: &CentralRepo,
+    store: &Store,
+    id: &str,
+    policy: UpdateConflictPolicy,
+    make: impl FnOnce() -> DownloadedSkill,
+    context: &OperationContext,
+) -> Result<InstalledSkill> {
+    let root_relpath = stored(store, id).root_relpath;
+    let downloaded = make();
+    apply_prepared_update(
+        repo,
+        store,
+        &downloaded,
+        UpdateCommit {
+            skill_id: id.to_string(),
+            expected_root_relpath: root_relpath,
+            policy,
+            progress: progress("installing", false),
         },
-        &crate::core::operations::test_context(false),
+        context,
     )
-    .unwrap();
+}
 
-    assert!(!report.cancelled);
-    assert_eq!(report.checked.len(), 2);
-    assert_eq!(report.failed.len(), 1);
-    assert_eq!(report.failed[0].id, "three");
-    assert_eq!(report.failed[0].error.code, ErrorCode::Network);
-    assert_eq!(report.checked[0].update_state, UpdateState::UpToDate);
+#[test]
+fn prepare_update_returns_the_canonical_remote_source() {
+    let (_temp, repo, store) = setup();
+    add_existing(
+        &repo,
+        &store,
+        "one",
+        source("owner/repo"),
+        "demo",
+        "content",
+    );
+    let context = test_context(false);
+
+    let prepared =
+        prepare_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap();
+
+    assert_eq!(prepared.skill.id, "one");
     assert_eq!(
-        report.checked[0].remote_revision.as_deref(),
-        Some("a".repeat(40).as_str())
+        prepared.source.source_type,
+        source("owner/repo").source_type
     );
-    assert_eq!(report.checked[1].update_state, UpdateState::Available);
-
-    assert_eq!(stored(&store, "one").update_state, UpdateState::UpToDate);
-    assert_eq!(stored(&store, "two").update_state, UpdateState::Available);
-    let failed = stored(&store, "three");
-    assert_eq!(failed.update_state, UpdateState::CheckFailed);
-    assert_eq!(failed.last_error.as_deref(), Some("offline"));
-    assert_eq!(failed.installed_revision, Some("b".repeat(40)));
-    assert!(read_skill_md(&repo, "demo").contains("content"));
-}
-
-#[test]
-fn check_updates_keeps_the_previous_remote_revision_on_failure() {
-    let (_temp, repo, store) = setup();
-    add_existing(
-        &repo,
-        &store,
-        "one",
-        source("owner/repo"),
-        "demo",
-        "content",
-    );
-    store
-        .update_update_check(
-            "one",
-            Some("previous"),
-            UpdateState::Available,
-            1,
-            None,
-            None,
-        )
-        .unwrap();
-
-    check_update_with_download(&store, "one", || {
-        Err(AppError::new(ErrorCode::Network, "timeout"))
-    })
-    .unwrap_err();
-
-    let failed = stored(&store, "one");
-    assert_eq!(failed.remote_revision.as_deref(), Some("previous"));
-    assert_eq!(failed.update_state, UpdateState::CheckFailed);
-    assert_eq!(failed.last_error.as_deref(), Some("timeout"));
-}
-
-#[test]
-fn check_updates_is_cancelled_before_any_download() {
-    let (_temp, repo, store) = setup();
-    add_existing(
-        &repo,
-        &store,
-        "one",
-        source("owner/repo"),
-        "demo",
-        "content",
-    );
-    let ids = vec!["one".to_string()];
-
-    let error = check_updates(
-        &repo,
-        &store,
-        &ids,
-        &crate::core::network::NetworkSettings::default(),
-        &crate::core::operations::test_context(true),
-    )
-    .unwrap_err();
-
-    assert_eq!(error.code, ErrorCode::Cancelled);
-    assert_eq!(stored(&store, "one").update_state, UpdateState::Unknown);
-    assert!(read_skill_md(&repo, "demo").contains("content"));
+    assert!(prepared.source.url.is_some());
 }
 
 #[test]
@@ -134,14 +67,14 @@ fn apply_update_replaces_files_and_advances_the_revision() {
         "demo",
         "content",
     );
-    let context = crate::core::operations::test_context(false);
+    let context = test_context(false);
 
-    let updated = apply_update_with_download(
+    let updated = apply_download(
         &repo,
         &store,
         "one",
         UpdateConflictPolicy::Reject,
-        || Ok(downloaded(&repo, "demo", "updated")),
+        || downloaded(&repo, "demo", "updated"),
         &context,
     )
     .unwrap();
@@ -169,14 +102,14 @@ fn apply_update_without_content_changes_keeps_the_local_copy() {
         "demo",
         "content",
     );
-    let context = crate::core::operations::test_context(false);
+    let context = test_context(false);
 
-    let updated = apply_update_with_download(
+    let updated = apply_download(
         &repo,
         &store,
         "one",
         UpdateConflictPolicy::Reject,
-        || Ok(downloaded(&repo, "demo", "content")),
+        || downloaded(&repo, "demo", "content"),
         &context,
     )
     .unwrap();
@@ -190,7 +123,7 @@ fn apply_update_without_content_changes_keeps_the_local_copy() {
 }
 
 #[test]
-fn apply_update_rejects_local_changes_until_they_are_overwritten() {
+fn prepare_update_rejects_local_changes_until_they_are_overwritten() {
     let (_temp, repo, store) = setup();
     add_existing(
         &repo,
@@ -205,17 +138,10 @@ fn apply_update_rejects_local_changes_until_they_are_overwritten() {
         "---\nname: demo\ndescription: Demo skill\n---\nedited",
     )
     .unwrap();
-    let context = crate::core::operations::test_context(false);
+    let context = test_context(false);
 
-    let error = apply_update_with_download(
-        &repo,
-        &store,
-        "one",
-        UpdateConflictPolicy::Reject,
-        || Ok(downloaded(&repo, "demo", "updated")),
-        &context,
-    )
-    .unwrap_err();
+    let error =
+        prepare_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap_err();
 
     assert_eq!(error.code, ErrorCode::LocalModified);
     assert!(error.details.is_some());
@@ -226,12 +152,22 @@ fn apply_update_rejects_local_changes_until_they_are_overwritten() {
         Some("b".repeat(40))
     );
 
-    let updated = apply_update_with_download(
+    let prepared = prepare_update(
         &repo,
         &store,
         "one",
         UpdateConflictPolicy::Overwrite,
-        || Ok(downloaded(&repo, "demo", "updated")),
+        &context,
+    )
+    .unwrap();
+    assert_eq!(prepared.skill.id, "one");
+
+    let updated = apply_download(
+        &repo,
+        &store,
+        "one",
+        UpdateConflictPolicy::Overwrite,
+        || downloaded(&repo, "demo", "updated"),
         &context,
     )
     .unwrap();
@@ -253,9 +189,10 @@ fn apply_update_rechecks_local_changes_before_committing() {
         "content",
     );
     let path = skill_path(&repo, "demo");
-    let context = crate::core::operations::test_context(false);
+    let context = test_context(false);
+    prepare_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap();
 
-    let error = apply_update_with_download(
+    let error = apply_download(
         &repo,
         &store,
         "one",
@@ -266,7 +203,7 @@ fn apply_update_rechecks_local_changes_before_committing() {
                 "---\nname: demo\ndescription: Demo skill\n---\nedited during download",
             )
             .unwrap();
-            Ok(downloaded(&repo, "demo", "updated"))
+            downloaded(&repo, "demo", "updated")
         },
         &context,
     )
@@ -278,6 +215,43 @@ fn apply_update_rechecks_local_changes_before_committing() {
         stored(&store, "one").installed_revision,
         Some("b".repeat(40))
     );
+    assert!(staging_entries(&repo).is_empty());
+}
+
+#[test]
+fn apply_update_refuses_a_skill_renamed_during_download() {
+    let (_temp, repo, store) = setup();
+    add_existing(
+        &repo,
+        &store,
+        "one",
+        source("owner/repo"),
+        "demo",
+        "content",
+    );
+    let context = test_context(false);
+    let prepared =
+        prepare_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap();
+    let downloaded = downloaded(&repo, "demo", "updated");
+
+    crate::core::library::manage::rename_skill(&repo, &store, "one", "renamed", &context).unwrap();
+    let error = apply_prepared_update(
+        &repo,
+        &store,
+        &downloaded,
+        UpdateCommit {
+            skill_id: "one".to_string(),
+            expected_root_relpath: prepared.skill.root_relpath,
+            policy: UpdateConflictPolicy::Reject,
+            progress: progress("installing", false),
+        },
+        &context,
+    )
+    .unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(read_skill_md(&repo, "renamed").contains("content"));
+    drop(downloaded);
     assert!(staging_entries(&repo).is_empty());
 }
 
@@ -300,14 +274,14 @@ fn apply_update_restores_the_previous_files_when_the_database_update_fails() {
         )
         .unwrap();
     drop(connection);
-    let context = crate::core::operations::test_context(false);
+    let context = test_context(false);
 
-    let error = apply_update_with_download(
+    let error = apply_download(
         &repo,
         &store,
         "one",
         UpdateConflictPolicy::Reject,
-        || Ok(downloaded(&repo, "demo", "updated")),
+        || downloaded(&repo, "demo", "updated"),
         &context,
     )
     .unwrap_err();
@@ -323,38 +297,6 @@ fn apply_update_restores_the_previous_files_when_the_database_update_fails() {
 }
 
 #[test]
-fn apply_update_keeps_the_skill_when_the_download_fails() {
-    let (_temp, repo, store) = setup();
-    add_existing(
-        &repo,
-        &store,
-        "one",
-        source("owner/repo"),
-        "demo",
-        "content",
-    );
-    let context = crate::core::operations::test_context(false);
-
-    let error = apply_update_with_download(
-        &repo,
-        &store,
-        "one",
-        UpdateConflictPolicy::Reject,
-        || Err(AppError::new(ErrorCode::Network, "offline")),
-        &context,
-    )
-    .unwrap_err();
-
-    assert_eq!(error.code, ErrorCode::Network);
-    assert!(read_skill_md(&repo, "demo").contains("content"));
-    assert_eq!(
-        stored(&store, "one").installed_revision,
-        Some("b".repeat(40))
-    );
-    assert!(staging_entries(&repo).is_empty());
-}
-
-#[test]
 fn apply_update_restores_missing_local_files() {
     let (_temp, repo, store) = setup();
     add_existing(
@@ -366,14 +308,14 @@ fn apply_update_restores_missing_local_files() {
         "content",
     );
     fs::remove_dir_all(skill_path(&repo, "demo")).unwrap();
-    let context = crate::core::operations::test_context(false);
+    let context = test_context(false);
 
-    let updated = apply_update_with_download(
+    let updated = apply_download(
         &repo,
         &store,
         "one",
         UpdateConflictPolicy::Reject,
-        || Ok(downloaded(&repo, "demo", "updated")),
+        || downloaded(&repo, "demo", "updated"),
         &context,
     )
     .unwrap();
@@ -384,7 +326,7 @@ fn apply_update_restores_missing_local_files() {
 }
 
 #[test]
-fn apply_update_is_cancelled_before_downloading() {
+fn prepare_update_is_cancelled_before_downloading() {
     let (_temp, repo, store) = setup();
     add_existing(
         &repo,
@@ -394,17 +336,10 @@ fn apply_update_is_cancelled_before_downloading() {
         "demo",
         "content",
     );
-    let context = crate::core::operations::test_context(true);
+    let context = test_context(true);
 
-    let error = apply_update_with_download(
-        &repo,
-        &store,
-        "one",
-        UpdateConflictPolicy::Reject,
-        || Err(AppError::new(ErrorCode::Internal, "download must not run")),
-        &context,
-    )
-    .unwrap_err();
+    let error =
+        prepare_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap_err();
 
     assert_eq!(error.code, ErrorCode::Cancelled);
     assert!(read_skill_md(&repo, "demo").contains("content"));
@@ -438,7 +373,7 @@ fn updating_a_deployed_skill_refreshes_its_copy() {
             crate::core::agents::paths::display(&agent_root).replace('\'', "''")
         ))
         .unwrap();
-    let context = crate::core::operations::test_context(false);
+    let context = test_context(false);
     crate::core::deploy::service::set(
         &store,
         &repo,
@@ -459,12 +394,12 @@ fn updating_a_deployed_skill_refreshes_its_copy() {
             .contains("content")
     );
 
-    apply_update_with_download(
+    apply_download(
         &repo,
         &store,
         "one",
         UpdateConflictPolicy::Reject,
-        || Ok(downloaded(&repo, "demo", "updated")),
+        || downloaded(&repo, "demo", "updated"),
         &context,
     )
     .unwrap();
@@ -513,12 +448,12 @@ fn updating_a_deployed_skill_refreshes_its_copy() {
             .contains("updated")
     );
 
-    apply_update_with_download(
+    apply_download(
         &repo,
         &store,
         "one",
         UpdateConflictPolicy::Reject,
-        || Ok(downloaded(&repo, "demo", "committed")),
+        || downloaded(&repo, "demo", "committed"),
         &context,
     )
     .unwrap();

@@ -8,11 +8,10 @@ use serde::Serialize;
 use crate::core::agents::paths;
 use crate::core::central_repo::CentralRepo;
 use crate::core::deploy;
-use crate::core::error::{AppError, ErrorCode, Result};
-use crate::core::library;
+use crate::core::error::{AppError, Result};
 use crate::core::log;
-use crate::core::model::{DeployMode, OperationKind, OperationProgress, UpdateConflictPolicy};
-use crate::core::operations::{JobEvent, JobEventSink, OperationContext, OperationQueue};
+use crate::core::model::{DeployMode, OperationProgress};
+use crate::core::operations::{JobEvent, JobEventSink, OperationContext};
 use crate::core::store::Store;
 
 pub(crate) struct AppState {
@@ -21,7 +20,6 @@ pub(crate) struct AppState {
 }
 
 static APP_STATE: OnceLock<Result<Arc<AppState>>> = OnceLock::new();
-static OPERATIONS: OnceLock<OperationQueue> = OnceLock::new();
 
 /// Native application services.
 #[module]
@@ -29,40 +27,12 @@ pub struct AppNative;
 
 #[module]
 impl AppNative {
-    /// Returns the current SQLite schema version.
-    pub fn schema_version() -> u32 {
-        crate::core::migrations::LATEST_VERSION
-    }
-
     /// Requests cancellation of a queued or running operation.
     pub fn cancel_job(id: String) -> std::result::Result<(), JsError> {
-        let mut cancelled = false;
-        let mut failure: Option<AppError> = None;
-        match operations().cancel(&id) {
-            Ok(()) => cancelled = true,
-            Err(error) if error.code == ErrorCode::NotFound => {}
-            Err(error) => failure = Some(error),
-        }
-        match crate::core::jobs::cancel(&id) {
-            Ok(()) => cancelled = true,
-            Err(error) if error.code == ErrorCode::NotFound => {}
-            Err(error) if failure.is_none() => failure = Some(error),
-            Err(_) => {}
-        }
-        if let Some(error) = failure {
-            return Err(js_error(error));
-        }
-        if cancelled {
-            Ok(())
-        } else {
-            Err(js_error(AppError::new(
-                ErrorCode::NotFound,
-                "operation was not found",
-            )))
-        }
+        crate::core::jobs::cancel(&id).map_err(js_error)
     }
 
-    /// Runs a Skill deployment or retraction on the local commit lane.
+    /// Sets or retracts one Skill deployment for a TSX-orchestrated job.
     pub async fn set_skill_deployment(
         agent_key: String,
         skill_id: String,
@@ -72,10 +42,10 @@ impl AppNative {
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        let home = paths::home_directory().map_err(js_error)?;
         let mode = DeployMode::parse(&mode)
             .map_err(|_| js_error(AppError::invalid_input("invalid deployment mode")))?;
-        run_job(OperationKind::Deploy, job_id, on_event, move |context| {
+        run_token_job(job_id, on_event, move |context| {
+            let home = paths::home_directory()?;
             deploy::service::set(
                 &state.store,
                 &state.repo,
@@ -96,90 +66,6 @@ impl AppNative {
     pub async fn data_directory() -> std::result::Result<JsonValue, JsError> {
         run_json(|| Ok(app_state()?.repo.root().display().to_string())).await
     }
-
-    /// Runs a rename and returns the renamed Skill.
-    pub async fn rename_skill(
-        id: String,
-        new_name: String,
-        job_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let state = app_state().map_err(js_error)?;
-        run_job(OperationKind::Rename, job_id, on_event, move |context| {
-            library::manage::rename_skill(&state.repo, &state.store, &id, &new_name, &context)
-        })
-        .await
-    }
-
-    /// Runs a batch delete; modified skills require explicit confirmation,
-    /// and deployed skills have their deployments retracted first.
-    pub async fn delete_skills(
-        ids: JsonValue,
-        confirm_modified: bool,
-        job_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let ids = parse_id_list(ids).map_err(js_error)?;
-        let state = app_state().map_err(js_error)?;
-        run_job(OperationKind::Delete, job_id, on_event, move |context| {
-            library::manage::delete_skills(
-                &state.repo,
-                &state.store,
-                &ids,
-                confirm_modified,
-                &context,
-            )
-        })
-        .await
-    }
-
-    /// Runs a manual update check for the given skills.
-    pub async fn check_updates(
-        ids: JsonValue,
-        job_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let ids = parse_id_list(ids).map_err(js_error)?;
-        let state = app_state().map_err(js_error)?;
-        run_job(
-            OperationKind::CheckUpdates,
-            job_id,
-            on_event,
-            move |context| {
-                let network = state.store.settings()?.network();
-                library::update::check_updates(&state.repo, &state.store, &ids, &network, &context)
-            },
-        )
-        .await
-    }
-
-    /// Runs an update for one skill and returns the updated Skill.
-    pub async fn apply_update(
-        id: String,
-        conflict_policy: String,
-        job_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let policy = UpdateConflictPolicy::from_request(&conflict_policy).map_err(js_error)?;
-        let state = app_state().map_err(js_error)?;
-        run_job(
-            OperationKind::ApplyUpdate,
-            job_id,
-            on_event,
-            move |context| {
-                let network = state.store.settings()?.network();
-                library::update::apply_update(
-                    &state.repo,
-                    &state.store,
-                    &id,
-                    policy,
-                    &network,
-                    &context,
-                )
-            },
-        )
-        .await
-    }
 }
 
 pub(crate) fn app_state() -> Result<Arc<AppState>> {
@@ -196,10 +82,6 @@ pub(crate) fn app_state() -> Result<Arc<AppState>> {
         .clone()
 }
 
-pub(crate) fn operations() -> &'static OperationQueue {
-    OPERATIONS.get_or_init(OperationQueue::new)
-}
-
 enum JobMessage<T> {
     Event(JobEvent),
     Done(Result<T>),
@@ -210,23 +92,6 @@ struct SubmittedJob<T> {
 }
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
-
-/// Submits a job on its lane and returns the channel of its events and result.
-fn submit_job<T: Serialize + Send + 'static>(
-    kind: OperationKind,
-    id: String,
-    job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
-) -> Result<SubmittedJob<T>> {
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<JobMessage<T>>();
-    let sink_sender = sender.clone();
-    let sink: JobEventSink = Arc::new(move |event| {
-        let _ = sink_sender.send(JobMessage::Event(event));
-    });
-    operations().submit(kind, id, sink, job, move |result| {
-        let _ = sender.send(JobMessage::Done(result));
-    })?;
-    Ok(SubmittedJob { receiver })
-}
 
 /// Runs one primitive call for a TSX-orchestrated job, forwarding events from
 /// its worker thread to the callback on the engine thread.
@@ -252,7 +117,7 @@ where
 {
     let control = crate::core::jobs::control(&job_id).map_err(js_error)?;
     let sink: JobEventSink = Arc::new(|_| {});
-    let context = operations().token_context(control, sink);
+    let context = OperationContext::new(control, sink);
     run_json(move || work(context)).await
 }
 
@@ -266,7 +131,7 @@ fn submit_token_job<T: Serialize + Send + 'static>(
     let sink: JobEventSink = Arc::new(move |event| {
         let _ = sink_sender.send(JobMessage::Event(event));
     });
-    let context = operations().token_context(control, sink);
+    let context = OperationContext::new(control, sink);
     std::thread::Builder::new()
         .name("skills-manager-job".to_owned())
         .spawn(move || {
@@ -278,24 +143,9 @@ fn submit_token_job<T: Serialize + Send + 'static>(
     Ok(SubmittedJob { receiver })
 }
 
-/// Submits a job on its lane without holding a thread while it waits, then
-/// forwards its events to the callback on the engine thread.
-///
-/// Consecutive progress reports are coalesced and throttled before reaching
-/// the callback; other events and the final result keep their order.
-pub(crate) async fn run_job<T>(
-    kind: OperationKind,
-    id: String,
-    on_event: Callback<JsonValue>,
-    job: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
-) -> std::result::Result<JsonValue, JsError>
-where
-    T: Serialize + Send + 'static,
-{
-    let submitted = submit_job(kind, id, job).map_err(js_error)?;
-    await_job(submitted, on_event).await
-}
-
+/// Forwards a token job's events to the engine-thread callback; consecutive
+/// progress reports are coalesced and throttled while other events and the
+/// final result keep their order.
 async fn await_job<T>(
     submitted: SubmittedJob<T>,
     on_event: Callback<JsonValue>,
@@ -404,11 +254,6 @@ fn post_event(callback: &Callback<JsonValue>, event: &JobEvent) {
     }
 }
 
-fn parse_id_list(value: JsonValue) -> Result<Vec<String>> {
-    serde_json::from_value(value)
-        .map_err(|error| AppError::invalid_input(format!("invalid id list: {error}")))
-}
-
 pub(crate) async fn run_json<T>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> std::result::Result<JsonValue, JsError>
@@ -453,6 +298,7 @@ pub(crate) fn js_error(error: AppError) -> JsError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorCode;
 
     #[test]
     fn native_errors_keep_structured_fields() {

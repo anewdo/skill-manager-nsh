@@ -1,7 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
+use std::sync::Arc;
 
 use super::authorize::EntryState;
 use super::baseline;
@@ -12,12 +11,11 @@ use crate::core::central_repo::CentralRepo;
 use crate::core::content_identity::content_hash;
 use crate::core::error::ErrorCode;
 use crate::core::model::{
-    DeployMode, InstalledSkill, LocalState, OperationKind, PendingDeployment, PendingOperation,
-    UpdateState,
+    DeployMode, InstalledSkill, LocalState, PendingDeployment, PendingOperation, UpdateState,
 };
-use crate::core::operations::{self, OperationQueue};
+use crate::core::operations;
 use crate::core::store::Store;
-use crate::core::test_support::{TempDir, run_blocking};
+use crate::core::test_support::TempDir;
 
 struct Env {
     repo: CentralRepo,
@@ -606,17 +604,11 @@ fn deleting_a_deployed_skill_retracts_its_link() {
     }
     let context = operations::test_context(false);
 
-    let report = crate::core::library::manage::delete_skills(
-        &env.repo,
-        &env.store,
-        &["one".to_owned()],
-        false,
-        &context,
-    )
-    .unwrap();
+    let deleted =
+        crate::core::library::manage::delete_skill(&env.repo, &env.store, "one", false, &context)
+            .unwrap();
 
-    assert!(report.failed.is_empty(), "{:?}", report.failed);
-    assert_eq!(report.deleted.len(), 1);
+    assert_eq!(deleted.id, "one");
     assert!(fs::symlink_metadata(env.root.join("demo")).is_err());
     assert!(deployment_record(&env, "one").is_none());
     assert!(env.store.skill("one").unwrap().is_none());
@@ -631,17 +623,11 @@ fn deleting_a_deployed_skill_retracts_its_copy() {
     assert!(env.root.join("demo").join("SKILL.md").is_file());
     let context = operations::test_context(false);
 
-    let report = crate::core::library::manage::delete_skills(
-        &env.repo,
-        &env.store,
-        &["one".to_owned()],
-        false,
-        &context,
-    )
-    .unwrap();
+    let deleted =
+        crate::core::library::manage::delete_skill(&env.repo, &env.store, "one", false, &context)
+            .unwrap();
 
-    assert_eq!(report.deleted.len(), 1);
-    assert!(report.failed.is_empty());
+    assert_eq!(deleted.id, "one");
     assert!(fs::symlink_metadata(env.root.join("demo")).is_err());
     assert!(deployment_record(&env, "one").is_none());
     assert!(!env.repo.skill_path("demo").unwrap().exists());
@@ -659,20 +645,11 @@ fn a_changed_copy_refuses_deleting_its_skill() {
     .unwrap();
     let context = operations::test_context(false);
 
-    let report = crate::core::library::manage::delete_skills(
-        &env.repo,
-        &env.store,
-        &["one".to_owned()],
-        false,
-        &context,
-    )
-    .unwrap();
+    let error =
+        crate::core::library::manage::delete_skill(&env.repo, &env.store, "one", false, &context)
+            .unwrap_err();
 
-    assert!(report.deleted.is_empty());
-    assert_eq!(
-        report.failed[0].error.details.as_ref().unwrap()["reason"],
-        "copy_modified"
-    );
+    assert_eq!(error.details.as_ref().unwrap()["reason"], "copy_modified");
     assert!(env.root.join("demo").join("SKILL.md").is_file());
     assert!(deployment_record(&env, "one").is_some());
     assert!(env.store.skill("one").unwrap().is_some());
@@ -693,16 +670,11 @@ fn deleting_a_skill_whose_deployment_is_gone_clears_the_record() {
     super::link::remove(&env.root.join("demo")).unwrap();
     let context = operations::test_context(false);
 
-    let report = crate::core::library::manage::delete_skills(
-        &env.repo,
-        &env.store,
-        &["one".to_owned()],
-        false,
-        &context,
-    )
-    .unwrap();
+    let deleted =
+        crate::core::library::manage::delete_skill(&env.repo, &env.store, "one", false, &context)
+            .unwrap();
 
-    assert_eq!(report.deleted.len(), 1);
+    assert_eq!(deleted.id, "one");
     assert!(deployment_record(&env, "one").is_none());
     assert!(env.store.skill("one").unwrap().is_none());
 }
@@ -805,76 +777,6 @@ fn changing_an_agent_path_removes_clean_copies_and_keeps_modified_ones() {
     assert!(!env.store.skill_is_deployed("one").unwrap());
     assert!(!env.store.skill_is_deployed("two").unwrap());
     assert!(env.store.pending_deployments(None).unwrap().is_empty());
-}
-
-#[test]
-fn deployment_writes_wait_for_the_local_lane() {
-    let env = env(DeployMode::Link);
-    add_skill(&env, "one", "demo");
-    let queue = OperationQueue::new();
-    let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
-    let (started_sender, started_receiver) = mpsc::channel();
-    let (release_sender, release_receiver) = mpsc::channel();
-
-    let blocking_store = env.store.clone();
-    let blocking_log = log.clone();
-    let blocking_queue = queue.clone();
-    let blocking = thread::spawn(move || {
-        blocking_queue
-            .run_in_maintenance(move || {
-                let _ = blocking_store.settings();
-                blocking_log.lock().unwrap().push("local");
-                started_sender.send(()).unwrap();
-                release_receiver.recv().unwrap();
-                Ok(())
-            })
-            .unwrap();
-    });
-    started_receiver.recv().unwrap();
-
-    let job_store = env.store.clone();
-    let job_repo = env.repo.clone();
-    let job_home = env.home.clone();
-    let job_agent = env.agent.clone();
-    let deploy_log = log.clone();
-    let deployer = thread::spawn(move || {
-        run_blocking(
-            &queue,
-            OperationKind::Deploy,
-            "deploy".to_string(),
-            crate::core::test_support::silent_sink(),
-            move |context| {
-                let outcome = service::set(
-                    &job_store,
-                    &job_repo,
-                    &job_home,
-                    service::DeploymentRequest {
-                        agent_key: &job_agent,
-                        skill_id: "one",
-                        enabled: true,
-                        mode: None,
-                    },
-                    &context,
-                )?;
-                deploy_log.lock().unwrap().push("deploy");
-                Ok(outcome)
-            },
-        )
-        .unwrap()
-    });
-
-    thread::sleep(std::time::Duration::from_millis(200));
-    assert!(fs::symlink_metadata(env.root.join("demo")).is_err());
-    release_sender.send(()).unwrap();
-    blocking.join().unwrap();
-    let outcome = deployer.join().unwrap();
-    assert!(outcome.changed);
-
-    assert_eq!(*log.lock().unwrap(), ["local", "deploy"]);
-    assert!(is_link(
-        &fs::symlink_metadata(env.root.join("demo")).unwrap()
-    ));
-    assert!(deployment_record(&env, "one").is_some());
 }
 
 #[test]

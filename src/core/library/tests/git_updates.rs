@@ -1,19 +1,15 @@
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use super::common::*;
-use crate::core::error::Result;
-use crate::core::library::update::{apply_update_with_download, check_updates_with_transport};
-use crate::core::model::CheckUpdatesReport;
+use crate::core::error::ErrorCode;
 use crate::core::network::NetworkSettings;
-use crate::core::operations::{OperationContext, test_context};
-use crate::core::sources::common::DownloadObserver;
+use crate::core::operations::test_context;
+use crate::core::sources::github::common::{GitIdentity, GitVerification};
 use crate::core::sources::github::input;
+use crate::core::sources::github::repository::prepare_download;
 use crate::core::sources::github::snapshot::RepositorySnapshot;
-use crate::core::sources::github::updates::{
-    GitRepositories, GitUpdateTransport, RemoteTarget, resolve_target,
-};
+use crate::core::sources::github::updates::{resolve_target, skill_root};
 use crate::core::test_support::TempDir;
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -52,243 +48,179 @@ fn fixture() -> TempDir {
     temp
 }
 
-// 常驻回归：所有文件和数据库均在临时目录，与用户技能库隔离。
-struct ControlledGit<'a> {
-    repo: &'a CentralRepo,
-    context: &'a OperationContext,
-    remotes: BTreeMap<String, PathBuf>,
-    fail_query: bool,
-    fail_fetch: Option<String>,
-    cancel_on_download: Option<usize>,
-    download_count: usize,
-}
-
-impl<'a> ControlledGit<'a> {
-    fn new(repo: &'a CentralRepo, remote: &Path, context: &'a OperationContext) -> Self {
-        Self {
-            repo,
-            context,
-            remotes: [("owner/repo".into(), remote.to_path_buf())].into(),
-            fail_query: false,
-            fail_fetch: None,
-            cancel_on_download: None,
-            download_count: 0,
-        }
-    }
-
-    fn check(&mut self, store: &Store, ids: &[&str]) -> CheckUpdatesReport {
-        check_updates_with_transport(
-            self.repo,
-            store,
-            &ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
-            &NetworkSettings::default(),
-            self.context,
-            self,
-        )
-        .unwrap()
-    }
-}
-
-impl GitUpdateTransport for ControlledGit<'_> {
-    fn resolve(
-        &mut self,
-        source: &SkillSource,
-        observer: &dyn DownloadObserver,
-    ) -> Result<RemoteTarget> {
-        if self.fail_query {
-            return Err(AppError::new(ErrorCode::Network, "offline").retryable(true));
-        }
-        let remote = &self.remotes[source.repository.as_deref().unwrap()];
-        let url = reqwest::Url::from_file_path(remote).unwrap().to_string();
-        resolve_target(
-            &url,
-            source.git_ref.as_deref(),
-            &NetworkSettings::default(),
-            observer,
-        )
-    }
-
-    fn fetch(
-        &mut self,
-        target: &RemoteTarget,
-        observer: &dyn DownloadObserver,
-    ) -> Result<RepositorySnapshot> {
-        if self.fail_fetch.as_deref() == Some(&target.reference) {
-            return Err(AppError::new(ErrorCode::Git, "fetch failed").retryable(true));
-        }
-        let snapshot = GitRepositories {
-            staging: &self.repo.staging_dir(),
-            network: &NetworkSettings::default(),
-        }
-        .fetch(target, observer)?;
-        Ok(snapshot)
-    }
-
-    fn download(
-        &mut self,
-        snapshot: &RepositorySnapshot,
-        root: &str,
-        observer: &dyn DownloadObserver,
-    ) -> Result<DownloadedSkill> {
-        self.download_count += 1;
-        if self.cancel_on_download == Some(self.download_count) {
-            return Err(crate::core::operations::cancelled_error());
-        }
-        let downloaded = GitRepositories {
-            staging: &self.repo.staging_dir(),
-            network: &NetworkSettings::default(),
-        }
-        .download(snapshot, root, observer)?;
-        Ok(downloaded)
-    }
-}
-
-fn add(
+fn snapshot_for(
     repo: &CentralRepo,
-    store: &Store,
-    id: &str,
-    root: &str,
-    reference: Option<&str>,
-    body: &str,
-) {
-    add_existing(
-        repo,
-        store,
-        id,
-        input::source("owner/repo", reference, root).unwrap(),
-        id,
-        body,
-    );
+    remote: &Path,
+    revision: &str,
+    reference: &str,
+    context: &crate::core::operations::OperationContext,
+) -> RepositorySnapshot {
+    let url = reqwest::Url::from_file_path(remote).unwrap().to_string();
+    let network = NetworkSettings::default();
+    let mut snapshot =
+        RepositorySnapshot::fetch(&repo.staging_dir(), &url, revision, &network, context).unwrap();
+    snapshot.reference = reference.to_string();
+    snapshot
 }
 
 #[test]
-fn same_commit_survives_restart_failure_retry_and_keeps_available_and_local_changes() {
+fn snapshot_identity_and_content_track_the_skill_tree() {
     let remote = fixture();
-    let (_temp, repo, store) = setup();
-    add(&repo, &store, "one", "skills/one", None, "old version");
+    let (_temp, repo, _store) = setup();
     let context = test_context(false);
-    let mut transport = ControlledGit::new(&repo, remote.path(), &context);
-    let first = transport.check(&store, &["one"]);
-    assert_eq!(first.checked[0].update_state, UpdateState::Available);
-    drop(store);
-    let store = Store::open(&repo).unwrap();
-    write_skill(&skill_path(&repo, "one"), "one", "local changes");
-    store
-        .update_local_state("one", Some("local-hash"), LocalState::Modified, 5)
-        .unwrap();
-    transport.fail_query = true;
-    let failed = transport.check(&store, &["one"]);
-    assert_eq!(failed.failed[0].error.code, ErrorCode::Network);
-    assert_eq!(
-        stored(&store, "one").remote_revision,
-        first.checked[0].remote_revision
-    );
-    assert!(store.git_verification("one").unwrap().is_some());
-    transport.fail_query = false;
-    let report = transport.check(&store, &["one"]);
-    assert_eq!(report.checked[0].update_state, UpdateState::Available);
-    assert_eq!(stored(&store, "one").local_state, LocalState::Modified);
-    assert!(
-        fs::read_to_string(skill_path(&repo, "one").join("SKILL.md"))
-            .unwrap()
-            .contains("local changes")
-    );
-    let error = apply_update_with_download(
+    let network = NetworkSettings::default();
+    let url = reqwest::Url::from_file_path(remote.path())
+        .unwrap()
+        .to_string();
+    let source_one = input::source("owner/repo", None, "skills/one").unwrap();
+    let source_two = input::source("owner/repo", None, "skills/two").unwrap();
+
+    let target = resolve_target(&url, source_one.git_ref.as_deref(), &network, &context).unwrap();
+    assert_eq!(target.reference, "refs/heads/main");
+    assert_eq!(target.revision, git(remote.path(), &["rev-parse", "HEAD"]));
+
+    let snapshot = snapshot_for(
         &repo,
-        &store,
-        "one",
-        UpdateConflictPolicy::Reject,
-        || panic!("local protection must run before downloading"),
+        remote.path(),
+        &target.revision,
+        &target.reference,
+        &context,
+    );
+    let root_one = skill_root(&snapshot, &source_one, &network.proxy, &context).unwrap();
+    assert_eq!(root_one, "skills/one");
+    let root_two = skill_root(&snapshot, &source_two, &network.proxy, &context).unwrap();
+    assert_eq!(root_two, "skills/two");
+    let identity_one = snapshot
+        .identity(&root_one, &network.proxy, &context)
+        .unwrap();
+    let identity_two = snapshot
+        .identity(&root_two, &network.proxy, &context)
+        .unwrap();
+    assert_eq!(identity_one.reference, "refs/heads/main");
+    assert_eq!(identity_one.revision, target.revision);
+    let downloaded_one = prepare_download(
+        &snapshot,
+        &root_one,
+        &repo.staging_dir(),
+        &network.proxy,
         &context,
     )
-    .unwrap_err();
-    assert_eq!(error.code, ErrorCode::LocalModified);
-}
+    .unwrap();
+    assert_eq!(downloaded_one.git_identity.as_ref(), Some(&identity_one));
+    assert_eq!(
+        downloaded_one.revision.as_deref(),
+        Some(target.revision.as_str())
+    );
+    let hash_one = content_hash(&downloaded_one.skill_root).unwrap();
+    let downloaded_two = prepare_download(
+        &snapshot,
+        &root_two,
+        &repo.staging_dir(),
+        &network.proxy,
+        &context,
+    )
+    .unwrap();
+    let hash_two = content_hash(&downloaded_two.skill_root).unwrap();
 
-#[test]
-fn changed_commit_refreshes_changed_skill_and_keeps_same_tree_available() {
-    let remote = fixture();
-    let (_temp, repo, store) = setup();
-    add(&repo, &store, "one", "skills/one", None, "old");
-    add(&repo, &store, "two", "skills/two", None, "second");
-    let context = test_context(false);
-    let mut transport = ControlledGit::new(&repo, remote.path(), &context);
-    transport.check(&store, &["one", "two"]);
+    // An unrelated commit changes the revision while both Skill trees stay equal.
     fs::write(remote.path().join("README.md"), "outside").unwrap();
-    let revision = commit(remote.path());
-    let report = transport.check(&store, &["one", "two"]);
-    assert_eq!(report.checked[0].update_state, UpdateState::Available);
-    assert_eq!(report.checked[0].remote_revision.as_ref(), Some(&revision));
-    assert_eq!(report.checked[1].update_state, UpdateState::UpToDate);
+    let revision_after_readme = commit(remote.path());
+    let target_after_readme =
+        resolve_target(&url, source_one.git_ref.as_deref(), &network, &context).unwrap();
+    assert_ne!(target_after_readme.revision, target.revision);
+    let snapshot_after_readme = snapshot_for(
+        &repo,
+        remote.path(),
+        &target_after_readme.revision,
+        &target_after_readme.reference,
+        &context,
+    );
+    let identity_one_after = snapshot_after_readme
+        .identity(&root_one, &network.proxy, &context)
+        .unwrap();
+    assert_eq!(identity_one_after.tree, identity_one.tree);
+    assert_eq!(identity_one_after.revision, revision_after_readme);
+    let downloaded_one_after = prepare_download(
+        &snapshot_after_readme,
+        &root_one,
+        &repo.staging_dir(),
+        &network.proxy,
+        &context,
+    )
+    .unwrap();
+    assert_eq!(
+        content_hash(&downloaded_one_after.skill_root).unwrap(),
+        hash_one
+    );
+
+    // Editing one Skill changes only that Skill's tree and content hash.
     write_skill(&remote.path().join("skills/two"), "two", "changed");
     commit(remote.path());
-    let report = transport.check(&store, &["one", "two"]);
-    assert!(
-        report
-            .checked
-            .iter()
-            .all(|item| item.update_state == UpdateState::Available)
+    let target_changed =
+        resolve_target(&url, source_one.git_ref.as_deref(), &network, &context).unwrap();
+    let snapshot_changed = snapshot_for(
+        &repo,
+        remote.path(),
+        &target_changed.revision,
+        &target_changed.reference,
+        &context,
+    );
+    let identity_one_changed = snapshot_changed
+        .identity(&root_one, &network.proxy, &context)
+        .unwrap();
+    assert_eq!(identity_one_changed.tree, identity_one.tree);
+    let identity_two_changed = snapshot_changed
+        .identity(&root_two, &network.proxy, &context)
+        .unwrap();
+    assert_ne!(identity_two_changed.tree, identity_two.tree);
+    let downloaded_two_changed = prepare_download(
+        &snapshot_changed,
+        &root_two,
+        &repo.staging_dir(),
+        &network.proxy,
+        &context,
+    )
+    .unwrap();
+    assert_ne!(
+        content_hash(&downloaded_two_changed.skill_root).unwrap(),
+        hash_two
     );
 }
 
 #[test]
-fn missing_path_and_group_failure_leave_other_items_processable() {
+fn missing_skill_path_reports_path_not_found() {
     let remote = fixture();
-    git(remote.path(), &["branch", "broken"]);
-    let other_remote = fixture();
-    let (_temp, repo, store) = setup();
-    add(&repo, &store, "missing", "missing", None, "old");
-    add(&repo, &store, "one", "skills/one", None, "first");
-    add(
-        &repo,
-        &store,
-        "broken",
-        "skills/one",
-        Some("refs/heads/broken"),
-        "first",
-    );
-    add(
-        &repo,
-        &store,
-        "broken-two",
-        "skills/two",
-        Some("refs/heads/broken"),
-        "second",
-    );
-    add_existing(
-        &repo,
-        &store,
-        "other",
-        input::source("owner/other", None, "skills/two").unwrap(),
-        "other",
-        "second",
-    );
+    let (_temp, repo, _store) = setup();
     let context = test_context(false);
-    let mut transport = ControlledGit::new(&repo, remote.path(), &context);
-    transport
-        .remotes
-        .insert("owner/other".into(), other_remote.path().to_path_buf());
-    transport.fail_fetch = Some("refs/heads/broken".into());
-    let report = transport.check(&store, &["missing", "one", "broken", "broken-two", "other"]);
-    assert_eq!(report.checked.len(), 2);
-    assert_eq!(report.failed.len(), 3);
-    assert_eq!(
-        report.failed[0].error.details.as_ref().unwrap()["reason"],
-        "path_not_found"
+    let network = NetworkSettings::default();
+    let url = reqwest::Url::from_file_path(remote.path())
+        .unwrap()
+        .to_string();
+    let source = input::source("owner/repo", None, "missing").unwrap();
+    let target = resolve_target(&url, None, &network, &context).unwrap();
+    let snapshot = snapshot_for(
+        &repo,
+        remote.path(),
+        &target.revision,
+        &target.reference,
+        &context,
     );
-    assert!(store.git_verification("missing").unwrap().is_none());
+    let root = skill_root(&snapshot, &source, &network.proxy, &context).unwrap();
+
+    let error = snapshot
+        .identity(&root, &network.proxy, &context)
+        .unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(error.details.as_ref().unwrap()["reason"], "path_not_found");
 }
 
 #[test]
-fn changed_tree_rejects_links_and_preserves_the_last_successful_verification() {
+fn staging_rejects_links_in_the_changed_tree() {
     let remote = fixture();
-    let (_temp, repo, store) = setup();
-    add(&repo, &store, "one", "skills/one", None, "first");
-    add(&repo, &store, "two", "skills/two", None, "second");
+    let (_temp, repo, _store) = setup();
     let context = test_context(false);
-    let mut transport = ControlledGit::new(&repo, remote.path(), &context);
-    transport.check(&store, &["one", "two"]);
-    let previous = store.git_verification("one").unwrap().unwrap();
+    let network = NetworkSettings::default();
     let oid = git(remote.path(), &["rev-parse", "HEAD:skills/one/SKILL.md"]);
     git(
         remote.path(),
@@ -302,28 +234,58 @@ fn changed_tree_rejects_links_and_preserves_the_last_successful_verification() {
         ],
     );
     git(remote.path(), &["commit", "-m", "unsafe link"]);
-    let report = transport.check(&store, &["one", "two"]);
-    assert_eq!(report.failed[0].error.code, ErrorCode::UnsafePath);
-    assert_eq!(report.checked[0].id, "two");
-    assert_eq!(
-        store.git_verification("one").unwrap().unwrap().identity,
-        previous.identity
+    let url = reqwest::Url::from_file_path(remote.path())
+        .unwrap()
+        .to_string();
+    let target = resolve_target(&url, None, &network, &context).unwrap();
+    let snapshot = snapshot_for(
+        &repo,
+        remote.path(),
+        &target.revision,
+        &target.reference,
+        &context,
     );
+
+    let before = staging_entries(&repo).len();
+    let error = prepare_download(
+        &snapshot,
+        "skills/one",
+        &repo.staging_dir(),
+        &network.proxy,
+        &context,
+    )
+    .unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::UnsafePath);
+    assert_eq!(staging_entries(&repo).len(), before);
 }
 
 #[test]
-fn cancellation_preserves_completed_checks() {
-    let remote = fixture();
+fn git_verification_binds_the_skill_lineage() {
     let (_temp, repo, store) = setup();
-    add(&repo, &store, "one", "skills/one", None, "first");
-    add(&repo, &store, "two", "skills/two", None, "second");
-    let context = test_context(false);
-    let mut transport = ControlledGit::new(&repo, remote.path(), &context);
-    transport.cancel_on_download = Some(2);
-    let report = transport.check(&store, &["one", "two"]);
-    assert!(report.cancelled);
-    assert_eq!(report.checked.len(), 1);
-    assert!(report.failed.is_empty());
-    assert_eq!(stored(&store, "one").update_state, UpdateState::Available);
-    assert_eq!(stored(&store, "two").update_state, UpdateState::Unknown);
+    let skill = add_existing(
+        &repo,
+        &store,
+        "one",
+        source("owner/repo"),
+        "demo",
+        "content",
+    );
+    let mut download = downloaded(&repo, "demo", "content");
+    let identity = GitIdentity {
+        reference: "refs/heads/main".to_string(),
+        root: "skill".to_string(),
+        revision: "a".repeat(40),
+        tree: "t".repeat(40),
+    };
+    download.git_identity = Some(identity.clone());
+    let hash = content_hash(&download.skill_root).unwrap();
+    let verification = GitVerification::from_download(&skill, &download, &hash).unwrap();
+    let canonical =
+        crate::core::sources::common::canonical_source(skill.source.clone().unwrap()).unwrap();
+
+    assert_eq!(verification.source, canonical);
+    assert_eq!(verification.identity, identity);
+    assert_eq!(verification.baseline_hash, skill.baseline_hash);
+    assert_eq!(verification.content_hash, hash);
 }

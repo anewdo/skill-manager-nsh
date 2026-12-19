@@ -3,9 +3,10 @@ use std::path::Path;
 use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 
-use crate::api::native::{app_state, js_error, run_json};
+use crate::api::native::{app_state, js_error, run_json, run_value};
 use crate::core::error::{AppError, ErrorCode};
-use crate::core::model::{LocalState, Settings};
+use crate::core::model::{LocalState, Settings, UpdateState};
+use crate::core::sources::github::common::GitVerification;
 
 /// One Skill and Agent pair recorded as deployed.
 #[derive(Serialize)]
@@ -30,11 +31,6 @@ impl StoreNative {
         run_json(move || app_state()?.store.skill(&id)).await
     }
 
-    /// Reads the Skill record installed from one source key, or null.
-    pub async fn skill_by_source(source_key: String) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || app_state()?.store.skill_by_source(&source_key)).await
-    }
-
     /// Updates one Skill's observed local state and returns its record.
     pub async fn update_skill_local_state(
         id: String,
@@ -49,6 +45,42 @@ impl StoreNative {
             store
                 .skill(&id)?
                 .ok_or_else(|| AppError::new(ErrorCode::NotFound, "skill was not found"))
+        })
+        .await
+    }
+
+    /// Reads one Skill's stored Git verification, or null when none exists.
+    pub async fn git_verification(id: String) -> std::result::Result<JsonValue, JsError> {
+        run_json(move || app_state()?.store.git_verification(&id)).await
+    }
+
+    /// Records one update check result.
+    pub async fn update_update_check(
+        id: String,
+        remote_revision: Option<String>,
+        update_state: String,
+        checked_at: i64,
+        last_error: Option<String>,
+        verification: Option<JsonValue>,
+    ) -> std::result::Result<(), JsError> {
+        let state = UpdateState::parse(&update_state).map_err(js_error)?;
+        let verification = verification
+            .map(serde_json::from_value::<GitVerification>)
+            .transpose()
+            .map_err(|error| {
+                js_error(AppError::invalid_input(format!(
+                    "invalid git verification: {error}"
+                )))
+            })?;
+        run_value(move || {
+            app_state()?.store.update_update_check(
+                &id,
+                remote_revision.as_deref(),
+                state,
+                checked_at,
+                last_error.as_deref(),
+                verification.as_ref(),
+            )
         })
         .await
     }
