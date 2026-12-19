@@ -49,7 +49,7 @@ pub struct CommitOutcome {
 
 /// Canonicalizes an install source and clears a stale lineage whose files are gone,
 /// rejecting a duplicate before any download starts.
-pub(crate) fn prepare_install_source(
+pub(crate) fn validate_install_source(
     repo: &CentralRepo,
     store: &Store,
     source: SkillSource,
@@ -277,7 +277,7 @@ struct LocalReimport<'a> {
     commit_progress: OperationProgress,
 }
 
-fn update_local_skill(job: LocalReimport<'_>) -> Result<CommitOutcome> {
+fn update_local_skill(reimport: LocalReimport<'_>) -> Result<CommitOutcome> {
     let LocalReimport {
         repo,
         store,
@@ -287,7 +287,7 @@ fn update_local_skill(job: LocalReimport<'_>) -> Result<CommitOutcome> {
         hash,
         context,
         commit_progress,
-    } = job;
+    } = reimport;
     context.check_cancelled()?;
     context.progress(commit_progress)?;
     let target = repo.skill_path(&existing.root_relpath)?;

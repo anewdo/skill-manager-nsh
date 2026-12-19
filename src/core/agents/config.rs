@@ -231,7 +231,7 @@ fn conflict(reason: &str, name: &str) -> AppError {
 }
 
 /// Requires the directory, or the nearest existing ancestor of one that does
-/// not exist yet, to be a directory. Creating it is a deployment's job.
+/// not exist yet, to be a directory. Creating it is a deployment's responsibility.
 fn ensure_directory(path: &Path) -> Result<()> {
     let mut current = path;
     loop {

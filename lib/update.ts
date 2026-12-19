@@ -1,6 +1,6 @@
 import * as api from "./api";
 import { appError, toAppError } from "./errors";
-import { emitProgress } from "./job";
+import { emitProgress } from "./operation";
 import {
   downloadedGitContent,
   downloadedRemoteContent,
@@ -16,8 +16,8 @@ import type {
   GitRemoteTarget,
   GitSnapshot,
   InstalledSkill,
-  JobEvent,
-  OperationJob,
+  OperationEvent,
+  OperationContext,
   OperationProgress,
   SkillSource,
   UpdateCheckItem,
@@ -26,7 +26,7 @@ import type {
 } from "./types";
 
 interface CheckSession {
-  job: OperationJob;
+  context: OperationContext;
   targets: Map<string, Promise<GitRemoteTarget>>;
   resolvedTargets: Map<string, GitRemoteTarget>;
   snapshots: Map<string, Promise<GitSnapshot>>;
@@ -44,12 +44,12 @@ function cacheKey(url: string, reference: string | null): string {
 }
 
 function checkForwarder(
-  job: OperationJob,
+  context: OperationContext,
   item: CheckProgress,
-): (event: JobEvent) => void {
+): (event: OperationEvent) => void {
   return (event) => {
     if (event.type !== "progress") {
-      job.onEvent(event);
+      context.onEvent(event);
       return;
     }
     const progress = event.progress;
@@ -68,7 +68,7 @@ function checkForwarder(
     if (progress.bytes_total !== undefined) {
       mapped.bytes_total = progress.bytes_total;
     }
-    job.onEvent({ type: "progress", progress: mapped });
+    context.onEvent({ type: "progress", progress: mapped });
   };
 }
 
@@ -76,7 +76,7 @@ function checkForwarder(
 async function cachedTarget(
   session: CheckSession,
   source: SkillSource,
-  forward: (event: JobEvent) => void,
+  forward: (event: OperationEvent) => void,
 ): Promise<GitRemoteTarget> {
   const url = source.url;
   if (url === undefined) {
@@ -85,7 +85,7 @@ async function cachedTarget(
   const key = cacheKey(url, source.git_ref ?? null);
   let pending = session.targets.get(key);
   if (pending === undefined) {
-    pending = api.resolveGitTarget(url, source.git_ref ?? null, session.job.id, forward);
+    pending = api.resolveGitTarget(url, source.git_ref ?? null, session.context.id, forward);
     session.targets.set(key, pending);
   }
   const resolved = await pending;
@@ -102,7 +102,7 @@ async function cachedTarget(
 async function cachedSnapshot(
   session: CheckSession,
   target: GitRemoteTarget,
-  forward: (event: JobEvent) => void,
+  forward: (event: OperationEvent) => void,
 ): Promise<GitSnapshot> {
   const key = cacheKey(target.url, target.reference);
   let pending = session.snapshots.get(key);
@@ -112,7 +112,7 @@ async function cachedSnapshot(
         target.url,
         target.reference,
         target.revision,
-        session.job.id,
+        session.context.id,
         forward,
       )
       .then((snapshot) => {
@@ -124,9 +124,17 @@ async function cachedSnapshot(
   return await pending;
 }
 
-async function releaseDownloadQuietly(id: string): Promise<void> {
+async function releaseDownloadedSourceQuietly(id: string): Promise<void> {
   try {
-    await api.releaseDownload(id);
+    await api.releaseDownloadedSource(id);
+  } catch {
+    // A finished operation already released its temporary handle.
+  }
+}
+
+async function releaseSnapshotDownloadQuietly(id: string): Promise<void> {
+  try {
+    await api.releaseSnapshotDownload(id);
   } catch {
     // A finished operation already released its temporary handle.
   }
@@ -135,15 +143,15 @@ async function releaseDownloadQuietly(id: string): Promise<void> {
 async function checkRemote(
   session: CheckSession,
   skill: InstalledSkill,
-  forward: (event: JobEvent) => void,
+  forward: (event: OperationEvent) => void,
 ): Promise<RemoteContent> {
-  const job = session.job;
+  const context = session.context;
   if (skill.source === null) {
     throw appError("UNSUPPORTED", "skill has no remote source");
   }
   const source = await api.canonicalizeSource(skill.source);
   if (source.source_type !== "github") {
-    const downloaded = await api.downloadSource(source, job.id, forward);
+    const downloaded = await api.downloadSource(source, context.id, forward);
     try {
       const summary = await api.contentSummary(downloaded.root);
       return downloadedRemoteContent(
@@ -151,7 +159,7 @@ async function checkRemote(
         downloaded.revision ?? downloaded.digest ?? null,
       );
     } finally {
-      await releaseDownloadQuietly(downloaded.id);
+      await releaseDownloadedSourceQuietly(downloaded.id);
     }
   }
 
@@ -166,7 +174,7 @@ async function checkRemote(
   const inspected = await api.inspectSnapshotSkill(
     snapshot.id,
     source,
-    job.id,
+    context.id,
     forward,
   );
   const byTree = reusedByTree(applicable, inspected.root, inspected.identity);
@@ -176,7 +184,7 @@ async function checkRemote(
   const staged = await api.stageSnapshotSkill(
     snapshot.id,
     inspected.root,
-    job.id,
+    context.id,
     forward,
   );
   try {
@@ -189,7 +197,7 @@ async function checkRemote(
       staged.revision ?? staged.digest ?? null,
     );
   } finally {
-    await releaseDownloadQuietly(staged.id);
+    await releaseSnapshotDownloadQuietly(staged.id);
   }
 }
 
@@ -216,14 +224,14 @@ async function recordCheckFailure(
 /** Checks the given Skills one by one and records each outcome in the store. */
 export async function checkUpdates(
   ids: string[],
-  job: OperationJob,
+  context: OperationContext,
 ): Promise<CheckUpdatesReport> {
   if (ids.length === 0) {
     throw appError("INVALID_INPUT", "at least one skill id is required");
   }
   const report: CheckUpdatesReport = { checked: [], failed: [], cancelled: false };
   const session: CheckSession = {
-    job,
+    context,
     targets: new Map(),
     resolvedTargets: new Map(),
     snapshots: new Map(),
@@ -236,7 +244,7 @@ export async function checkUpdates(
       const id = ids[index];
       const skill = await api.storeSkill(id);
       try {
-        emitProgress(job, {
+        emitProgress(context, {
           phase: "checking",
           current: index,
           total,
@@ -259,7 +267,7 @@ export async function checkUpdates(
         continue;
       }
 
-      const forward = checkForwarder(job, {
+      const forward = checkForwarder(context, {
         index,
         total,
         name: skill.display_name,
@@ -311,45 +319,45 @@ export async function checkUpdates(
   } finally {
     for (const snapshotId of session.snapshotIds) {
       try {
-        await api.releaseUrlSnapshot(snapshotId);
+        await api.releaseGitSnapshot(snapshotId);
       } catch {
         // The snapshot handle is already gone when its fetch was cancelled.
       }
     }
   }
   if (changed) {
-    job.onEvent({ type: "library-changed" });
+    context.onEvent({ type: "library-changed" });
   }
   return report;
 }
 
-/** Downloads one Skill update and commits it atomically on the maintenance lane. */
+/** Downloads one Skill update and commits it atomically under the write lock. */
 export async function applyUpdate(
   id: string,
   policy: UpdateConflictPolicy,
-  job: OperationJob,
+  context: OperationContext,
 ): Promise<InstalledSkill> {
-  const prepared = await api.prepareUpdate(id, policy, job.id, job.onEvent);
-  emitProgress(job, { phase: "downloading", cancellable: true });
+  const validated = await api.validateUpdate(id, policy, context.id, context.onEvent);
+  emitProgress(context, { phase: "downloading", cancellable: true });
   const downloaded = await api.downloadSource(
-    prepared.source,
-    job.id,
-    job.onEvent,
+    validated.source,
+    context.id,
+    context.onEvent,
   );
   try {
-    emitProgress(job, { phase: "validating", cancellable: true });
-    return await job.runInMaintenance(() =>
-      api.applyPreparedUpdate(
+    emitProgress(context, { phase: "validating", cancellable: true });
+    return await context.runWithWriteLock(() =>
+      api.commitUpdate(
         downloaded.id,
-        prepared.skill.id,
-        prepared.skill.root_relpath,
+        validated.skill.id,
+        validated.skill.root_relpath,
         policy,
         { phase: "installing", cancellable: false },
-        job.id,
-        job.onEvent,
+        context.id,
+        context.onEvent,
       ),
     );
   } finally {
-    await releaseDownloadQuietly(downloaded.id);
+    await releaseDownloadedSourceQuietly(downloaded.id);
   }
 }

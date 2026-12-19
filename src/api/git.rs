@@ -3,8 +3,11 @@ use std::sync::Arc;
 use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 
+use crate::api::fs::StagedSkill;
 use crate::api::handles;
-use crate::api::native::{app_state, js_error, run_token_blocking, run_token_job, run_value};
+use crate::api::native::{
+    app_state, js_error, run_blocking, run_on_blocking_pool, run_on_worker_thread,
+};
 use crate::core::agents::paths;
 use crate::core::error::AppError;
 use crate::core::local_import::staging::stage_skill;
@@ -28,7 +31,7 @@ struct SnapshotCandidate {
 }
 
 #[derive(Serialize)]
-struct SnapshotDiscovery {
+struct UrlSnapshotDiscovery {
     id: String,
     repository: String,
     git_ref: String,
@@ -37,26 +40,20 @@ struct SnapshotDiscovery {
 }
 
 #[derive(Serialize)]
-struct RootValidation {
+struct UrlRootValidation {
     root: String,
     error: Option<AppError>,
 }
 
 #[derive(Serialize)]
-struct StagedUrlSkill {
-    id: String,
-    relative_root: String,
-}
-
-#[derive(Serialize)]
-struct RemoteTargetPayload {
+struct GitRemoteTarget {
     url: String,
     reference: String,
     revision: String,
 }
 
 #[derive(Serialize)]
-struct SnapshotHandle {
+struct GitSnapshot {
     id: String,
     reference: String,
     revision: String,
@@ -103,10 +100,10 @@ impl GitNative {
     /// Parses a public GitHub URL, fetches a snapshot and keeps it for the session.
     pub async fn discover(
         input: String,
-        job_id: String,
+        task_id: String,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_token_blocking(job_id, move |context| {
+        run_on_blocking_pool(task_id, move |context| {
             let parsed = github_input::parse(&input)?;
             let url = format!("https://github.com/{}.git", parsed.repository);
             let network = state.store.settings()?.network();
@@ -118,7 +115,7 @@ impl GitNative {
                 &context,
             )?;
             let id = handles::new_id();
-            let payload = SnapshotDiscovery {
+            let payload = UrlSnapshotDiscovery {
                 id: id.clone(),
                 repository: parsed.repository,
                 git_ref: snapshot.reference.clone(),
@@ -138,27 +135,27 @@ impl GitNative {
     pub async fn validate_roots(
         snapshot_id: String,
         roots: JsonValue,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let roots = parse_roots(roots)?;
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             let snapshot = handles::snapshot(&snapshot_id)?;
             let proxy = state.store.settings()?.proxy;
-            let results: Vec<RootValidation> =
+            let results: Vec<UrlRootValidation> =
                 match snapshot.validate_roots(&roots, &proxy, &context) {
                     Ok(results) => roots
                         .iter()
                         .zip(results)
-                        .map(|(root, result)| RootValidation {
+                        .map(|(root, result)| UrlRootValidation {
                             root: root.clone(),
                             error: result.err(),
                         })
                         .collect(),
                     Err(error) => roots
                         .iter()
-                        .map(|root| RootValidation {
+                        .map(|root| UrlRootValidation {
                             root: root.clone(),
                             error: Some(error.clone()),
                         })
@@ -173,12 +170,12 @@ impl GitNative {
     pub async fn materialize(
         snapshot_id: String,
         roots: JsonValue,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let roots = parse_roots(roots)?;
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             let snapshot = handles::snapshot(&snapshot_id)?;
             let proxy = state.store.settings()?.proxy;
             snapshot.materialize(&roots, &proxy, &context)?;
@@ -192,11 +189,11 @@ impl GitNative {
         snapshot_id: String,
         root: String,
         metadata: JsonValue,
-        job_id: String,
+        task_id: String,
     ) -> std::result::Result<JsonValue, JsError> {
         let metadata = parse_metadata(metadata)?;
         let state = app_state().map_err(js_error)?;
-        run_token_blocking(job_id, move |context| {
+        run_on_blocking_pool(task_id, move |context| {
             let snapshot = handles::snapshot(&snapshot_id)?;
             let source_root = if root.is_empty() {
                 snapshot.checkout.clone()
@@ -209,7 +206,7 @@ impl GitNative {
             downloaded.revision = Some(snapshot.revision.clone());
             downloaded.git_identity = Some(snapshot.identity(&root, &proxy, &context)?);
             let id = handles::new_id();
-            let payload = StagedUrlSkill {
+            let payload = StagedSkill {
                 id: id.clone(),
                 relative_root: downloaded.relative_root.clone(),
             };
@@ -223,15 +220,15 @@ impl GitNative {
     pub async fn resolve_target(
         url: String,
         git_ref: Option<String>,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let network = state.store.settings()?.network();
             let target = updates::resolve_target(&url, git_ref.as_deref(), &network, &context)?;
-            Ok(RemoteTargetPayload {
+            Ok(GitRemoteTarget {
                 url: target.url,
                 reference: target.reference,
                 revision: target.revision,
@@ -245,11 +242,11 @@ impl GitNative {
         url: String,
         reference: String,
         revision: String,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let network = state.store.settings()?.network();
             let mut snapshot = RepositorySnapshot::fetch(
@@ -261,7 +258,7 @@ impl GitNative {
             )?;
             snapshot.reference = reference.clone();
             let id = handles::new_id();
-            let payload = SnapshotHandle {
+            let payload = GitSnapshot {
                 id: id.clone(),
                 reference,
                 revision: snapshot.revision.clone(),
@@ -276,12 +273,12 @@ impl GitNative {
     pub async fn inspect_snapshot_skill(
         snapshot_id: String,
         source: JsonValue,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let source = parse_source(source)?;
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let snapshot = handles::snapshot(&snapshot_id)?;
             let proxy = state.store.settings()?.proxy;
@@ -296,11 +293,11 @@ impl GitNative {
     pub async fn stage_snapshot_skill(
         snapshot_id: String,
         root: String,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let snapshot = handles::snapshot(&snapshot_id)?;
             let proxy = state.store.settings()?.proxy;
@@ -325,9 +322,18 @@ impl GitNative {
         .await
     }
 
+    /// Releases a snapshot download handle and its temporary directory.
+    pub async fn release_snapshot_download(id: String) -> std::result::Result<(), JsError> {
+        run_blocking(move || {
+            handles::release_staged(&id);
+            Ok(())
+        })
+        .await
+    }
+
     /// Releases a snapshot handle and its checkout directory.
-    pub async fn release(snapshot_id: String) -> std::result::Result<(), JsError> {
-        run_value(move || {
+    pub async fn release_git_snapshot(snapshot_id: String) -> std::result::Result<(), JsError> {
+        run_blocking(move || {
             handles::release_snapshot(&snapshot_id);
             Ok(())
         })

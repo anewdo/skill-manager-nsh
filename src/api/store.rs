@@ -3,14 +3,14 @@ use std::path::Path;
 use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 
-use crate::api::native::{app_state, js_error, run_json, run_value};
+use crate::api::native::{app_state, js_error, run_blocking, to_json};
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::model::{LocalState, Settings, UpdateState};
 use crate::core::sources::github::common::GitVerification;
 
 /// One Skill and Agent pair recorded as deployed.
 #[derive(Serialize)]
-pub struct DeploymentPair {
+pub struct SkillDeploymentPair {
     pub skill_id: String,
     pub agent_key: String,
 }
@@ -23,12 +23,16 @@ pub struct StoreNative;
 impl StoreNative {
     /// Returns every Skill record in listing order.
     pub async fn skills() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| app_state()?.store.list_skills()).await
+        run_blocking(|| app_state()?.store.list_skills())
+            .await
+            .and_then(to_json)
     }
 
     /// Reads one Skill record, or null when it does not exist.
     pub async fn skill(id: String) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || app_state()?.store.skill(&id)).await
+        run_blocking(move || app_state()?.store.skill(&id))
+            .await
+            .and_then(to_json)
     }
 
     /// Updates one Skill's observed local state and returns its record.
@@ -39,7 +43,7 @@ impl StoreNative {
         updated_at: i64,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = LocalState::parse(&local_state).map_err(js_error)?;
-        run_json(move || {
+        run_blocking(move || {
             let store = &app_state()?.store;
             store.update_local_state(&id, current_hash.as_deref(), state, updated_at)?;
             store
@@ -47,11 +51,14 @@ impl StoreNative {
                 .ok_or_else(|| AppError::new(ErrorCode::NotFound, "skill was not found"))
         })
         .await
+        .and_then(to_json)
     }
 
     /// Reads one Skill's stored Git verification, or null when none exists.
     pub async fn git_verification(id: String) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || app_state()?.store.git_verification(&id)).await
+        run_blocking(move || app_state()?.store.git_verification(&id))
+            .await
+            .and_then(to_json)
     }
 
     /// Records one update check result.
@@ -72,7 +79,7 @@ impl StoreNative {
                     "invalid git verification: {error}"
                 )))
             })?;
-        run_value(move || {
+        run_blocking(move || {
             app_state()?.store.update_update_check(
                 &id,
                 remote_revision.as_deref(),
@@ -87,12 +94,12 @@ impl StoreNative {
 
     /// Returns every Skill and Agent pair recorded as deployed.
     pub async fn deployment_pairs() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| {
+        run_blocking(|| {
             let pairs = app_state()?
                 .store
                 .deployment_summary()?
                 .into_iter()
-                .map(|(skill_id, agent_key)| DeploymentPair {
+                .map(|(skill_id, agent_key)| SkillDeploymentPair {
                     skill_id,
                     agent_key,
                 })
@@ -100,25 +107,31 @@ impl StoreNative {
             Ok(pairs)
         })
         .await
+        .and_then(to_json)
     }
 
     /// Returns every custom Agent record.
     pub async fn agent_records() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| app_state()?.store.agent_records()).await
+        run_blocking(|| app_state()?.store.agent_records())
+            .await
+            .and_then(to_json)
     }
 
     /// Returns the deployment records rooted at one Skills directory.
     pub async fn deployments_for_root(root: String) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
+        run_blocking(move || {
             let state = app_state()?;
             state.store.deployments_for_root(Path::new(&root))
         })
         .await
+        .and_then(to_json)
     }
 
     /// Reads the persisted application settings.
     pub async fn get_settings() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| app_state()?.store.settings()).await
+        run_blocking(|| app_state()?.store.settings())
+            .await
+            .and_then(to_json)
     }
 
     /// Replaces the persisted application settings.
@@ -128,11 +141,12 @@ impl StoreNative {
                 "invalid settings: {error}"
             )))
         })?;
-        run_json(move || {
+        run_blocking(move || {
             let store = &app_state()?.store;
             store.save_settings(&settings)?;
             Ok(settings)
         })
         .await
+        .and_then(to_json)
     }
 }

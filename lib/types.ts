@@ -70,21 +70,22 @@ export interface OperationSnapshot {
   updated_at: number;
 }
 
-export type OperationLane = "transfer" | "maintenance";
+/** The names of the operation queue's two serial queues. */
+export type OperationQueueName = "transfer" | "maintenance";
 
 /** What a native primitive reports while its operation runs. */
-export type JobEvent =
+export type OperationEvent =
   | { type: "progress"; progress: OperationProgress }
   | { type: "library-changed" }
   | { type: "deployment-changed" };
 
-/** The identity, cancellation and maintenance coordination for one operation. */
-export interface OperationJob {
+/** The identity, cancellation, event and write-lock access of one running operation. */
+export interface OperationContext {
   id: string;
-  onEvent: (event: JobEvent) => void;
+  onEvent: (event: OperationEvent) => void;
   isCancelRequested(): boolean;
-  /** Runs a formal write section exclusively with maintenance-lane operations. */
-  runInMaintenance<T>(task: () => Promise<T>): Promise<T>;
+  /** Runs a section while holding the write lock. */
+  runWithWriteLock<T>(section: () => Promise<T>): Promise<T>;
 }
 
 export interface SkillSource {
@@ -227,7 +228,7 @@ export interface SnapshotDownload {
 }
 
 /** The Skill record and canonical source an update downloads for. */
-export interface UpdatePreparation {
+export interface ValidatedUpdate {
   skill: InstalledSkill;
   source: SkillSource;
 }

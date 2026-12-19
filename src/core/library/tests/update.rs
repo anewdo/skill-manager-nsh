@@ -1,7 +1,7 @@
 use super::common::*;
 use crate::core::error::Result;
 use crate::core::library::common::progress;
-use crate::core::library::update::{UpdateCommit, apply_prepared_update, prepare_update};
+use crate::core::library::update::{UpdateCommit, commit_update, validate_update};
 use crate::core::operations::{OperationContext, test_context};
 
 fn read_skill_md(repo: &CentralRepo, relative: &str) -> String {
@@ -18,7 +18,7 @@ fn apply_download(
 ) -> Result<InstalledSkill> {
     let root_relpath = stored(store, id).root_relpath;
     let downloaded = make();
-    apply_prepared_update(
+    commit_update(
         repo,
         store,
         &downloaded,
@@ -33,7 +33,7 @@ fn apply_download(
 }
 
 #[test]
-fn prepare_update_returns_the_canonical_remote_source() {
+fn validate_update_returns_the_canonical_remote_source() {
     let (_temp, repo, store) = setup();
     add_existing(
         &repo,
@@ -46,7 +46,7 @@ fn prepare_update_returns_the_canonical_remote_source() {
     let context = test_context(false);
 
     let prepared =
-        prepare_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap();
+        validate_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap();
 
     assert_eq!(prepared.skill.id, "one");
     assert_eq!(
@@ -123,7 +123,7 @@ fn apply_update_without_content_changes_keeps_the_local_copy() {
 }
 
 #[test]
-fn prepare_update_rejects_local_changes_until_they_are_overwritten() {
+fn validate_update_rejects_local_changes_until_they_are_overwritten() {
     let (_temp, repo, store) = setup();
     add_existing(
         &repo,
@@ -141,7 +141,7 @@ fn prepare_update_rejects_local_changes_until_they_are_overwritten() {
     let context = test_context(false);
 
     let error =
-        prepare_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap_err();
+        validate_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap_err();
 
     assert_eq!(error.code, ErrorCode::LocalModified);
     assert!(error.details.is_some());
@@ -152,7 +152,7 @@ fn prepare_update_rejects_local_changes_until_they_are_overwritten() {
         Some("b".repeat(40))
     );
 
-    let prepared = prepare_update(
+    let prepared = validate_update(
         &repo,
         &store,
         "one",
@@ -190,7 +190,7 @@ fn apply_update_rechecks_local_changes_before_committing() {
     );
     let path = skill_path(&repo, "demo");
     let context = test_context(false);
-    prepare_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap();
+    validate_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap();
 
     let error = apply_download(
         &repo,
@@ -231,11 +231,11 @@ fn apply_update_refuses_a_skill_renamed_during_download() {
     );
     let context = test_context(false);
     let prepared =
-        prepare_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap();
+        validate_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap();
     let downloaded = downloaded(&repo, "demo", "updated");
 
     crate::core::library::manage::rename_skill(&repo, &store, "one", "renamed", &context).unwrap();
-    let error = apply_prepared_update(
+    let error = commit_update(
         &repo,
         &store,
         &downloaded,
@@ -326,7 +326,7 @@ fn apply_update_restores_missing_local_files() {
 }
 
 #[test]
-fn prepare_update_is_cancelled_before_downloading() {
+fn validate_update_is_cancelled_before_downloading() {
     let (_temp, repo, store) = setup();
     add_existing(
         &repo,
@@ -339,7 +339,7 @@ fn prepare_update_is_cancelled_before_downloading() {
     let context = test_context(true);
 
     let error =
-        prepare_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap_err();
+        validate_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap_err();
 
     assert_eq!(error.code, ErrorCode::Cancelled);
     assert!(read_skill_md(&repo, "demo").contains("content"));

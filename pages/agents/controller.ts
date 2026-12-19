@@ -91,7 +91,7 @@ export function createAgentsController(store: AppStore) {
   const drawers = signal<Readonly<Record<string, DeploymentDrawer>>>({});
   const drawerLoading = signal<ReadonlySet<string>>(new Set());
   const drawerQuery = signal("");
-  /** A row's own value while its write is on the local lane. */
+  /** A row's own value while its write is running under the write lock. */
   const optimistic = signal<Readonly<Record<string, boolean>>>({});
   /** A row's chosen deployment mode, before or while it is deployed. */
   const modeOverrides = signal<Readonly<Record<string, DeployMode>>>({});
@@ -420,7 +420,7 @@ export function createAgentsController(store: AppStore) {
     setKeyActive(deployPending, key, true);
     const operationId = store.startOperation({
       kind: "deploy",
-      run: (job) => api.setSkillDeployment(agentKey, fresh.skill_id, next, mode, job.id, job.onEvent),
+      run: (task) => api.setSkillDeployment(agentKey, fresh.skill_id, next, mode, task.id, task.onEvent),
     });
     deploymentOperations.set({
       ...deploymentOperations(),

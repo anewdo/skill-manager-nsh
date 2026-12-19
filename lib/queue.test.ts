@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { createOperationQueue } from "./queue";
-import type { AppError, OperationJob, OperationSnapshot } from "./types";
+import type { AppError, OperationSnapshot, OperationContext } from "./types";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -26,15 +26,15 @@ test("queue tracks progress, result and terminal callbacks", async () => {
   const pending = deferred<string>();
   const terminals: OperationSnapshot[] = [];
   const queue = createOperationQueue({
-    cancelJob: () => {},
+    cancelTask: () => {},
     onTerminal: (snapshot) => terminals.push(snapshot),
   });
 
   const id = queue.start({
     kind: "install",
     label: { name: "Demo", source: "github" },
-    run: (job) => {
-      job.onEvent({ type: "progress", progress: progress("downloading") });
+    run: (context) => {
+      context.onEvent({ type: "progress", progress: progress("downloading") });
       return pending.promise;
     },
   });
@@ -59,15 +59,15 @@ test("queue cancel requests native cancellation and settles cancelled once", asy
   const requested: string[] = [];
   const terminals: OperationSnapshot[] = [];
   const queue = createOperationQueue({
-    cancelJob: (id) => requested.push(id),
+    cancelTask: (id) => requested.push(id),
     onTerminal: (snapshot) => terminals.push(snapshot),
   });
-  let job: OperationJob | null = null;
+  let context: OperationContext | null = null;
 
   const id = queue.start({
     kind: "delete",
     run: (current) => {
-      job = current;
+      context = current;
       return pending.promise;
     },
   });
@@ -77,7 +77,7 @@ test("queue cancel requests native cancellation and settles cancelled once", asy
   expect(requested).toEqual([id]);
   expect(queue.operation(id)?.cancel_requested).toBe(true);
   expect(queue.operation(id)?.state).toBe("running");
-  expect(job!.isCancelRequested()).toBe(true);
+  expect(context!.isCancelRequested()).toBe(true);
 
   pending.reject({ code: "CANCELLED", message: "operation was cancelled", retryable: false });
   await flush();
@@ -87,14 +87,14 @@ test("queue cancel requests native cancellation and settles cancelled once", asy
   expect(terminals.map((snapshot) => snapshot.state)).toEqual(["cancelled"]);
 });
 
-test("lanes run concurrently and serialize work of the same lane", async () => {
+test("transfer and maintenance queues run concurrently and serialize work within each queue", async () => {
   const resolvers = new Map<string, () => void>();
   const started: string[] = [];
-  const queue = createOperationQueue({ cancelJob: () => {} });
-  const run = (name: string) => (job: OperationJob) => {
+  const queue = createOperationQueue({ cancelTask: () => {} });
+  const run = (name: string) => (context: OperationContext) => {
     started.push(name);
     return new Promise<void>((resolve) => {
-      resolvers.set(job.id, resolve);
+      resolvers.set(context.id, resolve);
     });
   };
 
@@ -125,7 +125,7 @@ test("lanes run concurrently and serialize work of the same lane", async () => {
 
 test("queue start defers run and settles a synchronous throw as failed", async () => {
   let ran = false;
-  const queue = createOperationQueue({ cancelJob: () => {} });
+  const queue = createOperationQueue({ cancelTask: () => {} });
   const id = queue.start({
     kind: "rename",
     run: () => {
@@ -142,27 +142,27 @@ test("queue start defers run and settles a synchronous throw as failed", async (
   expect(queue.operation(id)?.error?.code).toBe("CONFLICT");
 });
 
-test("queue retries a cancel requested before the native job token is registered", async () => {
+test("queue retries a cancel requested before the native task is registered", async () => {
   let registered = false;
   const accepted: string[] = [];
-  const closed: string[] = [];
-  let releaseOpen!: () => void;
+  const unregistered: string[] = [];
+  let releaseRegister!: () => void;
   const queue = createOperationQueue({
-    cancelJob: (id) => {
+    cancelTask: (id) => {
       if (!registered) {
         throw { code: "NOT_FOUND", message: "operation was not found", retryable: false };
       }
       accepted.push(id);
     },
-    openJob: () =>
+    registerTask: () =>
       new Promise<void>((resolve) => {
-        releaseOpen = () => {
+        releaseRegister = () => {
           registered = true;
           resolve();
         };
       }),
-    closeJob: (id) => {
-      closed.push(id);
+    unregisterTask: (id) => {
+      unregistered.push(id);
     },
   });
   let ran = false;
@@ -179,22 +179,22 @@ test("queue retries a cancel requested before the native job token is registered
   expect(queue.operation(id)?.cancel_requested).toBe(true);
   expect(accepted).toEqual([]);
 
-  releaseOpen();
+  releaseRegister();
   await flush();
   expect(accepted).toEqual([id]);
   expect(ran).toBe(false);
   expect(queue.operation(id)?.state).toBe("cancelled");
-  expect(closed).toEqual([id]);
+  expect(unregistered).toEqual([id]);
 });
 
-test("transfer commits wait for maintenance work and block new maintenance work", async () => {
+test("transfer write sections wait for maintenance work and block new maintenance work", async () => {
   const releases = new Map<string, () => void>();
   const order: string[] = [];
-  const queue = createOperationQueue({ cancelJob: () => {} });
-  const hold = (name: string) => (job: OperationJob) => {
+  const queue = createOperationQueue({ cancelTask: () => {} });
+  const hold = (name: string) => (context: OperationContext) => {
     order.push(name);
     return new Promise<void>((resolve) => {
-      releases.set(job.id, resolve);
+      releases.set(context.id, resolve);
     });
   };
 
@@ -204,9 +204,9 @@ test("transfer commits wait for maintenance work and block new maintenance work"
 
   const installId = queue.start({
     kind: "install",
-    run: async (job) => {
+    run: async (context) => {
       order.push("download");
-      await job.runInMaintenance(() => {
+      await context.runWithWriteLock(() => {
         order.push("commit");
         return Promise.resolve();
       });
@@ -231,9 +231,9 @@ test("transfer commits wait for maintenance work and block new maintenance work"
   expect(queue.operation(renameId)?.state).toBe("succeeded");
 });
 
-test("a transfer operation cancelled while waiting for maintenance never commits", async () => {
+test("a transfer task cancelled while waiting for the write lock never commits", async () => {
   let releaseDelete!: () => void;
-  const queue = createOperationQueue({ cancelJob: () => {} });
+  const queue = createOperationQueue({ cancelTask: () => {} });
   const deleteId = queue.start({
     kind: "delete",
     run: () =>
@@ -246,8 +246,8 @@ test("a transfer operation cancelled while waiting for maintenance never commits
   let committed = false;
   const installId = queue.start({
     kind: "install",
-    run: async (job) => {
-      await job.runInMaintenance(() => {
+    run: async (context) => {
+      await context.runWithWriteLock(() => {
         committed = true;
         return Promise.resolve();
       });
@@ -264,10 +264,10 @@ test("a transfer operation cancelled while waiting for maintenance never commits
   expect(queue.operation(installId)?.state).toBe("cancelled");
 });
 
-test("direct maintenance work waits for a running maintenance operation", async () => {
+test("direct write-lock work waits for a running maintenance operation", async () => {
   let releaseDelete!: () => void;
   const order: string[] = [];
-  const queue = createOperationQueue({ cancelJob: () => {} });
+  const queue = createOperationQueue({ cancelTask: () => {} });
   const deleteId = queue.start({
     kind: "delete",
     run: () => {
@@ -282,7 +282,7 @@ test("direct maintenance work waits for a running maintenance operation", async 
   });
   await flush();
 
-  const writer = queue.runMaintenance(async () => {
+  const writer = queue.runWithWriteLock(async () => {
     order.push("agent-write");
   });
   await flush();
@@ -299,7 +299,7 @@ test("queue ignores NOT_FOUND on cancel and reports other cancel failures", asyn
   let mode: "not_found" | "internal" = "internal";
   const failures: AppError[] = [];
   const queue = createOperationQueue({
-    cancelJob: () => {
+    cancelTask: () => {
       if (mode === "not_found") {
         throw { code: "NOT_FOUND", message: "operation was not found", retryable: false };
       }
@@ -325,22 +325,22 @@ test("queue ignores NOT_FOUND on cancel and reports other cancel failures", asyn
   expect(queue.operation(id)?.cancel_requested).toBe(true);
 });
 
-test("queued cancellation never runs or opens a native job", async () => {
+test("queued cancellation never runs or registers a native task", async () => {
   const requested: string[] = [];
-  const opened: string[] = [];
+  const registered: string[] = [];
   const ran: string[] = [];
   const queue = createOperationQueue({
-    cancelJob: (id) => requested.push(id),
-    openJob: (id) => {
-      opened.push(id);
+    cancelTask: (id) => requested.push(id),
+    registerTask: (id) => {
+      registered.push(id);
     },
-    closeJob: () => {},
+    unregisterTask: () => {},
   });
   let finishFirst!: () => void;
   const firstId = queue.start({
     kind: "install",
-    run: (job) => {
-      ran.push(job.id);
+    run: (context) => {
+      ran.push(context.id);
       return new Promise<void>((resolve) => {
         finishFirst = resolve;
       });
@@ -348,8 +348,8 @@ test("queued cancellation never runs or opens a native job", async () => {
   });
   const secondId = queue.start({
     kind: "import_local",
-    run: (job) => {
-      ran.push(job.id);
+    run: (context) => {
+      ran.push(context.id);
       return Promise.resolve();
     },
   });
@@ -358,26 +358,26 @@ test("queued cancellation never runs or opens a native job", async () => {
   queue.cancel(secondId);
   expect(queue.operation(secondId)?.state).toBe("cancelled");
   expect(requested).toEqual([]);
-  expect(opened).toEqual([firstId]);
+  expect(registered).toEqual([firstId]);
 
   finishFirst();
   await flush();
   expect(ran).toEqual([firstId]);
-  expect(opened).toEqual([firstId]);
+  expect(registered).toEqual([firstId]);
 });
 
-test("cancelling while the native token opens settles without running", async () => {
-  let releaseOpen!: () => void;
-  const closed: string[] = [];
+test("cancelling while the native task registers settles without running", async () => {
+  let releaseRegister!: () => void;
+  const unregistered: string[] = [];
   const accepted: string[] = [];
   const queue = createOperationQueue({
-    cancelJob: (id) => accepted.push(id),
-    openJob: () =>
+    cancelTask: (id) => accepted.push(id),
+    registerTask: () =>
       new Promise<void>((resolve) => {
-        releaseOpen = resolve;
+        releaseRegister = resolve;
       }),
-    closeJob: (id) => {
-      closed.push(id);
+    unregisterTask: (id) => {
+      unregistered.push(id);
     },
   });
   let ran = false;
@@ -395,9 +395,9 @@ test("cancelling while the native token opens settles without running", async ()
   expect(queue.operation(id)?.cancel_requested).toBe(true);
   expect(accepted).toEqual([id]);
 
-  releaseOpen();
+  releaseRegister();
   await flush();
   expect(ran).toBe(false);
   expect(queue.operation(id)?.state).toBe("cancelled");
-  expect(closed).toEqual([id]);
+  expect(unregistered).toEqual([id]);
 });

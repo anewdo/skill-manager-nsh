@@ -1,7 +1,7 @@
 import * as api from "./api";
 import { loadAgentAdapters, resolveAgents, type ResolvedAgentView } from "./agents";
 import { appError, toAppError } from "./errors";
-import { emitProgress } from "./job";
+import { emitProgress } from "./operation";
 import { logDiscovery, logImportReport } from "./import-log";
 import {
   agentCandidateIdentity,
@@ -36,7 +36,7 @@ import type {
   LocalDiscovery,
   LocalImportItem,
   LocalImportReport,
-  OperationJob,
+  OperationContext,
   StagedSkill,
 } from "./types";
 
@@ -81,7 +81,7 @@ export interface LocalImportSession {
   scanAgents(): Promise<LocalDiscovery>;
   rescan(): Promise<LocalDiscovery>;
   discard(): Promise<LocalDiscovery>;
-  importSelected(ids: string[], job: OperationJob): Promise<LocalImportReport>;
+  importSelected(ids: string[], context: OperationContext): Promise<LocalImportReport>;
 }
 
 export function createLocalImportSession(): LocalImportSession {
@@ -447,7 +447,7 @@ export function createLocalImportSession(): LocalImportSession {
 
   async function importSelected(
     ids: string[],
-    job: OperationJob,
+    context: OperationContext,
   ): Promise<LocalImportReport> {
     const uniqueIds: string[] = [];
     const seen = new Set<string>();
@@ -493,16 +493,16 @@ export function createLocalImportSession(): LocalImportSession {
         const current = index + 1;
         let staged: StagedSkill | null = null;
         try {
-          emitProgress(job, {
+          emitProgress(context, {
             phase: "copying",
             current,
             total,
             detail: candidate.name,
             cancellable: true,
           });
-          staged = await api.stageLocalSkill(record.root, record.metadata, job.id);
+          staged = await api.stageLocalSkill(record.root, record.metadata, context.id);
           const handleId = staged.id;
-          emitProgress(job, {
+          emitProgress(context, {
             phase: "validating",
             current,
             total,
@@ -516,21 +516,21 @@ export function createLocalImportSession(): LocalImportSession {
             detail: candidate.name,
             cancellable: false,
           };
-          const outcome = await job.runInMaintenance(() =>
+          const outcome = await context.runWithWriteLock(() =>
             record.takeover !== null && record.recordSource === null
               ? api.commitTakeover(
                   handleId,
                   record.takeover,
                   installing,
-                  job.id,
-                  job.onEvent,
+                  context.id,
+                  context.onEvent,
                 )
               : api.commitPrepared(
                   handleId,
                   record.recordSource,
                   installing,
-                  job.id,
-                  job.onEvent,
+                  context.id,
+                  context.onEvent,
                 ),
           );
           const status = outcome.reused ? "existing" : outcome.updated ? "updated" : "added";
@@ -561,7 +561,7 @@ export function createLocalImportSession(): LocalImportSession {
         } finally {
           if (staged !== null) {
             try {
-              await api.releaseStaged(staged.id);
+              await api.releaseStagedSkill(staged.id);
             } catch {
               // Releasing a staged handle is best effort and never changes the report.
             }

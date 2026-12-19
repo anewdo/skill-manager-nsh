@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use nsh_core::{JsonValue, prelude::*};
 
-use crate::api::native::{app_state, run_json, run_value};
+use crate::api::native::{app_state, run_blocking, to_json};
 use crate::core::http;
 
 /// Network capabilities shared with the TSX layer.
@@ -17,7 +17,7 @@ impl HttpNative {
         timeout_ms: u64,
         max_bytes: u64,
     ) -> std::result::Result<String, JsError> {
-        run_value(move || {
+        run_blocking(move || {
             let proxy = app_state()?.store.settings()?.proxy;
             http::get_text(
                 &proxy,
@@ -31,10 +31,11 @@ impl HttpNative {
 
     /// Probes the download sources through the configured proxy.
     pub async fn test_connectivity() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| {
+        run_blocking(|| {
             let proxy = app_state()?.store.settings()?.proxy;
             http::test_connectivity(&proxy)
         })
         .await
+        .and_then(to_json)
     }
 }

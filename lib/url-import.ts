@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import * as api from "./api";
 import { appError, toAppError } from "./errors";
-import { emitProgress } from "./job";
+import { emitProgress } from "./operation";
 import { cancelledOperationError } from "./queue";
 import { urlSource } from "./url-source";
 import type {
@@ -9,7 +9,7 @@ import type {
   InstalledSkill,
   LocalImportItem,
   LocalImportReport,
-  OperationJob,
+  OperationContext,
   SkillMetadata,
   StagedSkill,
   UrlCandidate,
@@ -28,7 +28,7 @@ interface ActiveSession {
 }
 
 interface InflightDiscovery {
-  token: string;
+  taskId: string;
   cancel(): void;
 }
 
@@ -55,7 +55,7 @@ export interface UrlImportSession {
   importSelected(
     sessionId: string,
     ids: string[],
-    job: OperationJob,
+    context: OperationContext,
   ): Promise<LocalImportReport>;
 }
 
@@ -83,7 +83,7 @@ export function createUrlImportSession(): UrlImportSession {
     if ((pinnedSnapshots.get(id) ?? 0) > 0) return;
     if (current !== null && current.snapshotId === id) return;
     try {
-      await api.releaseUrlSnapshot(id);
+      await api.releaseGitSnapshot(id);
     } catch {
       // The snapshot handle was already released by a cancelled discovery.
     }
@@ -112,25 +112,25 @@ export function createUrlImportSession(): UrlImportSession {
       throw cancelledOperationError();
     }
 
-    const token = `url-discover-${randomUUID()}`;
+    const taskId = `url-discover-${randomUUID()}`;
     const entry: InflightDiscovery = {
-      token,
+      taskId,
       cancel: () => {
-        api.cancelJob(token);
+        api.cancelTask(taskId);
       },
     };
     inflight = entry;
-    let opened = false;
+    let registered = false;
     let pendingSnapshot: string | null = null;
     let handedOff = false;
     try {
-      await api.openJob(token);
-      opened = true;
+      await api.registerTask(taskId);
+      registered = true;
       if (requestGeneration !== generation) {
-        api.cancelJob(token);
+        api.cancelTask(taskId);
         throw cancelledOperationError();
       }
-      const snapshot = await api.discoverUrlSnapshot(input, token);
+      const snapshot = await api.discoverUrlSnapshot(input, taskId);
       pendingSnapshot = snapshot.id;
       if (requestGeneration !== generation) {
         throw cancelledOperationError();
@@ -187,11 +187,11 @@ export function createUrlImportSession(): UrlImportSession {
       if (pendingSnapshot !== null && !handedOff) {
         await releaseSnapshotIfUnused(pendingSnapshot);
       }
-      if (opened) {
+      if (registered) {
         try {
-          await api.closeJob(token);
+          await api.unregisterTask(taskId);
         } catch {
-          // Closing the discovery token never changes the discovery result.
+          // Unregistering the discovery task's cancellation token never changes the discovery result.
         }
       }
       if (inflight === entry) {
@@ -213,7 +213,7 @@ export function createUrlImportSession(): UrlImportSession {
   async function importSelected(
     sessionId: string,
     ids: string[],
-    job: OperationJob,
+    context: OperationContext,
   ): Promise<LocalImportReport> {
     const uniqueIds: string[] = [];
     const seen = new Set<string>();
@@ -260,8 +260,8 @@ export function createUrlImportSession(): UrlImportSession {
           const validations = await api.validateUrlRoots(
             snapshotId,
             roots,
-            job.id,
-            job.onEvent,
+            context.id,
+            context.onEvent,
           );
           for (const validation of validations) {
             if (validation.error !== null) {
@@ -277,7 +277,7 @@ export function createUrlImportSession(): UrlImportSession {
         const ready = roots.filter((root) => !failures.has(root));
         if (ready.length > 0) {
           try {
-            await api.materializeUrlRoots(snapshotId, ready, job.id, job.onEvent);
+            await api.materializeUrlRoots(snapshotId, ready, context.id, context.onEvent);
           } catch (error) {
             const failure = toAppError(error);
             for (const root of ready) {
@@ -294,7 +294,7 @@ export function createUrlImportSession(): UrlImportSession {
         const itemPosition = index + 1;
         let staged: StagedSkill | null = null;
         try {
-          emitProgress(job, {
+          emitProgress(context, {
             phase: "validating",
             current: itemPosition,
             total,
@@ -334,7 +334,7 @@ export function createUrlImportSession(): UrlImportSession {
             snapshotId,
             candidate.path,
             entry.metadata,
-            job.id,
+            context.id,
           );
           const handleId = staged.id;
           const installing = {
@@ -344,13 +344,13 @@ export function createUrlImportSession(): UrlImportSession {
             detail: candidate.name,
             cancellable: false,
           };
-          const outcome = await job.runInMaintenance(() =>
+          const outcome = await context.runWithWriteLock(() =>
             api.commitPrepared(
               handleId,
               candidate.source,
               installing,
-              job.id,
-              job.onEvent,
+              context.id,
+              context.onEvent,
             ),
           );
           bySource.set(candidate.source.source_key, outcome.skill);
@@ -382,7 +382,7 @@ export function createUrlImportSession(): UrlImportSession {
         } finally {
           if (staged !== null) {
             try {
-              await api.releaseStaged(staged.id);
+              await api.releaseStagedSkill(staged.id);
             } catch {
               // Releasing a staged handle is best effort and never changes the report.
             }

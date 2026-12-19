@@ -1,32 +1,32 @@
 import * as api from "./api";
-import { emitProgress } from "./job";
-import type { InstallResult, OperationJob, SkillSource } from "./types";
+import { emitProgress } from "./operation";
+import type { InstallResult, OperationContext, SkillSource } from "./types";
 
 /** Downloads, stages and atomically installs one remote Skill source. */
 export async function installFromSource(
   source: SkillSource,
-  job: OperationJob,
+  context: OperationContext,
 ): Promise<InstallResult> {
-  const prepared = await job.runInMaintenance(() =>
-    api.prepareInstall(source, job.id, job.onEvent),
+  const validatedSource = await context.runWithWriteLock(() =>
+    api.validateInstallSource(source, context.id, context.onEvent),
   );
-  emitProgress(job, {
+  emitProgress(context, {
     phase: "downloading",
     cancellable: true,
   });
-  const downloaded = await api.downloadSource(prepared, job.id, job.onEvent);
+  const downloaded = await api.downloadSource(validatedSource, context.id, context.onEvent);
   try {
-    emitProgress(job, {
+    emitProgress(context, {
       phase: "validating",
       cancellable: true,
     });
-    const outcome = await job.runInMaintenance(() =>
+    const outcome = await context.runWithWriteLock(() =>
       api.commitPrepared(
         downloaded.id,
-        prepared,
+        validatedSource,
         { phase: "installing", cancellable: false },
-        job.id,
-        job.onEvent,
+        context.id,
+        context.onEvent,
       ),
     );
     return {
@@ -35,7 +35,7 @@ export async function installFromSource(
     };
   } finally {
     try {
-      await api.releaseDownload(downloaded.id);
+      await api.releaseDownloadedSource(downloaded.id);
     } catch {
       // The downloaded handle is already released when its operation was cancelled.
     }

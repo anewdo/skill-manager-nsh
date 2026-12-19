@@ -2,22 +2,22 @@ import { signal, type Signal } from "nsh";
 import { toAppError } from "./errors";
 import type {
   AppError,
-  JobEvent,
-  OperationJob,
   OperationKind,
   OperationLabel,
-  OperationLane,
+  OperationQueueName,
   OperationSnapshot,
   OperationState,
+  OperationContext,
+  OperationEvent,
 } from "./types";
 
 export interface OperationQueueOptions {
   /** Requests native cancellation for an operation that is still queued or running. */
-  cancelJob(id: string): void;
-  /** Opens the shared native job token before the operation runs. */
-  openJob?(id: string): Promise<void> | void;
-  /** Closes the shared native job token after the operation finishes. */
-  closeJob?(id: string): Promise<void> | void;
+  cancelTask(id: string): void;
+  /** Registers the cancellation token shared by the operation task's native primitives. */
+  registerTask?(id: string): Promise<void> | void;
+  /** Unregisters the operation task's cancellation token after the operation finishes. */
+  unregisterTask?(id: string): Promise<void> | void;
   onLibraryChanged?(): void;
   onDeploymentChanged?(): void;
   onProgress?(snapshot: OperationSnapshot): void;
@@ -28,7 +28,7 @@ export interface OperationQueueOptions {
 export interface StartOperationInput<T> {
   kind: OperationKind;
   label?: OperationLabel;
-  run: (job: OperationJob) => Promise<T>;
+  run: (context: OperationContext) => Promise<T>;
 }
 
 export interface OperationQueue {
@@ -37,8 +37,8 @@ export interface OperationQueue {
   start<T>(input: StartOperationInput<T>): string;
   cancel(id: string): void;
   operation(id: string): OperationSnapshot | null;
-  /** Runs a formal write exclusively with maintenance-lane operations. */
-  runMaintenance<T>(task: () => Promise<T>): Promise<T>;
+  /** Acquires the write lock and runs a standalone write section. */
+  runWithWriteLock<T>(section: () => Promise<T>): Promise<T>;
 }
 
 function isTerminal(snapshot: OperationSnapshot): boolean {
@@ -47,7 +47,7 @@ function isTerminal(snapshot: OperationSnapshot): boolean {
   );
 }
 
-function laneFor(kind: OperationKind): OperationLane {
+function queueNameFor(kind: OperationKind): OperationQueueName {
   return kind === "delete" || kind === "rename" || kind === "deploy" ? "maintenance" : "transfer";
 }
 
@@ -62,50 +62,50 @@ export function cancelledOperationError(): AppError {
   return { code: "CANCELLED", message: "operation was cancelled", retryable: false };
 }
 
-/** The app's operation queue: snapshots, lane scheduling, progress and cancellation. */
+/** The app's operation queue: snapshots, two serial queues, the write lock, progress and cancellation. */
 export function createOperationQueue(options: OperationQueueOptions): OperationQueue {
   const operations = signal<Record<string, OperationSnapshot>>({});
   const activeOperation = signal<OperationSnapshot | null>(null);
   const queuedOrder: string[] = [];
-  const running = new Map<string, { lane: OperationLane; since: number }>();
-  const pendingRuns = new Map<string, (job: OperationJob) => Promise<unknown>>();
-  const laneQueues: Record<OperationLane, string[]> = { transfer: [], maintenance: [] };
-  const laneRunning: Record<OperationLane, boolean> = { transfer: false, maintenance: false };
+  const running = new Map<string, { queueName: OperationQueueName; since: number }>();
+  const pendingRuns = new Map<string, (context: OperationContext) => Promise<unknown>>();
+  const queues: Record<OperationQueueName, string[]> = { transfer: [], maintenance: [] };
+  const draining: Record<OperationQueueName, boolean> = { transfer: false, maintenance: false };
 
-  // Formal writes share one maintenance lock: maintenance-lane operations hold
-  // it for their full run, and transfer-lane commits join it for their commit.
-  let maintenanceBusy = false;
-  const maintenanceWaiters: (() => void)[] = [];
+  // Formal writes share one write lock: maintenance-queue operations hold it
+  // for their full run, and transfer-queue tasks take it for their write sections.
+  let writeLockHeld = false;
+  const writeLockWaiters: (() => void)[] = [];
 
-  async function acquireMaintenance(): Promise<void> {
-    if (!maintenanceBusy) {
-      maintenanceBusy = true;
+  async function acquireWriteLock(): Promise<void> {
+    if (!writeLockHeld) {
+      writeLockHeld = true;
       return;
     }
     await new Promise<void>((resolve) => {
-      maintenanceWaiters.push(resolve);
+      writeLockWaiters.push(resolve);
     });
   }
 
-  function releaseMaintenance(): void {
-    const next = maintenanceWaiters.shift();
+  function releaseWriteLock(): void {
+    const next = writeLockWaiters.shift();
     if (next !== undefined) {
       next();
     } else {
-      maintenanceBusy = false;
+      writeLockHeld = false;
     }
   }
 
-  async function runMaintenance<T>(task: () => Promise<T>): Promise<T> {
-    await acquireMaintenance();
+  async function withWriteLock<T>(section: () => Promise<T>): Promise<T> {
+    await acquireWriteLock();
     try {
-      return await task();
+      return await section();
     } finally {
-      releaseMaintenance();
+      releaseWriteLock();
     }
   }
 
-  function ensureJobActive(id: string): void {
+  function ensureTaskActive(id: string): void {
     const current = operations()[id];
     if (current === undefined || isTerminal(current) || current.cancel_requested) {
       throw cancelledOperationError();
@@ -113,11 +113,15 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
   }
 
   function computeActive(): OperationSnapshot | null {
-    let best: { id: string; lane: number; since: number } | null = null;
+    let best: { id: string; queueRank: number; since: number } | null = null;
     for (const [id, info] of running) {
-      const lane = info.lane === "transfer" ? 0 : 1;
-      if (best === null || lane < best.lane || (lane === best.lane && info.since < best.since)) {
-        best = { id, lane, since: info.since };
+      const queueRank = info.queueName === "transfer" ? 0 : 1;
+      if (
+        best === null ||
+        queueRank < best.queueRank ||
+        (queueRank === best.queueRank && info.since < best.since)
+      ) {
+        best = { id, queueRank, since: info.since };
       }
     }
     if (best !== null) {
@@ -167,7 +171,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     options.onTerminal?.(next);
   }
 
-  function handleEvent(id: string, event: JobEvent): void {
+  function handleEvent(id: string, event: OperationEvent): void {
     const current = operations()[id];
     if (current === undefined) {
       return;
@@ -195,53 +199,53 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
 
   async function execute(
     id: string,
-    run: (job: OperationJob) => Promise<unknown>,
-    lane: OperationLane,
+    run: (context: OperationContext) => Promise<unknown>,
+    queueName: OperationQueueName,
   ): Promise<void> {
-    let opened = false;
+    let registered = false;
     try {
-      if (options.openJob !== undefined) {
-        await options.openJob(id);
-        opened = true;
+      if (options.registerTask !== undefined) {
+        await options.registerTask(id);
+        registered = true;
       }
-      const afterOpen = operations()[id];
-      if (afterOpen === undefined || isTerminal(afterOpen)) {
+      const afterRegister = operations()[id];
+      if (afterRegister === undefined || isTerminal(afterRegister)) {
         return;
       }
-      if (afterOpen.cancel_requested) {
+      if (afterRegister.cancel_requested) {
         requestCancel(id);
         settle(id, "cancelled", null, cancelledOperationError());
         return;
       }
-      const job: OperationJob = {
+      const context: OperationContext = {
         id,
         onEvent: (event) => handleEvent(id, event),
         isCancelRequested: () => operations()[id]?.cancel_requested ?? false,
-        runInMaintenance: async <T>(task: () => Promise<T>): Promise<T> => {
-          if (lane === "maintenance") {
-            ensureJobActive(id);
-            return await task();
+        runWithWriteLock: async <T>(section: () => Promise<T>): Promise<T> => {
+          if (queueName === "maintenance") {
+            ensureTaskActive(id);
+            return await section();
           }
-          await acquireMaintenance();
+          await acquireWriteLock();
           try {
-            ensureJobActive(id);
-            return await task();
+            ensureTaskActive(id);
+            return await section();
           } finally {
-            releaseMaintenance();
+            releaseWriteLock();
           }
         },
       };
-      const result = await run(job);
+      const result = await run(context);
       settle(id, "succeeded", result, null);
     } catch (error) {
       const failure = toAppError(error);
       settle(id, failure.code === "CANCELLED" ? "cancelled" : "failed", null, failure);
     } finally {
-      if (opened && options.closeJob !== undefined) {
+      if (registered && options.unregisterTask !== undefined) {
         try {
-          await options.closeJob(id);
+          await options.unregisterTask(id);
         } catch {
-          // Closing a per-job token must never change the operation outcome.
+          // Unregistering a task's cancellation token must never change the operation outcome.
         }
       }
       const current = operations()[id];
@@ -256,18 +260,18 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     }
   }
 
-  async function drainLane(lane: OperationLane): Promise<void> {
-    if (laneRunning[lane]) return;
-    laneRunning[lane] = true;
+  async function drainQueue(queueName: OperationQueueName): Promise<void> {
+    if (draining[queueName]) return;
+    draining[queueName] = true;
     try {
       while (true) {
-        const id = laneQueues[lane][0];
+        const id = queues[queueName][0];
         if (id === undefined) break;
-        laneQueues[lane].shift();
+        queues[queueName].shift();
         const run = pendingRuns.get(id);
         pendingRuns.delete(id);
-        if (lane === "maintenance") {
-          await acquireMaintenance();
+        if (queueName === "maintenance") {
+          await acquireWriteLock();
         }
         try {
           const current = operations()[id];
@@ -280,27 +284,27 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
             settle(id, "cancelled", null, cancelledOperationError());
             continue;
           }
-          running.set(id, { lane, since: Date.now() });
+          running.set(id, { queueName, since: Date.now() });
           update(id, { ...current, state: "running", updated_at: Date.now() });
-          await execute(id, run, lane);
+          await execute(id, run, queueName);
         } finally {
-          if (lane === "maintenance") {
-            releaseMaintenance();
+          if (queueName === "maintenance") {
+            releaseWriteLock();
           }
         }
       }
     } finally {
-      laneRunning[lane] = false;
+      draining[queueName] = false;
     }
   }
 
-  function scheduleLane(lane: OperationLane): void {
-    void Promise.resolve().then(() => drainLane(lane));
+  function scheduleQueue(queueName: OperationQueueName): void {
+    void Promise.resolve().then(() => drainQueue(queueName));
   }
 
   function start<T>(input: StartOperationInput<T>): string {
     const id = nextId();
-    const lane = laneFor(input.kind);
+    const queueName = queueNameFor(input.kind);
     const now = Date.now();
     const snapshot: OperationSnapshot = {
       id,
@@ -315,16 +319,16 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       updated_at: now,
     };
     queuedOrder.push(id);
-    laneQueues[lane].push(id);
+    queues[queueName].push(id);
     pendingRuns.set(id, input.run);
     update(id, snapshot);
-    scheduleLane(lane);
+    scheduleQueue(queueName);
     return id;
   }
 
   function requestCancel(id: string): "accepted" | "not_found" | "failed" {
     try {
-      options.cancelJob(id);
+      options.cancelTask(id);
       return "accepted";
     } catch (error) {
       const failure = toAppError(error);
@@ -342,9 +346,9 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       return;
     }
     if (!running.has(id)) {
-      // A queued operation has not opened its native token yet; drop it from its lane.
-      const lane = laneFor(current.kind);
-      const queue = laneQueues[lane];
+      // A queued operation has not registered its cancellation token yet; drop it from its queue.
+      const queueName = queueNameFor(current.kind);
+      const queue = queues[queueName];
       const index = queue.indexOf(id);
       if (index >= 0) {
         queue.splice(index, 1);
@@ -363,5 +367,5 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     return operations()[id] ?? null;
   }
 
-  return { operations, activeOperation, start, cancel, operation, runMaintenance };
+  return { operations, activeOperation, start, cancel, operation, runWithWriteLock: withWriteLock };
 }

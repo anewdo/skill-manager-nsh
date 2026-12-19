@@ -6,7 +6,6 @@ pub mod deploy;
 pub mod directory_scan;
 pub mod error;
 pub mod http;
-pub mod jobs;
 pub mod library;
 pub mod local_import;
 pub mod metadata;
@@ -18,6 +17,7 @@ pub mod operations;
 pub(crate) mod skill_path;
 pub mod sources;
 pub mod store;
+pub mod tasks;
 
 #[cfg(test)]
 mod test_support;

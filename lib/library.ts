@@ -1,7 +1,7 @@
 import { join } from "path";
 import * as api from "./api";
 import { appError, toAppError } from "./errors";
-import { emitProgress } from "./job";
+import { emitProgress } from "./operation";
 import { parseSkillManifest } from "./manifest";
 import { displayPath } from "./paths";
 import type {
@@ -11,7 +11,7 @@ import type {
   InstalledSkill,
   LocalSkillInfo,
   LocalState,
-  OperationJob,
+  OperationContext,
   PathInfo,
   SkillDescription,
   SkillDetail,
@@ -236,7 +236,7 @@ function mapSkillMdReadError(error: unknown): AppError {
 export async function deleteSkills(
   ids: string[],
   confirmModified: boolean,
-  job: OperationJob,
+  context: OperationContext,
 ): Promise<DeleteReport> {
   if (ids.length === 0) {
     throw appError("INVALID_INPUT", "at least one skill id is required");
@@ -246,7 +246,7 @@ export async function deleteSkills(
   for (let index = 0; index < ids.length; index += 1) {
     const id = ids[index];
     try {
-      emitProgress(job, {
+      emitProgress(context, {
         phase: "deleting",
         current: index,
         total,
@@ -261,7 +261,7 @@ export async function deleteSkills(
       throw failure;
     }
     try {
-      const item = await api.deleteSkill(id, confirmModified, job.id, job.onEvent);
+      const item = await api.deleteSkill(id, confirmModified, context.id, context.onEvent);
       report.deleted.push(item);
     } catch (error) {
       const failure = toAppError(error);

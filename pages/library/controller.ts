@@ -250,7 +250,7 @@ export function createLibraryController(store: AppStore) {
     pendingId.set(
       store.startOperation({
         kind: "rename",
-        run: (job) => api.renameSkill(target.id, name, job.id, job.onEvent),
+        run: (task) => api.renameSkill(target.id, name, task.id, task.onEvent),
       }),
     );
     closeRename();
@@ -281,7 +281,7 @@ export function createLibraryController(store: AppStore) {
     pendingId.set(
       store.startOperation({
         kind: "delete",
-        run: (job) => deleteSkills(ids, confirmModified, job),
+        run: (task) => deleteSkills(ids, confirmModified, task),
       }),
     );
   }
@@ -293,7 +293,7 @@ export function createLibraryController(store: AppStore) {
     pendingId.set(
       store.startOperation({
         kind: "apply_update",
-        run: (job) => applyUpdate(skill.id, policy, job),
+        run: (task) => applyUpdate(skill.id, policy, task),
       }),
     );
   }
@@ -336,7 +336,7 @@ export function createLibraryController(store: AppStore) {
     globalCheckOp.set(
       store.startOperation({
         kind: "check_updates",
-        run: (job) => checkUpdates(ids, job),
+        run: (task) => checkUpdates(ids, task),
       }),
     );
   }
@@ -347,7 +347,7 @@ export function createLibraryController(store: AppStore) {
     }
     const operationId = store.startOperation({
       kind: "check_updates",
-      run: (job) => checkUpdates([skill.id], job),
+      run: (task) => checkUpdates([skill.id], task),
     });
     oneCheckOps.set({ ...oneCheckOps(), [skill.id]: operationId });
   }

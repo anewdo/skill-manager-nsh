@@ -555,7 +555,7 @@ impl Store {
 
     /// The Target for one real Skills directory, associated with the Agent.
     ///
-    /// Creating the row is the first deployment's job; detection and scanning
+    /// Creating the row is the first deployment's responsibility; detection and scanning
     /// never reach this. It runs in the deployment's own transaction so a
     /// failure leaves neither the Target nor its association behind.
     pub fn ensure_global_target(

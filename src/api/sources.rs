@@ -4,7 +4,7 @@ use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 
 use crate::api::handles;
-use crate::api::native::{app_state, js_error, run_json, run_token_job, run_value};
+use crate::api::native::{app_state, js_error, run_blocking, run_on_worker_thread, to_json};
 use crate::core::agents::paths;
 use crate::core::error::AppError;
 use crate::core::model::SkillSource;
@@ -33,13 +33,15 @@ impl SourcesNative {
                 "invalid skill source: {error}"
             )))
         })?;
-        run_json(move || canonical_source(source)).await
+        run_blocking(move || canonical_source(source))
+            .await
+            .and_then(to_json)
     }
 
     /// Downloads a remote Skill source and keeps its files until released.
     pub async fn download(
         source: JsonValue,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let source: SkillSource = serde_json::from_value(source).map_err(|error| {
@@ -48,7 +50,7 @@ impl SourcesNative {
             )))
         })?;
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             let source = canonical_source(source)?;
             let network = state.store.settings()?.network();
             let downloaded = download_source(&state.repo, &source, &network, &context)?;
@@ -68,8 +70,8 @@ impl SourcesNative {
     }
 
     /// Releases a downloaded Skill and removes its temporary files.
-    pub async fn release(id: String) -> std::result::Result<(), JsError> {
-        run_value(move || {
+    pub async fn release_downloaded_source(id: String) -> std::result::Result<(), JsError> {
+        run_blocking(move || {
             handles::release_staged(&id);
             Ok(())
         })

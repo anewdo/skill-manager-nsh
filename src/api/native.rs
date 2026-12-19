@@ -10,8 +10,9 @@ use crate::core::central_repo::CentralRepo;
 use crate::core::deploy;
 use crate::core::error::{AppError, Result};
 use crate::core::model::{DeployMode, OperationProgress};
-use crate::core::operations::{JobEvent, JobEventSink, OperationContext};
+use crate::core::operations::{OperationContext, OperationEvent, OperationEventSink};
 use crate::core::store::Store;
+use crate::core::tasks;
 
 pub(crate) struct AppState {
     pub(crate) repo: CentralRepo,
@@ -26,24 +27,24 @@ pub struct AppNative;
 
 #[module]
 impl AppNative {
-    /// Requests cancellation of a queued or running operation.
-    pub fn cancel_job(id: String) -> std::result::Result<(), JsError> {
-        crate::core::jobs::cancel(&id).map_err(js_error)
+    /// Requests cancellation of a queued or running operation task.
+    pub fn cancel_task(id: String) -> std::result::Result<(), JsError> {
+        tasks::cancel(&id).map_err(js_error)
     }
 
-    /// Sets or retracts one Skill deployment for a TSX-orchestrated job.
+    /// Sets or retracts one Skill deployment for a TSX-orchestrated operation task.
     pub async fn set_skill_deployment(
         agent_key: String,
         skill_id: String,
         enabled: bool,
         mode: String,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
         let mode = DeployMode::parse(&mode)
             .map_err(|_| js_error(AppError::invalid_input("invalid deployment mode")))?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             let home = paths::home_directory()?;
             deploy::service::set(
                 &state.store,
@@ -63,7 +64,9 @@ impl AppNative {
 
     /// Returns the absolute data directory owned by this application.
     pub async fn data_directory() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| Ok(app_state()?.repo.root().display().to_string())).await
+        run_blocking(|| Ok(app_state()?.repo.root().display().to_string()))
+            .await
+            .and_then(to_json)
     }
 }
 
@@ -80,81 +83,82 @@ pub(crate) fn app_state() -> Result<Arc<AppState>> {
         .clone()
 }
 
-enum JobMessage<T> {
-    Event(JobEvent),
+enum WorkerMessage<T> {
+    Event(OperationEvent),
     Done(Result<T>),
 }
 
-struct SubmittedJob<T> {
-    receiver: tokio::sync::mpsc::UnboundedReceiver<JobMessage<T>>,
+struct WorkerChannel<T> {
+    messages: tokio::sync::mpsc::UnboundedReceiver<WorkerMessage<T>>,
 }
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Runs one primitive call for a TSX-orchestrated job, forwarding events from
-/// its worker thread to the callback on the engine thread.
-pub(crate) async fn run_token_job<T>(
-    job_id: String,
+/// Runs one native primitive call for an operation task on its own worker thread,
+/// forwarding events from that thread to the callback on the engine thread.
+pub(crate) async fn run_on_worker_thread<T>(
+    task_id: String,
     on_event: Callback<JsonValue>,
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
 ) -> std::result::Result<JsonValue, JsError>
 where
     T: Serialize + Send + 'static,
 {
-    let submitted = submit_token_job(job_id, work).map_err(js_error)?;
-    await_job(submitted, on_event).await
+    let channel = spawn_worker_thread(task_id, work).map_err(js_error)?;
+    relay_worker_events(channel, on_event).await
 }
 
-/// Runs one primitive call for a TSX-orchestrated job that emits no events.
-pub(crate) async fn run_token_blocking<T>(
-    job_id: String,
+/// Runs one native primitive call for an operation task on the shared blocking
+/// pool without emitting events.
+pub(crate) async fn run_on_blocking_pool<T>(
+    task_id: String,
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
 ) -> std::result::Result<JsonValue, JsError>
 where
     T: Serialize + Send + 'static,
 {
-    let control = crate::core::jobs::control(&job_id).map_err(js_error)?;
-    let sink: JobEventSink = Arc::new(|_| {});
-    let context = OperationContext::new(control, sink);
-    run_json(move || work(context)).await
+    let token = tasks::token(&task_id).map_err(js_error)?;
+    let sink: OperationEventSink = Arc::new(|_| {});
+    let context = OperationContext::new(token, sink);
+    run_blocking(move || work(context)).await.and_then(to_json)
 }
 
-fn submit_token_job<T: Serialize + Send + 'static>(
-    job_id: String,
+fn spawn_worker_thread<T: Serialize + Send + 'static>(
+    task_id: String,
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
-) -> Result<SubmittedJob<T>> {
-    let control = crate::core::jobs::control(&job_id)?;
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<JobMessage<T>>();
+) -> Result<WorkerChannel<T>> {
+    let token = tasks::token(&task_id)?;
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<WorkerMessage<T>>();
     let sink_sender = sender.clone();
-    let sink: JobEventSink = Arc::new(move |event| {
-        let _ = sink_sender.send(JobMessage::Event(event));
+    let sink: OperationEventSink = Arc::new(move |event| {
+        let _ = sink_sender.send(WorkerMessage::Event(event));
     });
-    let context = OperationContext::new(control, sink);
+    let context = OperationContext::new(token, sink);
     std::thread::Builder::new()
-        .name("skills-manager-job".to_owned())
+        .name("skills-manager-worker".to_owned())
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(context)))
                 .unwrap_or_else(|_| Err(AppError::internal("operation panicked")));
-            let _ = sender.send(JobMessage::Done(result));
+            let _ = sender.send(WorkerMessage::Done(result));
         })
-        .map_err(|error| AppError::internal(format!("failed to start job thread: {error}")))?;
-    Ok(SubmittedJob { receiver })
+        .map_err(|error| AppError::internal(format!("failed to start worker thread: {error}")))?;
+    Ok(WorkerChannel { messages: receiver })
 }
 
-/// Forwards a token job's events to the engine-thread callback; consecutive
+/// Forwards a worker thread's events to the engine-thread callback; consecutive
 /// progress reports are coalesced and throttled while other events and the
 /// final result keep their order.
-async fn await_job<T>(
-    submitted: SubmittedJob<T>,
+async fn relay_worker_events<T>(
+    channel: WorkerChannel<T>,
     on_event: Callback<JsonValue>,
 ) -> std::result::Result<JsonValue, JsError>
 where
     T: Serialize + Send + 'static,
 {
-    let SubmittedJob { mut receiver } = submitted;
+    let WorkerChannel { mut messages } = channel;
     let mut last_progress: Option<Instant> = None;
     let mut pending_progress: Option<OperationProgress> = None;
-    let mut backlog: VecDeque<JobMessage<T>> = VecDeque::new();
+    let mut backlog: VecDeque<WorkerMessage<T>> = VecDeque::new();
     loop {
         let message = match backlog.pop_front() {
             Some(message) => message,
@@ -166,13 +170,13 @@ where
                     if remaining.is_zero() {
                         None
                     } else {
-                        tokio::time::timeout(remaining, receiver.recv())
+                        tokio::time::timeout(remaining, messages.recv())
                             .await
                             .ok()
                             .flatten()
                     }
                 } else {
-                    receiver.recv().await
+                    messages.recv().await
                 };
                 match next {
                     Some(message) => message,
@@ -185,10 +189,12 @@ where
             }
         };
         match message {
-            JobMessage::Event(JobEvent::Progress { mut progress }) => {
-                while let Ok(next) = receiver.try_recv() {
+            WorkerMessage::Event(OperationEvent::Progress { mut progress }) => {
+                while let Ok(next) = messages.try_recv() {
                     match next {
-                        JobMessage::Event(JobEvent::Progress { progress: next }) => progress = next,
+                        WorkerMessage::Event(OperationEvent::Progress { progress: next }) => {
+                            progress = next
+                        }
                         other => {
                             backlog.push_back(other);
                             break;
@@ -202,19 +208,19 @@ where
                     pending_progress = Some(progress);
                 }
             }
-            JobMessage::Event(event) => {
+            WorkerMessage::Event(event) => {
                 flush_progress(&on_event, &mut pending_progress, &mut last_progress);
                 post_event(&on_event, &event);
             }
-            JobMessage::Done(result) => {
+            WorkerMessage::Done(result) => {
                 flush_progress(&on_event, &mut pending_progress, &mut last_progress);
                 while let Some(message) = backlog.pop_front() {
-                    if let JobMessage::Event(event) = message {
+                    if let WorkerMessage::Event(event) = message {
                         post_event(&on_event, &event);
                     }
                 }
-                while let Ok(message) = receiver.try_recv() {
-                    if let JobMessage::Event(event) = message {
+                while let Ok(message) = messages.try_recv() {
+                    if let WorkerMessage::Event(event) = message {
                         post_event(&on_event, &event);
                     }
                 }
@@ -223,7 +229,7 @@ where
         }
     }
     Err(js_error(AppError::internal(
-        "operation event channel closed before the job finished",
+        "operation event channel closed before the task finished",
     )))
 }
 
@@ -242,30 +248,17 @@ fn post_progress(
     progress: OperationProgress,
     last_progress: &mut Option<Instant>,
 ) {
-    post_event(callback, &JobEvent::Progress { progress });
+    post_event(callback, &OperationEvent::Progress { progress });
     *last_progress = Some(Instant::now());
 }
 
-fn post_event(callback: &Callback<JsonValue>, event: &JobEvent) {
+fn post_event(callback: &Callback<JsonValue>, event: &OperationEvent) {
     if let Ok(value) = serde_json::to_value(event) {
         callback.post(value);
     }
 }
 
-pub(crate) async fn run_json<T>(
-    work: impl FnOnce() -> Result<T> + Send + 'static,
-) -> std::result::Result<JsonValue, JsError>
-where
-    T: Serialize + Send + 'static,
-{
-    let value = blocking(work)
-        .await
-        .map_err(|error| js_error(AppError::internal(format!("blocking task failed: {error}"))))?
-        .map_err(js_error)?;
-    to_json(value)
-}
-
-pub(crate) async fn run_value<T>(
+pub(crate) async fn run_blocking<T>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> std::result::Result<T, JsError>
 where

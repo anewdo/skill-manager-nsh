@@ -11,7 +11,7 @@ fn run_install(
     downloaded: DownloadedSkill,
 ) -> Result<CommitOutcome> {
     let context = test_context(false);
-    let source = install::prepare_install_source(repo, store, source, &context)?;
+    let source = install::validate_install_source(repo, store, source, &context)?;
     install::commit_prepared(
         repo,
         store,
@@ -79,7 +79,7 @@ fn same_lineage_conflicts_before_download_without_overwriting_files() {
         "original",
     );
     let error =
-        install::prepare_install_source(&repo, &store, source("owner/repo"), &test_context(false))
+        install::validate_install_source(&repo, &store, source("owner/repo"), &test_context(false))
             .unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
     assert_eq!(error.details.unwrap()["skillId"], "existing");

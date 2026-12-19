@@ -116,7 +116,7 @@ export async function loadSkillPreview(
     previewInsert(source.source_key, preview);
     return preview;
   } finally {
-    await api.releaseDownload(handle.id).catch(() => undefined);
+    await api.releaseDownloadedSource(handle.id).catch(() => undefined);
   }
 }
 

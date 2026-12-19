@@ -112,7 +112,7 @@ export function createUrlImportController(store: AppStore) {
     pendingId.set(
       store.startOperation({
         kind: "import_url",
-        run: (job) => urlImportSession.importSelected(session.session_id, ids, job),
+        run: (task) => urlImportSession.importSelected(session.session_id, ids, task),
       }),
     );
   }

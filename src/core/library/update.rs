@@ -23,20 +23,20 @@ use crate::core::store::Store;
 
 /// The Skill record and canonical remote source an update downloads for.
 #[derive(Debug)]
-pub(crate) struct UpdatePreparation {
+pub(crate) struct ValidatedUpdate {
     pub(crate) skill: InstalledSkill,
     pub(crate) source: SkillSource,
 }
 
 /// Checks the local state before an update downloads anything and returns the
 /// canonical source to download.
-pub(crate) fn prepare_update(
+pub(crate) fn validate_update(
     repo: &CentralRepo,
     store: &Store,
     id: &str,
     policy: UpdateConflictPolicy,
     context: &OperationContext,
-) -> Result<UpdatePreparation> {
+) -> Result<ValidatedUpdate> {
     context.check_cancelled()?;
     let skill = store.skill(id)?.ok_or_else(skill_not_found)?;
     let source = remote_source(&skill)?;
@@ -59,10 +59,10 @@ pub(crate) fn prepare_update(
             "local changes must be confirmed before updating this skill",
         ));
     }
-    Ok(UpdatePreparation { skill, source })
+    Ok(ValidatedUpdate { skill, source })
 }
 
-/// One staged update ready to replace a Skill on the maintenance lane.
+/// One staged update ready to replace a Skill under the write lock.
 pub(crate) struct UpdateCommit {
     pub(crate) skill_id: String,
     pub(crate) expected_root_relpath: String,
@@ -71,7 +71,7 @@ pub(crate) struct UpdateCommit {
 }
 
 /// Atomically replaces one Skill's files and record with a staged download.
-pub(crate) fn apply_prepared_update(
+pub(crate) fn commit_update(
     repo: &CentralRepo,
     store: &Store,
     downloaded: &DownloadedSkill,

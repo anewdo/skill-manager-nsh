@@ -37,7 +37,7 @@ pub struct DeploymentRequest<'a> {
 /// Deploys or retracts one Skill for one Agent.
 ///
 /// Switching the mode of a deployed Skill replaces its deployment. The caller
-/// runs it on the local lane. Everything is read again here: the drawer's
+/// runs it while holding the write lock. Everything is read again here: the drawer's
 /// snapshot never authorizes a write.
 pub fn set(
     store: &Store,

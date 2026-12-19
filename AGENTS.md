@@ -26,7 +26,7 @@ nsh.json                   # mixed 工程配置，rust = "."
 Cargo.toml                 # Rust crate 配置
 src/lib.rs                 # native_module 注册；无 src/main.rs
 src/api/                   # native.rs：AppNative、JsError、blocking、Callback
-src/core/                  # 模型、Store、路径、任务上下文；library/、local_import/ 按职责拆分
+src/core/                  # 模型、Store、路径、取消令牌（tasks.rs）；library/、local_import/ 按职责拆分
 src/core/sources/          # common.rs：来源共用类型与下载入口；GitHub、well-known、skills.sh、预览
 .nsh/types/                # nsh 自动生成的声明
 ```
@@ -38,7 +38,7 @@ src/core/sources/          # common.rs：来源共用类型与下载入口；Git
 - 查询 nsh API 或行为时，先读 `docs/NSH-DOCS-LOOKUP.md`；优先 Context7 `/longbridge/nsh`，每项最多 4 次查询，不臆造 API 或文档地址
 - 原生服务通过 `#[module]` 注册；Rust snake\_case 方法会生成 TypeScript camelCase 名称
 - 修改原生接口后同步更新 `lib/api.ts` 和 `lib/types.ts`，运行 `nsh check` 并核对生成声明；`.nsh/types/` 不手工编辑
-- async 原生方法映射为 Promise。只读长任务使用 `nsh_core::prelude::blocking`；TSX 队列负责任务调度与维护锁，原生写原语在调用方的维护段内以任务令牌执行。
+- async 原生方法映射为 Promise。只读长任务使用 `nsh_core::prelude::blocking`；TSX 队列负责队列调度与写锁，原生写原语按所属任务的取消令牌执行。
 - Git、HTTP、哈希、ZIP 和批量文件 IO 不得占用 UI 引擎线程；操作事件使用 `Callback<JsonValue>.post(...)`。
 - 原生错误保留 `code`、`message`、`retryable` 和可选 `details`，前端通过字段处理，不解析错误字符串。
 - UI 使用 nsh 组件和 `signal` 响应式模型，不套用 React hooks 或浏览器全局对象。

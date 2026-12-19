@@ -2,7 +2,7 @@ use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 
 use crate::api::handles;
-use crate::api::native::{app_state, js_error, run_token_job};
+use crate::api::native::{app_state, js_error, run_on_worker_thread};
 use crate::core::error::AppError;
 use crate::core::library::{install, manage, update};
 use crate::core::model::{InstalledSkill, OperationProgress, SkillSource, UpdateConflictPolicy};
@@ -44,14 +44,14 @@ fn parse_policy(value: &str) -> Result<UpdateConflictPolicy, JsError> {
 }
 
 #[derive(Serialize)]
-struct CommittedSkill {
+struct CommitOutcome {
     skill: InstalledSkill,
     reused: bool,
     updated: bool,
     unmanaged_copy: Option<String>,
 }
 
-impl From<install::CommitOutcome> for CommittedSkill {
+impl From<install::CommitOutcome> for CommitOutcome {
     fn from(outcome: install::CommitOutcome) -> Self {
         Self {
             skill: outcome.skill,
@@ -63,7 +63,7 @@ impl From<install::CommitOutcome> for CommittedSkill {
 }
 
 #[derive(Serialize)]
-struct PreparedUpdate {
+struct ValidatedUpdate {
     skill: InstalledSkill,
     source: SkillSource,
 }
@@ -71,15 +71,15 @@ struct PreparedUpdate {
 #[module]
 impl LibraryNative {
     /// Canonicalizes an install source and rejects duplicates before downloading.
-    pub async fn prepare_install(
+    pub async fn validate_install_source(
         source: JsonValue,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let source = parse_source(source)?;
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
-            install::prepare_install_source(&state.repo, &state.store, source, &context)
+        run_on_worker_thread(task_id, on_event, move |context| {
+            install::validate_install_source(&state.repo, &state.store, source, &context)
         })
         .await
     }
@@ -89,13 +89,13 @@ impl LibraryNative {
         handle_id: String,
         source: Option<JsonValue>,
         progress: JsonValue,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let source = parse_optional_source(source)?;
         let progress = parse_progress(progress)?;
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             let downloaded = handles::staged(&handle_id)?;
             let outcome = install::commit_prepared(
                 &state.repo,
@@ -105,7 +105,7 @@ impl LibraryNative {
                 &context,
                 progress,
             )?;
-            Ok(CommittedSkill::from(outcome))
+            Ok(CommitOutcome::from(outcome))
         })
         .await
     }
@@ -115,13 +115,13 @@ impl LibraryNative {
         handle_id: String,
         origin: JsonValue,
         progress: JsonValue,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let origin = parse_origin(origin)?;
         let progress = parse_progress(progress)?;
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             let downloaded = handles::staged(&handle_id)?;
             let outcome = install::commit_takeover(
                 &state.repo,
@@ -131,7 +131,7 @@ impl LibraryNative {
                 &context,
                 progress,
             )?;
-            Ok(CommittedSkill::from(outcome))
+            Ok(CommitOutcome::from(outcome))
         })
         .await
     }
@@ -140,11 +140,11 @@ impl LibraryNative {
     pub async fn rename_skill(
         id: String,
         new_name: String,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             manage::rename_skill(&state.repo, &state.store, &id, &new_name, &context)
         })
         .await
@@ -154,52 +154,52 @@ impl LibraryNative {
     pub async fn delete_skill(
         id: String,
         confirm_modified: bool,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             manage::delete_skill(&state.repo, &state.store, &id, confirm_modified, &context)
         })
         .await
     }
 
     /// Checks local update preconditions and returns the canonical source to download.
-    pub async fn prepare_update(
+    pub async fn validate_update(
         id: String,
         conflict_policy: String,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let policy = parse_policy(&conflict_policy)?;
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
-            let prepared =
-                update::prepare_update(&state.repo, &state.store, &id, policy, &context)?;
-            Ok(PreparedUpdate {
-                skill: prepared.skill,
-                source: prepared.source,
+        run_on_worker_thread(task_id, on_event, move |context| {
+            let validated =
+                update::validate_update(&state.repo, &state.store, &id, policy, &context)?;
+            Ok(ValidatedUpdate {
+                skill: validated.skill,
+                source: validated.source,
             })
         })
         .await
     }
 
     /// Replaces one Skill's files and record with a staged download.
-    pub async fn apply_prepared_update(
+    pub async fn commit_update(
         handle_id: String,
         id: String,
         expected_root_relpath: String,
         conflict_policy: String,
         progress: JsonValue,
-        job_id: String,
+        task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let policy = parse_policy(&conflict_policy)?;
         let progress = parse_progress(progress)?;
         let state = app_state().map_err(js_error)?;
-        run_token_job(job_id, on_event, move |context| {
+        run_on_worker_thread(task_id, on_event, move |context| {
             let downloaded = handles::staged(&handle_id)?;
-            update::apply_prepared_update(
+            update::commit_update(
                 &state.repo,
                 &state.store,
                 &downloaded,

@@ -234,7 +234,7 @@ export function createImportController(store: AppStore) {
     localPendingId.set(
       store.startOperation({
         kind: "import_local",
-        run: (job) => localImportSession.importSelected(ids, job),
+        run: (task) => localImportSession.importSelected(ids, task),
       }),
     );
   }

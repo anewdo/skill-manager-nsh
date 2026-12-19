@@ -1,6 +1,6 @@
 use nsh_core::{JsonValue, prelude::*};
 
-use crate::api::native::run_json;
+use crate::api::native::{run_blocking, to_json};
 use crate::core::error::AppError;
 
 /// Native file dialogs used by the TSX flows.
@@ -11,7 +11,7 @@ pub struct DialogNative;
 impl DialogNative {
     /// Opens the system picker for local import folders or ZIP files.
     pub async fn choose_paths(kind: String) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
+        run_blocking(move || {
             let dialog = rfd::FileDialog::new();
             let paths = match kind.as_str() {
                 "folder" => dialog.pick_folders(),
@@ -26,5 +26,6 @@ impl DialogNative {
             }))
         })
         .await
+        .and_then(to_json)
     }
 }

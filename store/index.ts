@@ -55,7 +55,7 @@ export interface AppStore {
   readonly selectedAgentKey: Signal<string | null>;
   readonly agentsCollapsed: Signal<boolean>;
   readonly agentVisibilityPending: Signal<ReadonlySet<string>>;
-  /** The operation running or queued most recently, of any kind. */
+  /** The operation shown as active: a running one first (transfer before maintenance, then the earliest started), otherwise the earliest queued one. */
   readonly activeOperation: Signal<OperationSnapshot | null>;
   readonly installs: Signal<InstallTracker[]>;
   readonly toasts: Signal<ToastMessage[]>;
@@ -111,9 +111,9 @@ export function createAppStore(): AppStore {
   const toasts = createToasts();
   let downloads: Downloads;
   const queue = createOperationQueue({
-    cancelJob: (id) => api.cancelJob(id),
-    openJob: (id) => api.openJob(id),
-    closeJob: (id) => api.closeJob(id),
+    cancelTask: (id) => api.cancelTask(id),
+    registerTask: (id) => api.registerTask(id),
+    unregisterTask: (id) => api.unregisterTask(id),
     onLibraryChanged: () => {
       void refreshSkills();
       void refreshDescriptions();
@@ -306,19 +306,19 @@ export function createAppStore(): AppStore {
   }
 
   async function createAgent(draft: AgentDraft): Promise<void> {
-    await queue.runMaintenance(() => api.createAgent(draft));
+    await queue.runWithWriteLock(() => api.createAgent(draft));
     await refreshAgents();
   }
 
   async function updateAgent(key: string, patch: AgentPatch): Promise<void> {
-    const result = await queue.runMaintenance(() => api.updateAgent(key, patch));
+    const result = await queue.runWithWriteLock(() => api.updateAgent(key, patch));
     await refreshAgents();
     await refreshDeployments();
     reportReleaseFailures(result.warnings);
   }
 
   async function deleteAgent(key: string): Promise<void> {
-    const result = await queue.runMaintenance(() => api.deleteAgent(key));
+    const result = await queue.runWithWriteLock(() => api.deleteAgent(key));
     await refreshAgents();
     await refreshDeployments();
     reportReleaseFailures(result.warnings);
@@ -466,7 +466,7 @@ export function createAppStore(): AppStore {
     const operationId = queue.start({
       kind: "install",
       label,
-      run: (job) => installFromSource(source, job),
+      run: (task) => installFromSource(source, task),
     });
     installs.set([
       ...installs(),

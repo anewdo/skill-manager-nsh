@@ -1,36 +1,36 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 
 use super::error::{AppError, ErrorCode, Result};
 use super::model::OperationProgress;
+use super::tasks::CancellationToken;
 
-pub type JobEventSink = Arc<dyn Fn(JobEvent) + Send + Sync + 'static>;
+pub type OperationEventSink = Arc<dyn Fn(OperationEvent) + Send + Sync + 'static>;
 
-/// What a running native primitive reports to the TSX flow that started it.
+/// What a running native primitive reports for its operation.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
-pub enum JobEvent {
+pub enum OperationEvent {
     Progress { progress: OperationProgress },
     LibraryChanged,
     DeploymentChanged,
 }
 
-/// The cancellation flag and event sink shared by one TSX operation's primitives.
+/// The cancellation token and event sink handed to each primitive call of one operation.
 #[derive(Clone)]
 pub struct OperationContext {
-    control: Arc<AtomicBool>,
-    sink: JobEventSink,
+    token: CancellationToken,
+    sink: OperationEventSink,
 }
 
 impl OperationContext {
-    pub fn new(control: Arc<AtomicBool>, sink: JobEventSink) -> Self {
-        Self { control, sink }
+    pub fn new(token: CancellationToken, sink: OperationEventSink) -> Self {
+        Self { token, sink }
     }
 
     pub fn check_cancelled(&self) -> Result<()> {
-        if self.control.load(Ordering::Acquire) {
+        if self.token.is_cancelled() {
             Err(cancelled_error())
         } else {
             Ok(())
@@ -39,19 +39,19 @@ impl OperationContext {
 
     pub fn progress(&self, progress: OperationProgress) -> Result<()> {
         self.check_cancelled()?;
-        self.emit(JobEvent::Progress { progress });
+        self.emit(OperationEvent::Progress { progress });
         Ok(())
     }
 
     pub fn library_changed(&self) {
-        self.emit(JobEvent::LibraryChanged);
+        self.emit(OperationEvent::LibraryChanged);
     }
 
     pub fn deployment_changed(&self) {
-        self.emit(JobEvent::DeploymentChanged);
+        self.emit(OperationEvent::DeploymentChanged);
     }
 
-    fn emit(&self, event: JobEvent) {
+    fn emit(&self, event: OperationEvent) {
         (self.sink)(event);
     }
 }
@@ -62,7 +62,11 @@ pub(crate) fn cancelled_error() -> AppError {
 
 #[cfg(test)]
 pub(crate) fn test_context(cancelled: bool) -> OperationContext {
-    OperationContext::new(Arc::new(AtomicBool::new(cancelled)), Arc::new(|_| {}))
+    let token = CancellationToken::new();
+    if cancelled {
+        token.cancel();
+    }
+    OperationContext::new(token, Arc::new(|_| {}))
 }
 
 #[cfg(test)]
@@ -87,34 +91,34 @@ mod tests {
     fn progress_checks_cancellation_and_emits_events() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink_events = events.clone();
-        let context = OperationContext::new(
-            Arc::new(AtomicBool::new(false)),
+        let task = OperationContext::new(
+            CancellationToken::new(),
             Arc::new(move |event| {
                 sink_events.lock().unwrap().push(event);
             }),
         );
 
-        context.progress(progress("checking")).unwrap();
-        context.library_changed();
-        context.deployment_changed();
+        task.progress(progress("checking")).unwrap();
+        task.library_changed();
+        task.deployment_changed();
 
         assert_eq!(
             *events.lock().unwrap(),
             vec![
-                JobEvent::Progress {
+                OperationEvent::Progress {
                     progress: progress("checking")
                 },
-                JobEvent::LibraryChanged,
-                JobEvent::DeploymentChanged,
+                OperationEvent::LibraryChanged,
+                OperationEvent::DeploymentChanged,
             ]
         );
     }
 
     #[test]
-    fn cancelled_context_refuses_progress() {
-        let context = test_context(true);
+    fn cancelled_task_refuses_progress() {
+        let task = test_context(true);
 
-        let error = context.progress(progress("checking")).unwrap_err();
+        let error = task.progress(progress("checking")).unwrap_err();
 
         assert_eq!(error.code, ErrorCode::Cancelled);
     }

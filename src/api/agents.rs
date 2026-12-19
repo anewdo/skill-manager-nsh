@@ -4,7 +4,7 @@ use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::api::native::{app_state, js_error, run_json};
+use crate::api::native::{app_state, js_error, run_blocking, to_json};
 use crate::core::agents::{config, paths, registry};
 use crate::core::deploy;
 use crate::core::error::AppError;
@@ -14,7 +14,7 @@ use crate::core::error::AppError;
 pub struct AgentsNative;
 
 #[derive(Serialize)]
-pub struct AdapterInfo {
+pub struct AgentAdapter {
     pub key: &'static str,
     pub display_name: &'static str,
     pub skills_dir: &'static str,
@@ -26,10 +26,10 @@ pub struct AdapterInfo {
 impl AgentsNative {
     /// Returns the built-in Agent adapter table.
     pub async fn adapters() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| {
-            let adapters: Vec<AdapterInfo> = registry::FIRST_BATCH
+        run_blocking(|| {
+            let adapters: Vec<AgentAdapter> = registry::FIRST_BATCH
                 .iter()
-                .map(|adapter| AdapterInfo {
+                .map(|adapter| AgentAdapter {
                     key: adapter.key,
                     display_name: adapter.display_name,
                     skills_dir: adapter.skills_dir,
@@ -40,13 +40,14 @@ impl AgentsNative {
             Ok(adapters)
         })
         .await
+        .and_then(to_json)
     }
 
     /// Inspects unfinished deployments for the given Agents.
     pub async fn inspect_pending(
         agent_keys: Vec<String>,
     ) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
+        run_blocking(move || {
             let state = app_state()?;
             let mut inspections = HashMap::new();
             for key in agent_keys {
@@ -58,17 +59,19 @@ impl AgentsNative {
             Ok(inspections)
         })
         .await
+        .and_then(to_json)
     }
 
     /// Opens the platform directory picker for a custom Agent's Skills directory.
     /// An empty answer means the user cancelled.
     pub async fn choose_directory() -> std::result::Result<JsonValue, JsError> {
-        run_json(|| {
+        run_blocking(|| {
             Ok(rfd::FileDialog::new()
                 .pick_folder()
                 .map(|path| paths::display(&path)))
         })
         .await
+        .and_then(to_json)
     }
 
     /// Creates a custom Agent.
@@ -78,12 +81,13 @@ impl AgentsNative {
                 "invalid agent draft: {error}"
             )))
         })?;
-        run_json(move || {
+        run_blocking(move || {
             let state = app_state()?;
             let home = paths::home_directory()?;
             config::create(&state.store, &state.repo, &home, draft)
         })
         .await
+        .and_then(to_json)
     }
 
     /// Applies a patch to a custom Agent and releases the old Skills directory.
@@ -96,7 +100,7 @@ impl AgentsNative {
                 "invalid agent patch: {error}"
             )))
         })?;
-        run_json(move || {
+        run_blocking(move || {
             let state = app_state()?;
             let home = paths::home_directory()?;
             let (agent, release) =
@@ -104,15 +108,17 @@ impl AgentsNative {
             Ok(json!({ "agent": agent, "warnings": release.failures }))
         })
         .await
+        .and_then(to_json)
     }
 
     /// Removes a custom Agent and releases its Skills directory.
     pub async fn delete(agent_key: String) -> std::result::Result<JsonValue, JsError> {
-        run_json(move || {
+        run_blocking(move || {
             let state = app_state()?;
             let release = config::delete(&state.store, &state.repo, &agent_key)?;
             Ok(json!({ "warnings": release.failures }))
         })
         .await
+        .and_then(to_json)
     }
 }
