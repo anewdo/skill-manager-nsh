@@ -17,7 +17,6 @@ use crate::core::local_import::common::{
 };
 use crate::core::local_import::discovery::scan_skill_root;
 use crate::core::local_import::staging::stage_skill;
-use crate::core::log;
 use crate::core::metadata::SkillMetadata;
 use crate::core::sources::common::SilentObserver;
 
@@ -228,20 +227,6 @@ impl FsNative {
     pub async fn release_archive(id: String) -> std::result::Result<(), JsError> {
         run_value(move || {
             handles::release_archive(&id);
-            Ok(())
-        })
-        .await
-    }
-
-    /// Appends diagnostic lines to the application log.
-    pub async fn write_logs(
-        category: String,
-        messages: Vec<String>,
-    ) -> std::result::Result<(), JsError> {
-        run_value(move || {
-            for message in &messages {
-                log::write(&category, message);
-            }
             Ok(())
         })
         .await

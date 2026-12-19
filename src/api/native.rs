@@ -9,7 +9,6 @@ use crate::core::agents::paths;
 use crate::core::central_repo::CentralRepo;
 use crate::core::deploy;
 use crate::core::error::{AppError, Result};
-use crate::core::log;
 use crate::core::model::{DeployMode, OperationProgress};
 use crate::core::operations::{JobEvent, JobEventSink, OperationContext};
 use crate::core::store::Store;
@@ -72,7 +71,6 @@ pub(crate) fn app_state() -> Result<Arc<AppState>> {
     APP_STATE
         .get_or_init(|| {
             let repo = CentralRepo::default_location()?;
-            log::init(repo.logs_dir());
             let store = Store::open(&repo)?;
             Ok(Arc::new(AppState {
                 repo,

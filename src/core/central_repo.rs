@@ -43,10 +43,6 @@ impl CentralRepo {
         self.root.join("staging")
     }
 
-    pub fn logs_dir(&self) -> PathBuf {
-        self.root.join("logs")
-    }
-
     pub fn ensure(&self) -> Result<()> {
         for path in [
             self.root.clone(),
@@ -54,7 +50,6 @@ impl CentralRepo {
             self.git_cache_dir(),
             self.market_cache_dir(),
             self.staging_dir(),
-            self.logs_dir(),
         ] {
             fs::create_dir_all(path)?;
         }
@@ -141,7 +136,7 @@ mod tests {
         assert!(repo.git_cache_dir().is_dir());
         assert!(repo.market_cache_dir().is_dir());
         assert!(repo.staging_dir().is_dir());
-        assert!(repo.logs_dir().is_dir());
+        assert!(!repo.root().join("logs").exists());
         assert!(!repo.root().join("trash").exists());
         assert_eq!(fs::read(sentinel).unwrap(), b"do not touch");
     }

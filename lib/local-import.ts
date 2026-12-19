@@ -372,7 +372,7 @@ export function createLocalImportSession(): LocalImportSession {
       await releaseUnused(removed.map((record) => record.archiveId));
     }
     const result = snapshot();
-    await logDiscovery("discover", result);
+    logDiscovery("discover", result);
     return result;
   }
 
@@ -399,7 +399,7 @@ export function createLocalImportSession(): LocalImportSession {
     }
     await releaseUnused(removed.map((record) => record.archiveId));
     const result = snapshot();
-    await logDiscovery("scan-agents", result);
+    logDiscovery("scan-agents", result);
     return result;
   }
 
@@ -430,7 +430,7 @@ export function createLocalImportSession(): LocalImportSession {
     }
     await releaseUnused(removed.map((record) => record.archiveId));
     const result = snapshot();
-    await logDiscovery("rescan", result);
+    logDiscovery("rescan", result);
     return result;
   }
 
@@ -572,7 +572,7 @@ export function createLocalImportSession(): LocalImportSession {
       unpinArchives(archives);
       await releaseUnused(archives);
     }
-    await logImportReport("import", report);
+    logImportReport("import", report);
     return report;
   }
 

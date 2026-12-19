@@ -82,7 +82,6 @@ interface NativeModules {
     stageSkill(sourceRoot: string, metadata: unknown, jobId: string): Promise<unknown>;
     releaseStaged(id: string): Promise<void>;
     releaseArchive(id: string): Promise<void>;
-    writeLogs(category: string, messages: string[]): Promise<void>;
   };
   StoreNative: {
     skills(): Promise<unknown>;
@@ -306,11 +305,6 @@ export async function releaseStaged(id: string): Promise<void> {
 /** Releases one extracted ZIP archive handle. */
 export async function releaseArchive(id: string): Promise<void> {
   await FsNative.releaseArchive(id);
-}
-
-/** Appends diagnostic lines to the application log. */
-export async function writeLogs(category: string, messages: string[]): Promise<void> {
-  await FsNative.writeLogs(category, messages);
 }
 
 /** Validates a stored source and returns its canonical form. */
