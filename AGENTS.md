@@ -6,7 +6,7 @@
 
 ## 技术栈
 
-- nsh / nsh-core `0.10.0`，TSX 原生 UI
+- nsh / nsh-core `0.10.1`，TSX 原生 UI
 - Rust 2024；`src/api/` 负责 nsh 接口边界，`src/core/` 负责可测试的领域与基础设施逻辑。
 - SQLite（rusqlite）、serde / serde\_json、reqwest、Git CLI、SHA-256、ZIP、tokio mpsc。
 

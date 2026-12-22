@@ -359,6 +359,12 @@ pub struct Settings {
     /// How new deployments are made; existing ones keep the mode they used.
     #[serde(default = "deploy_mode_default")]
     pub deploy_mode: DeployMode,
+    /// Whether stale remote Skills are checked silently in the background.
+    #[serde(default = "auto_check_updates_default")]
+    pub auto_check_updates: bool,
+    /// How often each remote Skill is checked, in hours.
+    #[serde(default = "update_check_interval_hours_default")]
+    pub update_check_interval_hours: u32,
 }
 
 fn show_market_avatars_default() -> bool {
@@ -367,6 +373,14 @@ fn show_market_avatars_default() -> bool {
 
 fn deploy_mode_default() -> DeployMode {
     DeployMode::Link
+}
+
+fn auto_check_updates_default() -> bool {
+    true
+}
+
+fn update_check_interval_hours_default() -> u32 {
+    3
 }
 
 impl Default for Settings {
@@ -380,6 +394,8 @@ impl Default for Settings {
             hidden_agents: Vec::new(),
             agent_order: Vec::new(),
             deploy_mode: deploy_mode_default(),
+            auto_check_updates: auto_check_updates_default(),
+            update_check_interval_hours: update_check_interval_hours_default(),
         }
     }
 }
@@ -409,6 +425,8 @@ mod tests {
         assert!(saved.show_market_avatars);
         assert!(saved.hidden_agents.is_empty());
         assert_eq!(saved.deploy_mode, DeployMode::Link);
+        assert!(saved.auto_check_updates);
+        assert_eq!(saved.update_check_interval_hours, 3);
     }
 
     #[test]

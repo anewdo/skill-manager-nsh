@@ -95,12 +95,13 @@ interface NativeModules {
     gitVerification(id: string): Promise<unknown>;
     updateUpdateCheck(
       id: string,
+      expected: { baseline_hash: string | null; source_key: string | null },
       remoteRevision: string | null,
       updateState: UpdateState,
       checkedAt: number,
       lastError: string | null,
       verification: GitVerification | null,
-    ): Promise<void>;
+    ): Promise<unknown>;
     deploymentPairs(): Promise<unknown>;
     agentRecords(): Promise<unknown>;
     deploymentsForRoot(root: string): Promise<unknown>;
@@ -602,23 +603,26 @@ export async function gitVerification(id: string): Promise<GitVerification | nul
   return await StoreNative.gitVerification(id) as GitVerification | null;
 }
 
-/** Records one update check result. */
+/** Records one update check result when the Skill still has the expected lineage. */
 export async function updateUpdateCheck(
   id: string,
+  expectedBaselineHash: string | null,
+  expectedSourceKey: string | null,
   remoteRevision: string | null,
   updateState: UpdateState,
   checkedAt: number,
   lastError: string | null,
   verification: GitVerification | null,
-): Promise<void> {
-  await StoreNative.updateUpdateCheck(
+): Promise<boolean> {
+  return (await StoreNative.updateUpdateCheck(
     id,
+    { baseline_hash: expectedBaselineHash, source_key: expectedSourceKey },
     remoteRevision,
     updateState,
     checkedAt,
     lastError,
     verification,
-  );
+  )) as boolean;
 }
 
 /** Returns every Skill and Agent pair recorded as deployed. */

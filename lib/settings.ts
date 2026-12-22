@@ -17,6 +17,22 @@ export const GITHUB_MIRROR_URLS: readonly string[] = [
 
 export const DEFAULT_GITHUB_MIRROR_URL = GITHUB_MIRROR_URLS[0];
 
+/** The automatic update check intervals the settings offer, in hours. */
+export const UPDATE_CHECK_INTERVAL_OPTIONS = [3, 6, 12, 24, 72] as const;
+
+export type UpdateCheckIntervalHours = (typeof UPDATE_CHECK_INTERVAL_OPTIONS)[number];
+
+export const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: UpdateCheckIntervalHours = 3;
+
+export function isUpdateCheckIntervalHours(value: number): value is UpdateCheckIntervalHours {
+  return (UPDATE_CHECK_INTERVAL_OPTIONS as readonly number[]).includes(value);
+}
+
+/** The interval when it is one the settings offer, otherwise the default. */
+export function normalizeUpdateCheckInterval(value: number): UpdateCheckIntervalHours {
+  return isUpdateCheckIntervalHours(value) ? value : DEFAULT_UPDATE_CHECK_INTERVAL_HOURS;
+}
+
 /** Keeps the chosen option, falling back to the first one for unknown saved URLs. */
 export function normalizeMirrorUrl(url: string): string {
   return GITHUB_MIRROR_URLS.includes(url) ? url : DEFAULT_GITHUB_MIRROR_URL;
@@ -80,6 +96,10 @@ export function normalizeSettingsPatch(current: Settings, patch: SettingsPatch):
     agent_order:
       patch.agent_order !== undefined ? [...patch.agent_order] : [...current.agent_order],
     deploy_mode: patch.deploy_mode ?? current.deploy_mode,
+    auto_check_updates: patch.auto_check_updates ?? current.auto_check_updates,
+    update_check_interval_hours: normalizeUpdateCheckInterval(
+      patch.update_check_interval_hours ?? current.update_check_interval_hours,
+    ),
   };
   return {
     ...merged,

@@ -401,3 +401,127 @@ test("cancelling while the native task registers settles without running", async
   expect(queue.operation(id)?.state).toBe("cancelled");
   expect(unregistered).toEqual([id]);
 });
+
+test("background tasks stay outside the operation list and yield to user operations", async () => {
+  const pending = deferred<string>();
+  const requested: string[] = [];
+  const registered: string[] = [];
+  const unregistered: string[] = [];
+  const queue = createOperationQueue({
+    cancelTask: (id) => requested.push(id),
+    registerTask: (id) => {
+      registered.push(id);
+    },
+    unregisterTask: (id) => {
+      unregistered.push(id);
+    },
+  });
+  let context: OperationContext | null = null;
+  const background = queue.runBackground((current) => {
+    context = current;
+    return pending.promise;
+  });
+  await flush();
+
+  expect(queue.operations()).toEqual({});
+  expect(queue.activeOperation()).toBeNull();
+  expect(registered.length).toBe(1);
+  const backgroundId = registered[0];
+  expect(context!.id).toBe(backgroundId);
+  context!.onEvent({ type: "progress", progress: progress("checking") });
+  expect(queue.operations()).toEqual({});
+
+  let releaseUser!: () => void;
+  const userId = queue.start({
+    kind: "install",
+    run: () =>
+      new Promise<void>((resolve) => {
+        releaseUser = resolve;
+      }),
+  });
+  expect(queue.activeOperation()?.id).toBe(userId);
+  expect(requested).toContain(backgroundId);
+  expect(context!.isCancelRequested()).toBe(true);
+
+  pending.reject({ code: "CANCELLED", message: "operation was cancelled", retryable: false });
+  await flush(10);
+  expect(await background.outcome).toEqual({ status: "cancelled" });
+  expect(unregistered).toEqual([backgroundId]);
+  expect(Object.keys(queue.operations())).toEqual([userId]);
+
+  releaseUser();
+  await flush();
+});
+
+test("background tasks cancelled while registering never run and still unregister", async () => {
+  let registeredFlag = false;
+  let releaseRegister!: () => void;
+  const cancelAttempts: string[] = [];
+  const unregistered: string[] = [];
+  const queue = createOperationQueue({
+    cancelTask: (id) => {
+      cancelAttempts.push(id);
+      if (!registeredFlag) {
+        throw { code: "NOT_FOUND", message: "operation was not found", retryable: false };
+      }
+    },
+    registerTask: () =>
+      new Promise<void>((resolve) => {
+        releaseRegister = () => {
+          registeredFlag = true;
+          resolve();
+        };
+      }),
+    unregisterTask: (id) => {
+      unregistered.push(id);
+    },
+  });
+  let ran = false;
+  const background = queue.runBackground(() => {
+    ran = true;
+    return Promise.resolve();
+  });
+  await flush(3);
+  background.cancel();
+  expect(cancelAttempts.length).toBe(1);
+
+  releaseRegister();
+  await flush(10);
+  expect(ran).toBe(false);
+  expect(await background.outcome).toEqual({ status: "cancelled" });
+  expect(cancelAttempts.length).toBe(2);
+  expect(cancelAttempts[1]).toBe(cancelAttempts[0]);
+  expect(unregistered).toEqual([cancelAttempts[0]]);
+});
+
+test("background tasks requested during a user operation settle cancelled without registering", async () => {
+  const registered: string[] = [];
+  const queue = createOperationQueue({
+    cancelTask: () => {},
+    registerTask: (id) => {
+      registered.push(id);
+    },
+  });
+  let releaseUser!: () => void;
+  queue.start({
+    kind: "delete",
+    run: () =>
+      new Promise<void>((resolve) => {
+        releaseUser = resolve;
+      }),
+  });
+  await flush();
+  const registeredUserTask = [...registered];
+
+  let ran = false;
+  const background = queue.runBackground(() => {
+    ran = true;
+    return Promise.resolve("done");
+  });
+  expect(await background.outcome).toEqual({ status: "cancelled" });
+  expect(registered).toEqual(registeredUserTask);
+  expect(ran).toBe(false);
+
+  releaseUser();
+  await flush();
+});

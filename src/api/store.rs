@@ -1,18 +1,26 @@
 use std::path::Path;
 
 use nsh_core::{JsonValue, prelude::*};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::api::native::{app_state, js_error, run_blocking, to_json};
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::model::{LocalState, Settings, UpdateState};
 use crate::core::sources::github::common::GitVerification;
+use crate::core::store::UpdateCheckRecord;
 
 /// One Skill and Agent pair recorded as deployed.
 #[derive(Serialize)]
 pub struct SkillDeploymentPair {
     pub skill_id: String,
     pub agent_key: String,
+}
+
+/// The Skill lineage an update check result is allowed to overwrite.
+#[derive(Deserialize)]
+struct UpdateCheckLineage {
+    baseline_hash: Option<String>,
+    source_key: Option<String>,
 }
 
 /// SQLite record access shared with the TSX layer.
@@ -61,15 +69,21 @@ impl StoreNative {
             .and_then(to_json)
     }
 
-    /// Records one update check result.
+    /// Records one update check result when the Skill still has the expected lineage.
     pub async fn update_update_check(
         id: String,
+        expected: JsonValue,
         remote_revision: Option<String>,
         update_state: String,
         checked_at: i64,
         last_error: Option<String>,
         verification: Option<JsonValue>,
-    ) -> std::result::Result<(), JsError> {
+    ) -> std::result::Result<JsonValue, JsError> {
+        let lineage: UpdateCheckLineage = serde_json::from_value(expected).map_err(|error| {
+            js_error(AppError::invalid_input(format!(
+                "invalid update check lineage: {error}"
+            )))
+        })?;
         let state = UpdateState::parse(&update_state).map_err(js_error)?;
         let verification = verification
             .map(serde_json::from_value::<GitVerification>)
@@ -80,16 +94,19 @@ impl StoreNative {
                 )))
             })?;
         run_blocking(move || {
-            app_state()?.store.update_update_check(
-                &id,
-                remote_revision.as_deref(),
-                state,
+            app_state()?.store.update_update_check(&UpdateCheckRecord {
+                id: &id,
+                expected_baseline_hash: lineage.baseline_hash.as_deref(),
+                expected_source_key: lineage.source_key.as_deref(),
+                remote_revision: remote_revision.as_deref(),
+                update_state: state,
                 checked_at,
-                last_error.as_deref(),
-                verification.as_ref(),
-            )
+                last_error: last_error.as_deref(),
+                verification: verification.as_ref(),
+            })
         })
         .await
+        .and_then(to_json)
     }
 
     /// Returns every Skill and Agent pair recorded as deployed.

@@ -324,6 +324,11 @@ export const zhCN = {
   "settings.sync.link": "符号链接",
   "settings.sync.copy": "复制",
   "settings.sync.hint": "推荐使用符号链接，节省空间且速度快。",
+  "settings.update.autoCheck": "自动检查 Skill 更新",
+  "settings.update.interval": "Skill 更新检查间隔",
+  "settings.update.intervalHours": "{count} 小时",
+  "settings.update.intervalDays": "{count} 天",
+  "settings.update.intervalInvalid": "更新检查间隔无效，已恢复为默认值",
 
   "marketplace.subtitle.square": "浏览 skills.sh 上的 Skill",
   "marketplace.subtitle.local": "把 Agent 目录或本地文件夹里已有的 Skill 收进技能库",

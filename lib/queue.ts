@@ -23,12 +23,27 @@ export interface OperationQueueOptions {
   onProgress?(snapshot: OperationSnapshot): void;
   onTerminal?(snapshot: OperationSnapshot): void;
   onCancelFailed?(error: AppError): void;
+  /** The active operation changed, including becoming idle. */
+  onActiveChange?(active: OperationSnapshot | null): void;
 }
 
 export interface StartOperationInput<T> {
   kind: OperationKind;
   label?: OperationLabel;
   run: (context: OperationContext) => Promise<T>;
+}
+
+/** What one background run settled as. */
+export type BackgroundOutcome<T> =
+  | { status: "completed"; value: T }
+  | { status: "cancelled" };
+
+/** A background task that stays out of the operation list and yields to user operations. */
+export interface BackgroundRun<T> {
+  /** Requests cancellation; safe while the task is still registering or already finished. */
+  cancel(): void;
+  /** Resolves after the task and its native cancellation token are fully cleaned up. */
+  readonly outcome: Promise<BackgroundOutcome<T>>;
 }
 
 export interface OperationQueue {
@@ -39,6 +54,11 @@ export interface OperationQueue {
   operation(id: string): OperationSnapshot | null;
   /** Acquires the write lock and runs a standalone write section. */
   runWithWriteLock<T>(section: () => Promise<T>): Promise<T>;
+  /** Runs a silent task outside the operation queue; any active user operation cancels it. */
+  runBackground<T>(
+    run: (context: OperationContext) => Promise<T>,
+    onEvent?: (event: OperationEvent) => void,
+  ): BackgroundRun<T>;
 }
 
 function isTerminal(snapshot: OperationSnapshot): boolean {
@@ -62,6 +82,47 @@ export function cancelledOperationError(): AppError {
   return { code: "CANCELLED", message: "operation was cancelled", retryable: false };
 }
 
+interface TaskControlOptions {
+  registerTask?(id: string): Promise<void> | void;
+  unregisterTask?(id: string): Promise<void> | void;
+  requestCancel(id: string): "accepted" | "not_found" | "failed";
+}
+
+/** Registers and cleans up one native cancellation token around a task's run. */
+interface TaskControl {
+  register(): Promise<void>;
+  requestCancel(): "accepted" | "not_found" | "failed";
+  unregister(): Promise<void>;
+}
+
+function createTaskControl(id: string, options: TaskControlOptions): TaskControl {
+  let registered = false;
+  let unregistered = false;
+  return {
+    async register() {
+      if (options.registerTask === undefined) {
+        return;
+      }
+      await options.registerTask(id);
+      registered = true;
+    },
+    requestCancel() {
+      return options.requestCancel(id);
+    },
+    async unregister() {
+      if (!registered || unregistered || options.unregisterTask === undefined) {
+        return;
+      }
+      unregistered = true;
+      try {
+        await options.unregisterTask(id);
+      } catch {
+        // Unregistering a task's cancellation token must never change the operation outcome.
+      }
+    },
+  };
+}
+
 /** The app's operation queue: snapshots, two serial queues, the write lock, progress and cancellation. */
 export function createOperationQueue(options: OperationQueueOptions): OperationQueue {
   const operations = signal<Record<string, OperationSnapshot>>({});
@@ -71,6 +132,8 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
   const pendingRuns = new Map<string, (context: OperationContext) => Promise<unknown>>();
   const queues: Record<OperationQueueName, string[]> = { transfer: [], maintenance: [] };
   const draining: Record<OperationQueueName, boolean> = { transfer: false, maintenance: false };
+  const taskControls = new Map<string, TaskControl>();
+  const backgroundEntries = new Set<{ cancel(): void }>();
 
   // Formal writes share one write lock: maintenance-queue operations hold it
   // for their full run, and transfer-queue tasks take it for their write sections.
@@ -136,9 +199,23 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     return null;
   }
 
+  function cancelBackgroundRuns(): void {
+    for (const entry of [...backgroundEntries]) {
+      entry.cancel();
+    }
+  }
+
   function update(id: string, next: OperationSnapshot): void {
     operations.set({ ...operations(), [id]: next });
-    activeOperation.set(computeActive());
+    const previous = activeOperation();
+    const active = computeActive();
+    if (active !== null && (previous?.id ?? null) !== active.id) {
+      cancelBackgroundRuns();
+    }
+    activeOperation.set(active);
+    if ((previous?.id ?? null) !== (active?.id ?? null)) {
+      options.onActiveChange?.(active);
+    }
   }
 
   function removeQueued(id: string): void {
@@ -201,19 +278,16 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     id: string,
     run: (context: OperationContext) => Promise<unknown>,
     queueName: OperationQueueName,
+    control: TaskControl,
   ): Promise<void> {
-    let registered = false;
     try {
-      if (options.registerTask !== undefined) {
-        await options.registerTask(id);
-        registered = true;
-      }
+      await control.register();
       const afterRegister = operations()[id];
       if (afterRegister === undefined || isTerminal(afterRegister)) {
         return;
       }
       if (afterRegister.cancel_requested) {
-        requestCancel(id);
+        control.requestCancel();
         settle(id, "cancelled", null, cancelledOperationError());
         return;
       }
@@ -241,13 +315,8 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       const failure = toAppError(error);
       settle(id, failure.code === "CANCELLED" ? "cancelled" : "failed", null, failure);
     } finally {
-      if (registered && options.unregisterTask !== undefined) {
-        try {
-          await options.unregisterTask(id);
-        } catch {
-          // Unregistering a task's cancellation token must never change the operation outcome.
-        }
-      }
+      await control.unregister();
+      taskControls.delete(id);
       const current = operations()[id];
       if (current !== undefined && !isTerminal(current)) {
         settle(id, "failed", null, {
@@ -285,8 +354,18 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
             continue;
           }
           running.set(id, { queueName, since: Date.now() });
+          const control = createTaskControl(id, {
+            ...(options.registerTask !== undefined
+              ? { registerTask: options.registerTask }
+              : {}),
+            ...(options.unregisterTask !== undefined
+              ? { unregisterTask: options.unregisterTask }
+              : {}),
+            requestCancel: (taskId) => requestCancel(taskId, options.onCancelFailed),
+          });
+          taskControls.set(id, control);
           update(id, { ...current, state: "running", updated_at: Date.now() });
-          await execute(id, run, queueName);
+          await execute(id, run, queueName, control);
         } finally {
           if (queueName === "maintenance") {
             releaseWriteLock();
@@ -326,7 +405,10 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     return id;
   }
 
-  function requestCancel(id: string): "accepted" | "not_found" | "failed" {
+  function requestCancel(
+    id: string,
+    onCancelFailed?: (error: AppError) => void,
+  ): "accepted" | "not_found" | "failed" {
     try {
       options.cancelTask(id);
       return "accepted";
@@ -335,7 +417,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       if (failure.code === "NOT_FOUND") {
         return "not_found";
       }
-      options.onCancelFailed?.(failure);
+      onCancelFailed?.(failure);
       return "failed";
     }
   }
@@ -357,7 +439,12 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       settle(id, "cancelled", null, cancelledOperationError());
       return;
     }
-    if (requestCancel(id) === "failed") {
+    const control = taskControls.get(id);
+    const result =
+      control !== undefined
+        ? control.requestCancel()
+        : requestCancel(id, options.onCancelFailed);
+    if (result === "failed") {
       return;
     }
     update(id, { ...current, cancel_requested: true, updated_at: Date.now() });
@@ -367,5 +454,104 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     return operations()[id] ?? null;
   }
 
-  return { operations, activeOperation, start, cancel, operation, runWithWriteLock: withWriteLock };
+  function runBackground<T>(
+    run: (context: OperationContext) => Promise<T>,
+    onEvent?: (event: OperationEvent) => void,
+  ): BackgroundRun<T> {
+    let cancelRequested = false;
+    let finalizing = false;
+    let resolveOutcome!: (outcome: BackgroundOutcome<T>) => void;
+    let rejectOutcome!: (reason: unknown) => void;
+    const outcome = new Promise<BackgroundOutcome<T>>((resolve, reject) => {
+      resolveOutcome = resolve;
+      rejectOutcome = reject;
+    });
+    if (computeActive() !== null) {
+      resolveOutcome({ status: "cancelled" });
+      return { cancel: () => {}, outcome };
+    }
+    const id = `bg-${nextId()}`;
+    const control = createTaskControl(id, {
+      ...(options.registerTask !== undefined ? { registerTask: options.registerTask } : {}),
+      ...(options.unregisterTask !== undefined
+        ? { unregisterTask: options.unregisterTask }
+        : {}),
+      requestCancel: (taskId) => requestCancel(taskId),
+    });
+    function cancel(): void {
+      if (finalizing || cancelRequested) {
+        return;
+      }
+      cancelRequested = true;
+      control.requestCancel();
+    }
+    const entry = { cancel };
+    backgroundEntries.add(entry);
+
+    async function finalize(settleOutcome: () => void): Promise<void> {
+      if (finalizing) {
+        return;
+      }
+      finalizing = true;
+      backgroundEntries.delete(entry);
+      await control.unregister();
+      settleOutcome();
+    }
+
+    const context: OperationContext = {
+      id,
+      onEvent: (event) => onEvent?.(event),
+      isCancelRequested: () => cancelRequested,
+      runWithWriteLock: async <R>(section: () => Promise<R>): Promise<R> => {
+        await acquireWriteLock();
+        try {
+          if (cancelRequested) {
+            throw cancelledOperationError();
+          }
+          return await section();
+        } finally {
+          releaseWriteLock();
+        }
+      },
+    };
+
+    void (async () => {
+      try {
+        await control.register();
+        if (cancelRequested) {
+          control.requestCancel();
+          await finalize(() => resolveOutcome({ status: "cancelled" }));
+          return;
+        }
+        try {
+          const value = await run(context);
+          await finalize(() => resolveOutcome({ status: "completed", value }));
+        } catch (error) {
+          if (toAppError(error).code === "CANCELLED") {
+            await finalize(() => resolveOutcome({ status: "cancelled" }));
+          } else {
+            await finalize(() => rejectOutcome(error));
+          }
+        }
+      } catch (error) {
+        if (cancelRequested) {
+          await finalize(() => resolveOutcome({ status: "cancelled" }));
+        } else {
+          await finalize(() => rejectOutcome(error));
+        }
+      }
+    })();
+
+    return { cancel, outcome };
+  }
+
+  return {
+    operations,
+    activeOperation,
+    start,
+    cancel,
+    operation,
+    runWithWriteLock: withWriteLock,
+    runBackground,
+  };
 }

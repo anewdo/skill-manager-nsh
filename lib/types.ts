@@ -174,6 +174,7 @@ export interface UpdateCheckItem {
   display_name: string;
   update_state: UpdateState;
   remote_revision: string | null;
+  checked_at: number;
 }
 
 export interface CheckUpdatesReport {
@@ -265,6 +266,10 @@ export interface Settings {
   agent_order: string[];
   /** How new deployments are made; existing ones keep the mode they used. */
   deploy_mode: DeployMode;
+  /** Whether stale remote Skills are checked silently in the background. */
+  auto_check_updates: boolean;
+  /** How often each remote Skill is checked, in hours. */
+  update_check_interval_hours: number;
 }
 
 export interface SettingsPatch {
@@ -276,6 +281,8 @@ export interface SettingsPatch {
   hidden_agents?: string[];
   agent_order?: string[];
   deploy_mode?: DeployMode;
+  auto_check_updates?: boolean;
+  update_check_interval_hours?: number;
 }
 
 /** A remote Skill download held by the native layer until released. */

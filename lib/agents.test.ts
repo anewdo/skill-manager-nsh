@@ -13,6 +13,8 @@ function settings(overrides: Partial<Settings> = {}): Settings {
     hidden_agents: [],
     agent_order: [],
     deploy_mode: "link",
+    auto_check_updates: true,
+    update_check_interval_hours: 3,
     ...overrides,
   };
 }

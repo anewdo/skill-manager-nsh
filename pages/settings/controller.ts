@@ -12,7 +12,12 @@ import type {
   Theme,
 } from "../../lib/types";
 import type { AppStore } from "../../store";
-import { normalizeMirrorUrl } from "./model";
+import {
+  normalizeMirrorUrl,
+  updateCheckIntervalHours,
+  updateCheckIntervalOption,
+  type UpdateCheckIntervalOption,
+} from "./model";
 
 export type SettingsController = ReturnType<typeof createSettingsController>;
 
@@ -27,6 +32,8 @@ export function createSettingsController(store: AppStore) {
   const customUrl = signal("");
   const mirrorEnabled = signal(false);
   const mirrorUrl = signal("");
+  const autoCheckUpdates = signal(true);
+  const updateCheckInterval = signal<UpdateCheckIntervalOption>("3");
   const saveError = signal<string | null>(null);
 
   const dataDir = signal<string | null>(null);
@@ -49,6 +56,8 @@ export function createSettingsController(store: AppStore) {
     customUrl.set(current.proxy.custom_url ?? "");
     mirrorEnabled.set(current.github_mirror.enabled);
     mirrorUrl.set(normalizeMirrorUrl(current.github_mirror.url));
+    autoCheckUpdates.set(current.auto_check_updates);
+    updateCheckInterval.set(updateCheckIntervalOption(current.update_check_interval_hours));
   });
 
   async function persist(patch: SettingsPatch): Promise<boolean> {
@@ -158,6 +167,24 @@ export function createSettingsController(store: AppStore) {
     }
   }
 
+  async function setAutoCheckUpdates(value: boolean): Promise<void> {
+    const previous = autoCheckUpdates();
+    autoCheckUpdates.set(value);
+    saveError.set(null);
+    if (!(await persist({ auto_check_updates: value }))) {
+      autoCheckUpdates.set(previous);
+    }
+  }
+
+  async function setUpdateCheckInterval(value: UpdateCheckIntervalOption): Promise<void> {
+    const previous = updateCheckInterval();
+    updateCheckInterval.set(value);
+    saveError.set(null);
+    if (!(await persist({ update_check_interval_hours: updateCheckIntervalHours(value) }))) {
+      updateCheckInterval.set(previous);
+    }
+  }
+
   async function loadDataDirectory(): Promise<void> {
     dataDirError.set(null);
     try {
@@ -187,6 +214,10 @@ export function createSettingsController(store: AppStore) {
     saveCustomUrl,
     setMirrorEnabled,
     setMirrorUrl,
+    autoCheckUpdates,
+    updateCheckInterval,
+    setAutoCheckUpdates,
+    setUpdateCheckInterval,
     testBusy,
     testChecks,
     testError,

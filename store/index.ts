@@ -8,7 +8,8 @@ import { loadSkillDescriptions, loadSkills } from "../lib/library";
 import { installFromSource } from "../lib/install";
 import { homeDirectory } from "../lib/paths";
 import { createOperationQueue, type StartOperationInput } from "../lib/queue";
-import { normalizeSettingsPatch } from "../lib/settings";
+import { normalizeSettingsPatch, normalizeUpdateCheckInterval } from "../lib/settings";
+import { checkUpdates } from "../lib/update";
 import { translate, type MessageKey, type MessageParams } from "../i18n";
 import { reconcileSelection } from "./agents";
 import type {
@@ -28,6 +29,7 @@ import type {
 } from "../lib/types";
 import { createDownloads, type Downloads } from "./downloads";
 import { createToasts } from "./toasts";
+import { createUpdateCheckScheduler, type UpdateCheckScheduler } from "./update-check";
 
 /** One marketplace install the app has started and still tracks. */
 export interface InstallTracker {
@@ -85,6 +87,8 @@ export interface AppStore {
   /** Queues an operation and returns its id. */
   startOperation<T>(input: StartOperationInput<T>): string;
   startInstall(source: SkillSource, label: OperationLabel): void;
+  /** 重新启动失败的任务并隐藏原来的失败行；不支持重试时不做任何事。 */
+  retryOperation(id: string): void;
   cancelOperation(id: string): void;
   notify(tone: ToastTone, message: string): void;
   dismissToast(id: string): void;
@@ -109,7 +113,9 @@ export function createAppStore(): AppStore {
   const agentVisibilityPending = signal<ReadonlySet<string>>(new Set());
   const installs = signal<InstallTracker[]>([]);
   const toasts = createToasts();
+  const installRetries = new Map<string, () => void>();
   let downloads: Downloads;
+  let autoUpdates: UpdateCheckScheduler | null = null;
   const queue = createOperationQueue({
     cancelTask: (id) => api.cancelTask(id),
     registerTask: (id) => api.registerTask(id),
@@ -126,13 +132,26 @@ export function createAppStore(): AppStore {
     onTerminal: (snapshot) => {
       downloads.forget(snapshot.id);
       settleInstall(snapshot);
+      if (snapshot.state !== "failed") {
+        installRetries.delete(snapshot.id);
+      }
     },
     onCancelFailed: (error) => notifyFailure("operation.cancelFailed", error),
+    onActiveChange: (active) => autoUpdates?.queueBusyChanged(active !== null),
   });
   downloads = createDownloads(() => queue.operations());
+  autoUpdates = createUpdateCheckScheduler({
+    settings: () => settings(),
+    skills: () => skills(),
+    awaitSkills: () => skillsRefreshing,
+    refreshSkills: () => refreshSkills(),
+    runCheck: (ids, context) => checkUpdates(ids, context, { recordFailures: false }),
+    runBackground: (run, onEvent) => queue.runBackground(run, onEvent),
+  });
 
   let started = false;
   let skillsRequest = 0;
+  let skillsRefreshing: Promise<void> = Promise.resolve();
   let agentsRequest = 0;
   let settingsQueue: Promise<unknown> = Promise.resolve();
   let settingsReady: Promise<void> | null = null;
@@ -149,21 +168,26 @@ export function createAppStore(): AppStore {
     toasts.push("error", `${text(prefix)}: ${errorText(toAppError(error))}`);
   }
 
-  async function refreshSkills(): Promise<void> {
+  function refreshSkills(): Promise<void> {
     const request = ++skillsRequest;
-    try {
-      const list = await loadSkills();
-      if (request !== skillsRequest) {
-        return;
+    const task = (async () => {
+      try {
+        const list = await loadSkills();
+        if (request !== skillsRequest) {
+          return;
+        }
+        skills.set(list);
+        skillsError.set(null);
+        autoUpdates?.skillsChanged();
+      } catch (error) {
+        if (request !== skillsRequest) {
+          return;
+        }
+        skillsError.set(toAppError(error));
       }
-      skills.set(list);
-      skillsError.set(null);
-    } catch (error) {
-      if (request !== skillsRequest) {
-        return;
-      }
-      skillsError.set(toAppError(error));
-    }
+    })();
+    skillsRefreshing = Promise.all([skillsRefreshing, task]).then(() => undefined);
+    return task;
   }
 
   /** Reads every Skill's SKILL.md description; a failure leaves the last ones in place. */
@@ -353,10 +377,18 @@ export function createAppStore(): AppStore {
 
   async function loadSettings(): Promise<void> {
     try {
-      const value = await api.getSettings();
+      const loaded = await api.getSettings();
+      const interval = normalizeUpdateCheckInterval(loaded.update_check_interval_hours);
+      const value =
+        interval === loaded.update_check_interval_hours
+          ? loaded
+          : { ...loaded, update_check_interval_hours: interval };
       settings.set(value);
       settingsError.set(null);
       setColorScheme(value.theme);
+      if (interval !== loaded.update_check_interval_hours) {
+        toasts.push("warning", text("settings.update.intervalInvalid"));
+      }
     } catch (error) {
       settingsError.set(toAppError(error));
     }
@@ -368,11 +400,13 @@ export function createAppStore(): AppStore {
     }
     started = true;
     downloads.start();
-    settingsReady = loadSettings();
-    void refreshSkills();
+    const settingsLoaded = loadSettings();
+    settingsReady = settingsLoaded;
+    const skillsLoaded = refreshSkills();
     void refreshDescriptions();
     void refreshAgents();
     void refreshDeployments();
+    autoUpdates?.start(Promise.all([settingsLoaded, skillsLoaded]).then(() => undefined));
   }
 
   /**
@@ -392,6 +426,12 @@ export function createAppStore(): AppStore {
       settings.set(value);
       settingsError.set(null);
       setColorScheme(value.theme);
+      if (
+        current.auto_check_updates !== value.auto_check_updates ||
+        current.update_check_interval_hours !== value.update_check_interval_hours
+      ) {
+        autoUpdates?.settingsChanged();
+      }
       return value;
     });
     settingsQueue = request.catch(() => undefined);
@@ -404,6 +444,16 @@ export function createAppStore(): AppStore {
 
   function startOperation<T>(input: StartOperationInput<T>): string {
     return queue.start(input);
+  }
+
+  function retryOperation(id: string): void {
+    const retry = installRetries.get(id);
+    if (retry === undefined) {
+      return;
+    }
+    installRetries.delete(id);
+    downloads.dismiss(id);
+    retry();
   }
 
   /** Reports an install that reached a terminal state and stops tracking it. */
@@ -468,6 +518,7 @@ export function createAppStore(): AppStore {
       label,
       run: (task) => installFromSource(source, task),
     });
+    installRetries.set(operationId, () => startInstall(source, label));
     installs.set([
       ...installs(),
       { operationId, sourceKey: source.source_key, installedBefore },
@@ -512,6 +563,7 @@ export function createAppStore(): AppStore {
     operation,
     startOperation,
     startInstall,
+    retryOperation,
     cancelOperation,
     notify: toasts.push,
     dismissToast: toasts.dismiss,

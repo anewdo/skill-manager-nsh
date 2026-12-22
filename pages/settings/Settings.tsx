@@ -18,7 +18,12 @@ import type { MessageKey } from "../../i18n";
 import type { ConnectivityTarget, DeployMode, Language, ProxyMode, Theme } from "../../lib/types";
 import type { AppStore } from "../../store";
 import { createSettingsController } from "./controller";
-import { DEPLOY_MODES, MIRROR_OPTIONS } from "./model";
+import {
+  DEPLOY_MODES,
+  MIRROR_OPTIONS,
+  UPDATE_CHECK_INTERVALS,
+  updateCheckIntervalHours,
+} from "./model";
 
 const languages: Language[] = ["zh_cn", "en"];
 const themes: Theme[] = ["system", "light", "dark"];
@@ -240,6 +245,32 @@ export function SettingsPage(props: { store: AppStore }) {
                   )}
                 </If>
               </SettingRow>
+              <SettingRow label={text("settings.update.autoCheck")}>
+                <Switch
+                  checked={c.autoCheckUpdates()}
+                  label={text("settings.update.autoCheck")}
+                  onChange={(checked) => void c.setAutoCheckUpdates(checked)}
+                  testID="settings-auto-check-updates"
+                />
+              </SettingRow>
+              <If when={c.autoCheckUpdates()}>
+                {() => (
+                  <SettingRow label={text("settings.update.interval")}>
+                    <Segmented
+                      options={UPDATE_CHECK_INTERVALS}
+                      value={c.updateCheckInterval()}
+                      label={(option) => {
+                        const hours = updateCheckIntervalHours(option);
+                        return hours % 24 === 0 && hours > 24
+                          ? text("settings.update.intervalDays", { count: hours / 24 })
+                          : text("settings.update.intervalHours", { count: hours });
+                      }}
+                      onChange={(option) => void c.setUpdateCheckInterval(option)}
+                      testID="settings-update-check-interval"
+                    />
+                  </SettingRow>
+                )}
+              </If>
             </Section>
           </View>
         </View>

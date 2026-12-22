@@ -30,6 +30,18 @@ pub struct Store {
     conn: Arc<Mutex<Connection>>,
 }
 
+/// One update check outcome and the lineage it is allowed to overwrite.
+pub struct UpdateCheckRecord<'a> {
+    pub id: &'a str,
+    pub expected_baseline_hash: Option<&'a str>,
+    pub expected_source_key: Option<&'a str>,
+    pub remote_revision: Option<&'a str>,
+    pub update_state: UpdateState,
+    pub checked_at: i64,
+    pub last_error: Option<&'a str>,
+    pub verification: Option<&'a GitVerification>,
+}
+
 impl Store {
     pub fn open(repo: &CentralRepo) -> Result<Self> {
         repo.ensure()?;
@@ -187,34 +199,41 @@ impl Store {
         Ok(())
     }
 
-    pub fn update_update_check(
-        &self,
-        id: &str,
-        remote_revision: Option<&str>,
-        update_state: UpdateState,
-        checked_at: i64,
-        last_error: Option<&str>,
-        verification: Option<&GitVerification>,
-    ) -> Result<()> {
-        let affected = self.conn()?.execute(
+    pub fn update_update_check(&self, record: &UpdateCheckRecord<'_>) -> Result<bool> {
+        let conn = self.conn()?;
+        let current: Option<(Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT baseline_hash, source_key FROM skills WHERE id = ?1",
+                [record.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((baseline_hash, source_key)) = current else {
+            return Err(skill_not_found());
+        };
+        if baseline_hash.as_deref() != record.expected_baseline_hash
+            || source_key.as_deref() != record.expected_source_key
+        {
+            return Ok(false);
+        }
+        let affected = conn.execute(
             "UPDATE skills
              SET remote_revision = ?1, update_state = ?2, update_checked_at = ?3,
                  last_error = ?4, updated_at = ?3,
                  git_verification = CASE WHEN ?4 IS NULL THEN ?6 ELSE git_verification END
-             WHERE id = ?5",
+             WHERE id = ?5 AND baseline_hash IS ?7 AND source_key IS ?8",
             params![
-                remote_revision,
-                update_state.as_str(),
-                checked_at,
-                last_error,
-                id,
-                verification.map(serde_json::to_string).transpose()?
+                record.remote_revision,
+                record.update_state.as_str(),
+                record.checked_at,
+                record.last_error,
+                record.id,
+                record.verification.map(serde_json::to_string).transpose()?,
+                record.expected_baseline_hash,
+                record.expected_source_key
             ],
         )?;
-        if affected == 0 {
-            return Err(skill_not_found());
-        }
-        Ok(())
+        Ok(affected > 0)
     }
 
     pub fn update_skill_after_update(
@@ -1227,16 +1246,19 @@ mod tests {
         let original = skill("one", "demo", Some("source-one"));
         store.insert_skill(&original).unwrap();
 
-        store
-            .update_update_check(
-                "one",
-                Some("remote-rev"),
-                UpdateState::Available,
-                500,
-                None,
-                None,
-            )
+        let matched = store
+            .update_update_check(&UpdateCheckRecord {
+                id: "one",
+                expected_baseline_hash: Some("hash"),
+                expected_source_key: Some("source-one"),
+                remote_revision: Some("remote-rev"),
+                update_state: UpdateState::Available,
+                checked_at: 500,
+                last_error: None,
+                verification: None,
+            })
             .unwrap();
+        assert!(matched);
         let checked = store.skill("one").unwrap().unwrap();
         assert_eq!(checked.remote_revision.as_deref(), Some("remote-rev"));
         assert_eq!(checked.update_state, UpdateState::Available);
@@ -1244,16 +1266,50 @@ mod tests {
         assert_eq!(checked.installed_revision, original.installed_revision);
         assert_eq!(checked.baseline_hash, original.baseline_hash);
 
-        store
-            .update_update_check(
-                "one",
-                Some("remote-rev"),
-                UpdateState::CheckFailed,
-                600,
-                Some("offline"),
-                None,
-            )
+        let stale_lineage = store
+            .update_update_check(&UpdateCheckRecord {
+                id: "one",
+                expected_baseline_hash: Some("old-hash"),
+                expected_source_key: Some("source-one"),
+                remote_revision: Some("stale-rev"),
+                update_state: UpdateState::UpToDate,
+                checked_at: 550,
+                last_error: None,
+                verification: None,
+            })
             .unwrap();
+        assert!(!stale_lineage);
+        let unchanged = store.skill("one").unwrap().unwrap();
+        assert_eq!(unchanged.remote_revision.as_deref(), Some("remote-rev"));
+        assert_eq!(unchanged.update_checked_at, Some(500));
+
+        let stale_source = store
+            .update_update_check(&UpdateCheckRecord {
+                id: "one",
+                expected_baseline_hash: Some("hash"),
+                expected_source_key: Some("source-other"),
+                remote_revision: Some("stale-rev"),
+                update_state: UpdateState::UpToDate,
+                checked_at: 550,
+                last_error: None,
+                verification: None,
+            })
+            .unwrap();
+        assert!(!stale_source);
+
+        let failed_match = store
+            .update_update_check(&UpdateCheckRecord {
+                id: "one",
+                expected_baseline_hash: Some("hash"),
+                expected_source_key: Some("source-one"),
+                remote_revision: Some("remote-rev"),
+                update_state: UpdateState::CheckFailed,
+                checked_at: 600,
+                last_error: Some("offline"),
+                verification: None,
+            })
+            .unwrap();
+        assert!(failed_match);
         let failed = store.skill("one").unwrap().unwrap();
         assert_eq!(failed.update_state, UpdateState::CheckFailed);
         assert_eq!(failed.last_error.as_deref(), Some("offline"));
@@ -1302,7 +1358,16 @@ mod tests {
         );
         assert_eq!(
             store
-                .update_update_check("missing", None, UpdateState::UpToDate, 1, None, None)
+                .update_update_check(&UpdateCheckRecord {
+                    id: "missing",
+                    expected_baseline_hash: None,
+                    expected_source_key: None,
+                    remote_revision: None,
+                    update_state: UpdateState::UpToDate,
+                    checked_at: 1,
+                    last_error: None,
+                    verification: None,
+                })
                 .unwrap_err()
                 .code,
             ErrorCode::NotFound

@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { normalizeSettingsPatch } from "./settings";
+import { normalizeSettingsPatch, normalizeUpdateCheckInterval } from "./settings";
 import type { Settings } from "./types";
 
 function settings(overrides: Partial<Settings> = {}): Settings {
@@ -12,6 +12,8 @@ function settings(overrides: Partial<Settings> = {}): Settings {
     hidden_agents: [],
     agent_order: [],
     deploy_mode: "link",
+    auto_check_updates: true,
+    update_check_interval_hours: 3,
     ...overrides,
   };
 }
@@ -29,6 +31,15 @@ test("merges patches and normalizes proxies, mirrors and agent preferences", () 
   expect(merged.github_mirror).toEqual({ enabled: true, url: "https://ghfast.top" });
   expect(merged.hidden_agents).toEqual(["claude_code"]);
   expect(merged.agent_order).toEqual(["codex", "cursor"]);
+  expect(merged.auto_check_updates).toBe(true);
+  expect(merged.update_check_interval_hours).toBe(3);
+
+  const updated = normalizeSettingsPatch(settings(), {
+    auto_check_updates: false,
+    update_check_interval_hours: 24,
+  });
+  expect(updated.auto_check_updates).toBe(false);
+  expect(updated.update_check_interval_hours).toBe(24);
 
   const kept = normalizeSettingsPatch(
     settings({
@@ -60,4 +71,19 @@ test("rejects missing or invalid custom proxies and unknown mirrors", () => {
       github_mirror: { url: "https://example.com" },
     }),
   ).toThrow();
+});
+
+test("normalizes stored and patched update check intervals", () => {
+  expect(normalizeUpdateCheckInterval(72)).toBe(72);
+  expect(normalizeUpdateCheckInterval(0)).toBe(3);
+  expect(normalizeUpdateCheckInterval(48)).toBe(3);
+
+  const repaired = normalizeSettingsPatch(
+    settings({ update_check_interval_hours: 48 }),
+    { language: "en" },
+  );
+  expect(repaired.update_check_interval_hours).toBe(3);
+
+  const patched = normalizeSettingsPatch(settings(), { update_check_interval_hours: 48 });
+  expect(patched.update_check_interval_hours).toBe(3);
 });

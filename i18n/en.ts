@@ -326,6 +326,11 @@ export const en: Record<MessageKey, string> = {
   "settings.sync.link": "Symlink",
   "settings.sync.copy": "Copy",
   "settings.sync.hint": "Symlinks are recommended: they save space and sync faster.",
+  "settings.update.autoCheck": "Check skills for updates automatically",
+  "settings.update.interval": "Skill update check interval",
+  "settings.update.intervalHours": "{count} hours",
+  "settings.update.intervalDays": "{count} days",
+  "settings.update.intervalInvalid": "Invalid update check interval; reset to the default",
 
   "marketplace.subtitle.square": "Browse skills from skills.sh",
   "marketplace.subtitle.local": "Bring skills from Agent directories or a local folder into the library",

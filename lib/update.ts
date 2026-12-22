@@ -1,6 +1,7 @@
 import * as api from "./api";
 import { appError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
+import { cancelledOperationError } from "./queue";
 import {
   downloadedGitContent,
   downloadedRemoteContent,
@@ -201,23 +202,64 @@ async function checkRemote(
   }
 }
 
+export interface CheckUpdatesOptions {
+  /** Whether provider failures are recorded as check_failed; silent checks leave the state untouched. */
+  recordFailures?: boolean;
+}
+
+async function recordCheckSuccess(
+  context: OperationContext,
+  skill: InstalledSkill,
+  remote: RemoteContent,
+  updateState: UpdateState,
+  checkedAt: number,
+): Promise<boolean> {
+  return await context.runWithWriteLock(async () => {
+    if (context.isCancelRequested()) {
+      throw cancelledOperationError();
+    }
+    return await api.updateUpdateCheck(
+      skill.id,
+      skill.baseline_hash,
+      skill.source?.source_key ?? null,
+      remote.revision,
+      updateState,
+      checkedAt,
+      null,
+      remote.verification,
+    );
+  });
+}
+
 async function recordCheckFailure(
+  context: OperationContext,
   skill: InstalledSkill,
   failure: AppError,
   checkedAt: number,
 ): Promise<{ updated: boolean; error: AppError }> {
   try {
-    await api.updateUpdateCheck(
-      skill.id,
-      skill.remote_revision,
-      "check_failed",
-      checkedAt,
-      failure.message,
-      null,
-    );
-    return { updated: true, error: failure };
+    return await context.runWithWriteLock(async () => {
+      if (context.isCancelRequested()) {
+        throw cancelledOperationError();
+      }
+      const updated = await api.updateUpdateCheck(
+        skill.id,
+        skill.baseline_hash,
+        skill.source?.source_key ?? null,
+        skill.remote_revision,
+        "check_failed",
+        checkedAt,
+        failure.message,
+        null,
+      );
+      return { updated, error: failure };
+    });
   } catch (error) {
-    return { updated: false, error: toAppError(error) };
+    const wrapped = toAppError(error);
+    if (wrapped.code === "CANCELLED") {
+      throw wrapped;
+    }
+    return { updated: false, error: wrapped };
   }
 }
 
@@ -225,6 +267,7 @@ async function recordCheckFailure(
 export async function checkUpdates(
   ids: string[],
   context: OperationContext,
+  options: CheckUpdatesOptions = {},
 ): Promise<CheckUpdatesReport> {
   if (ids.length === 0) {
     throw appError("INVALID_INPUT", "at least one skill id is required");
@@ -285,7 +328,24 @@ export async function checkUpdates(
           report.cancelled = true;
           break;
         }
-        const recorded = await recordCheckFailure(skill, failure, checkedAt);
+        if (options.recordFailures === false) {
+          report.failed.push({ id, error: failure });
+          continue;
+        }
+        let recorded: { updated: boolean; error: AppError };
+        try {
+          recorded = await recordCheckFailure(context, skill, failure, checkedAt);
+        } catch (recordError) {
+          const recordFailure = toAppError(recordError);
+          if (recordFailure.code === "CANCELLED") {
+            if (index === 0) {
+              throw recordFailure;
+            }
+            report.cancelled = true;
+            break;
+          }
+          recorded = { updated: false, error: recordFailure };
+        }
         if (recorded.updated) {
           changed = true;
         }
@@ -294,17 +354,22 @@ export async function checkUpdates(
       }
 
       const updateState: UpdateState = updateStateFor(skill, remote.hash);
+      let recorded: boolean;
       try {
-        await api.updateUpdateCheck(
-          skill.id,
-          remote.revision,
-          updateState,
-          checkedAt,
-          null,
-          remote.verification,
-        );
+        recorded = await recordCheckSuccess(context, skill, remote, updateState, checkedAt);
       } catch (error) {
-        report.failed.push({ id, error: toAppError(error) });
+        const failure = toAppError(error);
+        if (failure.code === "CANCELLED") {
+          if (index === 0) {
+            throw failure;
+          }
+          report.cancelled = true;
+          break;
+        }
+        report.failed.push({ id, error: failure });
+        continue;
+      }
+      if (!recorded) {
         continue;
       }
       changed = true;
@@ -313,6 +378,7 @@ export async function checkUpdates(
         display_name: skill.display_name,
         update_state: updateState,
         remote_revision: remote.revision,
+        checked_at: checkedAt,
       };
       report.checked.push(item);
     }
