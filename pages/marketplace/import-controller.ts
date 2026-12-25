@@ -1,4 +1,4 @@
-import { computed, effect, signal } from "nsh";
+import { computed, signal } from "nsh";
 import { toAppError } from "../../lib/errors";
 import { localImportSession } from "../../lib/local-import";
 import type {
@@ -86,6 +86,10 @@ export function createImportController(store: AppStore) {
 
   function selectTab(next: MarketplaceTab): void {
     tab.set(next);
+    if (next === "local" && !agentPathsScanned) {
+      agentPathsScanned = true;
+      void discoverLocal(() => localImportSession.scanAgents(), false);
+    }
   }
 
   async function discoverLocal(
@@ -129,12 +133,6 @@ export function createImportController(store: AppStore) {
     void discoverLocal(() => localImportSession.rescan(), true);
   }
 
-  effect(() => {
-    if (tab() !== "local" || agentPathsScanned) return;
-    agentPathsScanned = true;
-    void discoverLocal(() => localImportSession.scanAgents(), false);
-  });
-
   function discardLocal(): void {
     void discoverLocal(() => localImportSession.discard(), true);
   }
@@ -166,11 +164,8 @@ export function createImportController(store: AppStore) {
   }
 
   let submitted: ImportCandidate[] = [];
-  let settling = false;
 
   async function settleLocal(snapshot: OperationSnapshot): Promise<void> {
-    if (settling) return;
-    settling = true;
     const report: LocalImportReport = (snapshot.result as LocalImportReport | null) ?? {
       items: submitted.map((candidate) => ({
         candidate_id: candidate.id,
@@ -208,18 +203,8 @@ export function createImportController(store: AppStore) {
     } finally {
       submitted = [];
       localPendingId.set(null);
-      settling = false;
     }
   }
-
-  effect(() => {
-    const id = localPendingId();
-    if (id === null) return;
-    const snapshot = store.operation(id);
-    if (snapshot !== null && snapshot.state !== "queued" && snapshot.state !== "running") {
-      void settleLocal(snapshot);
-    }
-  });
 
   function cancelLocal(): void {
     const id = localPendingId();
@@ -235,6 +220,7 @@ export function createImportController(store: AppStore) {
       store.startOperation({
         kind: "import_local",
         run: (task) => localImportSession.importSelected(ids, task),
+        onTerminal: (snapshot) => void settleLocal(snapshot),
       }),
     );
   }

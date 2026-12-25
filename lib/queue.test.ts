@@ -54,6 +54,20 @@ test("queue tracks progress, result and terminal callbacks", async () => {
   expect(queue.activeOperation()).toBeNull();
 });
 
+test("queue calls each operation's terminal handler once", async () => {
+  const calls: string[] = [];
+  const queue = createOperationQueue({ cancelTask: () => {} });
+
+  const id = queue.start({
+    kind: "rename",
+    run: () => Promise.resolve("done"),
+    onTerminal: (snapshot) => calls.push(`${snapshot.id}:${snapshot.state}`),
+  });
+  await flush();
+
+  expect(calls).toEqual([`${id}:succeeded`]);
+});
+
 test("queue cancel requests native cancellation and settles cancelled once", async () => {
   const pending = deferred<string>();
   const requested: string[] = [];

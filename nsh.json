@@ -3,7 +3,7 @@
   "id": "com.example.skillsmanagernsh",
   "version": "1.0.0",
   "build": 1,
-  "nsh": ">=0.10.1",
+  "nsh": ">=0.11.0",
   "rust": ".",
   "theme": "theme.json",
   "logDir": "${homeDir}/.skills-manager-nsh/logs",

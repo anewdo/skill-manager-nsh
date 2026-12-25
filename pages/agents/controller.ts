@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, signal, type Signal, untracked } from "nsh";
+import { cleanup, computed, effect, linkedSignal, signal, type Signal, untracked } from "nsh";
 import * as api from "../../lib/api";
 import { previewAgentSkill, scanAgentDirectory } from "../../lib/agents";
 import { loadDeploymentDrawer } from "../../lib/deploy";
@@ -86,7 +86,10 @@ export function createAgentsController(store: AppStore) {
     return dataDir;
   }
 
-  const drawerOpen = signal(false);
+  const drawerOpen = linkedSignal<boolean>(() => {
+    store.selectedAgentKey();
+    return false;
+  });
   const drawerKey = signal<string | null>(null);
   const drawers = signal<Readonly<Record<string, DeploymentDrawer>>>({});
   const drawerLoading = signal<ReadonlySet<string>>(new Set());
@@ -96,7 +99,6 @@ export function createAgentsController(store: AppStore) {
   /** A row's chosen deployment mode, before or while it is deployed. */
   const modeOverrides = signal<Readonly<Record<string, DeployMode>>>({});
   const deployPending = signal<ReadonlySet<string>>(new Set());
-  const deploymentOperations = signal<Readonly<Record<string, DeploymentRequest>>>({});
   const drawerSequences = new Map<string, number>();
 
   const agent = computed(() => agentByKey(store.agents(), store.selectedAgentKey()));
@@ -326,14 +328,7 @@ export function createAgentsController(store: AppStore) {
   }
 
   /** Settles the captured request even if the user opened another Agent. */
-  function settleDeployment(
-    operationId: string,
-    request: DeploymentRequest,
-    snapshot: OperationSnapshot,
-  ): void {
-    const remaining = { ...deploymentOperations() };
-    delete remaining[operationId];
-    deploymentOperations.set(remaining);
+  function settleDeployment(request: DeploymentRequest, snapshot: OperationSnapshot): void {
     setKeyActive(deployPending, request.rowKey, false);
     optimistic.set(clearOptimistic(optimistic(), request.rowKey));
 
@@ -418,13 +413,16 @@ export function createAgentsController(store: AppStore) {
     const mode = effectiveMode(fresh, modeOverrides()[key], defaultDeployMode());
     optimistic.set(setOptimistic(optimistic(), key, next));
     setKeyActive(deployPending, key, true);
-    const operationId = store.startOperation({
+    const request: DeploymentRequest = {
+      agentKey,
+      rowKey: key,
+      name: fresh.display_name,
+      next,
+    };
+    store.startOperation({
       kind: "deploy",
       run: (task) => api.setSkillDeployment(agentKey, fresh.skill_id, next, mode, task.id, task.onEvent),
-    });
-    deploymentOperations.set({
-      ...deploymentOperations(),
-      [operationId]: { agentKey, rowKey: key, name: fresh.display_name, next },
+      onTerminal: (snapshot) => settleDeployment(request, snapshot),
     });
   }
 
@@ -456,20 +454,6 @@ export function createAgentsController(store: AppStore) {
     }
     modeOverrides.set(setModeOverride(modeOverrides(), key, mode));
   }
-
-  effect(() => {
-    for (const [operationId, request] of Object.entries(deploymentOperations())) {
-      const snapshot = store.operation(operationId);
-      if (
-        snapshot !== null &&
-        (snapshot.state === "succeeded" ||
-          snapshot.state === "failed" ||
-          snapshot.state === "cancelled")
-      ) {
-        settleDeployment(operationId, request, snapshot);
-      }
-    }
-  });
 
   /** Reads one entry's SKILL.md only after the user opens its preview. */
   async function openPreview(entry: AgentDirectoryEntry): Promise<void> {
@@ -531,16 +515,16 @@ export function createAgentsController(store: AppStore) {
   let shownAgentKey: string | null = null;
   effect(() => {
     const current = agent();
-    if (current === null) {
+    if (current === null || shownAgentKey === current.key) {
       return;
     }
-    if (shownAgentKey !== current.key) {
-      shownAgentKey = current.key;
+    shownAgentKey = current.key;
+    untracked(() => {
       closePreview();
-    }
-    if (scans()[current.key] === undefined && !scanning().has(current.key)) {
-      void scan(current.key);
-    }
+      if (scans()[current.key] === undefined && !scanning().has(current.key)) {
+        void scan(current.key);
+      }
+    });
   });
 
   // A deployment change anywhere refreshes the open drawer and the page snapshot.
@@ -596,15 +580,6 @@ export function createAgentsController(store: AppStore) {
         void scan(selected);
       }
     });
-  });
-
-  // The drawer belongs to the Agent it was opened for.
-  effect(() => {
-    const selected = store.selectedAgentKey();
-    const key = drawerKey();
-    if (drawerOpen() && key !== null && selected !== key) {
-      drawerOpen.set(false);
-    }
   });
 
   cleanup(() => {

@@ -31,6 +31,8 @@ export interface StartOperationInput<T> {
   kind: OperationKind;
   label?: OperationLabel;
   run: (context: OperationContext) => Promise<T>;
+  /** Called once when the operation reaches a terminal state. */
+  onTerminal?(snapshot: OperationSnapshot): void;
 }
 
 /** What one background run settled as. */
@@ -130,6 +132,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
   const queuedOrder: string[] = [];
   const running = new Map<string, { queueName: OperationQueueName; since: number }>();
   const pendingRuns = new Map<string, (context: OperationContext) => Promise<unknown>>();
+  const terminalHandlers = new Map<string, (snapshot: OperationSnapshot) => void>();
   const queues: Record<OperationQueueName, string[]> = { transfer: [], maintenance: [] };
   const draining: Record<OperationQueueName, boolean> = { transfer: false, maintenance: false };
   const taskControls = new Map<string, TaskControl>();
@@ -246,6 +249,9 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     running.delete(id);
     update(id, next);
     options.onTerminal?.(next);
+    const handler = terminalHandlers.get(id);
+    terminalHandlers.delete(id);
+    handler?.(next);
   }
 
   function handleEvent(id: string, event: OperationEvent): void {
@@ -400,6 +406,9 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     queuedOrder.push(id);
     queues[queueName].push(id);
     pendingRuns.set(id, input.run);
+    if (input.onTerminal !== undefined) {
+      terminalHandlers.set(id, input.onTerminal);
+    }
     update(id, snapshot);
     scheduleQueue(queueName);
     return id;

@@ -1,4 +1,4 @@
-import { effect, signal } from "nsh";
+import { linkedSignal, signal } from "nsh";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import { tryNormalizeProxyUrl } from "../../lib/settings";
@@ -25,15 +25,17 @@ export type SettingsController = ReturnType<typeof createSettingsController>;
 export function createSettingsController(store: AppStore) {
   const text = store.text;
 
-  const language = signal<Language>("zh_cn");
-  const theme = signal<Theme>("system");
-  const deployMode = signal<DeployMode>("link");
-  const proxyMode = signal<ProxyMode>("system");
-  const customUrl = signal("");
-  const mirrorEnabled = signal(false);
-  const mirrorUrl = signal("");
-  const autoCheckUpdates = signal(true);
-  const updateCheckInterval = signal<UpdateCheckIntervalOption>("3");
+  const language = linkedSignal<Language>(() => store.settings()?.language ?? "zh_cn");
+  const theme = linkedSignal<Theme>(() => store.settings()?.theme ?? "system");
+  const deployMode = linkedSignal<DeployMode>(() => store.settings()?.deploy_mode ?? "link");
+  const proxyMode = linkedSignal<ProxyMode>(() => store.settings()?.proxy.mode ?? "system");
+  const customUrl = linkedSignal(() => store.settings()?.proxy.custom_url ?? "");
+  const mirrorEnabled = linkedSignal(() => store.settings()?.github_mirror.enabled ?? false);
+  const mirrorUrl = linkedSignal(() => normalizeMirrorUrl(store.settings()?.github_mirror.url ?? ""));
+  const autoCheckUpdates = linkedSignal(() => store.settings()?.auto_check_updates ?? true);
+  const updateCheckInterval = linkedSignal<UpdateCheckIntervalOption>(() =>
+    updateCheckIntervalOption(store.settings()?.update_check_interval_hours ?? 3),
+  );
   const saveError = signal<string | null>(null);
 
   const dataDir = signal<string | null>(null);
@@ -42,23 +44,6 @@ export function createSettingsController(store: AppStore) {
   const testBusy = signal(false);
   const testChecks = signal<ConnectivityCheck[]>([]);
   const testError = signal<AppError | null>(null);
-
-  // The controls show the saved settings whenever those change.
-  effect(() => {
-    const current = store.settings();
-    if (current === null) {
-      return;
-    }
-    language.set(current.language);
-    theme.set(current.theme);
-    deployMode.set(current.deploy_mode);
-    proxyMode.set(current.proxy.mode);
-    customUrl.set(current.proxy.custom_url ?? "");
-    mirrorEnabled.set(current.github_mirror.enabled);
-    mirrorUrl.set(normalizeMirrorUrl(current.github_mirror.url));
-    autoCheckUpdates.set(current.auto_check_updates);
-    updateCheckInterval.set(updateCheckIntervalOption(current.update_check_interval_hours));
-  });
 
   async function persist(patch: SettingsPatch): Promise<boolean> {
     saveError.set(null);

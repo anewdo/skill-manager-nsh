@@ -2,11 +2,11 @@
 
 ## 项目定位
 
-使用 nsh 构建桌面端App--Skills Manager。核心功能包括 skills.sh 市场、显式预览、安装、GitHub URL 与本地导入、单一技能库、手动更新、向 Agent 平台部署 Skill、Preset 和设置。实施顺序与各阶段范围见 `docs/plans/2026-11-11-roadmap.md`
+使用 nsh 构建桌面端App--Skills Manager。核心功能包括 skills.sh 市场、显式预览、安装、GitHub URL 与本地导入、单一技能库、手动更新、向 Agent 平台部署 Skill、预设组合(Preset) 和设置。
 
 ## 技术栈
 
-- nsh / nsh-core `0.10.1`，TSX 原生 UI
+- nsh / nsh-core `0.11.0`
 - Rust 2024；`src/api/` 负责 nsh 接口边界，`src/core/` 负责可测试的领域与基础设施逻辑。
 - SQLite（rusqlite）、serde / serde\_json、reqwest、Git CLI、SHA-256、ZIP、tokio mpsc。
 
@@ -49,8 +49,7 @@ src/core/sources/          # common.rs：来源共用类型与下载入口；Git
 - 颜色、圆角只来自 `theme.json` 的令牌。页面和外壳不写具体色值，也不写 `text-*` 字号与颜色类：文字用 `Label` 的 `variant` / `tone`，其余用 `components/ui` 的组件；页面里的 class 只负责布局（`flex-*`、`gap-*`、宽度、内边距）。
 - 新的视觉样式先加到 `components/ui`，再在页面使用。直接使用 `nsh/base` 的无样式组件只应出现在 `components/ui` 和 `shell/`。
 - 页面首次打开后保持挂载（`App.tsx` 的 `PageSlot`），切页只切换显示。页面状态放在各自的 `controller.ts`，共享状态放在 `store/`。
-- 长列表用 `nsh` 的 `List`（虚拟化、回收行）。行内状态放在数据或以 id 为键的集合里，不放在行内创建的 signal 中。
-- 把 signal 的 `set` 作为回调传给组件时包一层箭头函数（`(v) => s.set(v)`）；直接传 `s.set` 会在调用时报 `not a live signal`。
+- 长列表用 `nsh` 的 `List`（虚拟化、回收行）。
 - 对话框统一用 `Modal`，操作结果统一用 `store.notify` 的 Toast，进行中的操作统一显示在侧边栏底部的任务指示里。
 - `nsh test` 的无界面运行会读写真实的 `~/.skills-manager-nsh`。常驻测试只做不改变已保存设置和技能库的操作；会安装、删除或改设置的实机验收脚本放在 `temp/`，用完删除。
 
@@ -59,5 +58,3 @@ src/core/sources/          # common.rs：来源共用类型与下载入口；Git
 完成 Rust 或接口改动后记得运行fmt和clippy以及check
 
 > 测试尽量仅运行本次改动相关部分而非全量运行
-
-安排后续任务和核对产品范围时读 `docs/plans/2026-11-11-roadmap.md`；评估已实现与未实现边界时读 `docs/progress/` 最新文档。其它文档与路线图冲突请求用户来决定如何解决冲突。

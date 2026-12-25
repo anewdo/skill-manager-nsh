@@ -134,14 +134,13 @@ fn spawn_worker_thread<T: Serialize + Send + 'static>(
         let _ = sink_sender.send(WorkerMessage::Event(event));
     });
     let context = OperationContext::new(token, sink);
-    std::thread::Builder::new()
-        .name("skills-manager-worker".to_owned())
-        .spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(context)))
-                .unwrap_or_else(|_| Err(AppError::internal("operation panicked")));
-            let _ = sender.send(WorkerMessage::Done(result));
-        })
-        .map_err(|error| AppError::internal(format!("failed to start worker thread: {error}")))?;
+    // Runs on nsh's shared tokio blocking pool; the join handle is not
+    // awaited because completion and events still travel through the channel.
+    drop(blocking(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(context)))
+            .unwrap_or_else(|_| Err(AppError::internal("operation panicked")));
+        let _ = sender.send(WorkerMessage::Done(result));
+    }));
     Ok(WorkerChannel { messages: receiver })
 }
 

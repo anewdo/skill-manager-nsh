@@ -1,4 +1,4 @@
-import { effect, List, View, windowSize } from "nsh";
+import { effect, List, untracked, View, windowSize } from "nsh";
 import {
   Banner,
   Button,
@@ -38,8 +38,10 @@ export function LibraryPage(props: LibraryPageProps) {
     if (!id) return;
     const skill = props.store.skills().find((skill) => skill.id === id);
     if (skill !== undefined) {
-      c.openPreview(skill);
-      props.onFocusHandled?.();
+      untracked(() => {
+        c.openPreview(skill);
+        props.onFocusHandled?.();
+      });
     }
   });
 

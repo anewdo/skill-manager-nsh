@@ -1,4 +1,4 @@
-import { computed, effect, signal } from "nsh";
+import { computed, resource, signal } from "nsh";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import { deleteSkills, loadSkillDetail } from "../../lib/library";
@@ -29,12 +29,6 @@ import {
 
 const libraryKinds: OperationKind[] = ["check_updates", "apply_update", "delete", "rename"];
 
-function isTerminal(snapshot: OperationSnapshot): boolean {
-  return (
-    snapshot.state === "succeeded" || snapshot.state === "failed" || snapshot.state === "cancelled"
-  );
-}
-
 export type LibraryController = ReturnType<typeof createLibraryController>;
 
 /**
@@ -47,14 +41,57 @@ export function createLibraryController(store: AppStore) {
   const query = signal("");
   const filter = signal<StatusFilter>("all");
   const view = signal<ViewMode>("list");
-  const selectedIds = signal<ReadonlySet<string>>(new Set());
+  const selectedSource = signal<ReadonlySet<string>>(new Set());
   const selecting = signal(false);
 
-  const detailId = signal<string | null>(null);
+  const skills = store.skills;
+
+  const selectedIds = computed<ReadonlySet<string>>(() => {
+    const source = selectedSource();
+    const ids = new Set(skills().map((skill) => skill.id));
+    let stale = false;
+    for (const id of source) {
+      if (!ids.has(id)) {
+        stale = true;
+        break;
+      }
+    }
+    if (!stale) {
+      return source;
+    }
+    const kept = new Set<string>();
+    for (const id of source) {
+      if (ids.has(id)) {
+        kept.add(id);
+      }
+    }
+    return kept;
+  });
+
+  const detailRequested = signal<string | null>(null);
   const detailMode = signal<"preview" | "status" | null>(null);
-  const detail = signal<SkillDetail | null>(null);
-  const detailLoading = signal(false);
-  const detailError = signal<AppError | null>(null);
+  /** The open Skill and the library it belongs to: a change loads its detail again. */
+  const detailSource = computed(() => {
+    const id = detailRequested();
+    if (id === null) {
+      return null;
+    }
+    const list = skills();
+    return list.some((skill) => skill.id === id) ? { id, list } : null;
+  });
+  const detailId = computed(() => detailSource()?.id ?? null);
+  const detailResource = resource(detailSource, async (source): Promise<SkillDetail | null> => {
+    try {
+      return await loadSkillDetail(source.id);
+    } catch (error) {
+      throw toAppError(error);
+    }
+  });
+  const detail = computed<SkillDetail | null>(() => detailResource() ?? null);
+  const detailLoading = () => detailResource.loading();
+  const detailError = computed<AppError | null>(
+    () => (detailResource.error() as AppError | null) ?? null,
+  );
 
   const renameTarget = signal<InstalledSkill | null>(null);
   const renameValue = signal("");
@@ -62,16 +99,13 @@ export function createLibraryController(store: AppStore) {
   const deleteIds = signal<string[] | null>(null);
   const overwriteTarget = signal<InstalledSkill | null>(null);
 
-  /** The operation this page started and has not reported yet. */
-  const pendingId = signal<string | null>(null);
   /** The Skill whose update this page started and has not reported yet. */
   const updatingId = signal<string | null>(null);
-  /** The operation of the whole-library update check this page started. */
-  const globalCheckOp = signal<string | null>(null);
-  /** Each Skill's own update check operation, by Skill id, until it is reported. */
-  const oneCheckOps = signal<Readonly<Record<string, string>>>({});
+  /** The whole-library check runs or waits: its button shows a spinner in place of its icon. */
+  const checking = signal(false);
+  /** The Skills whose own checks run or wait: their buttons show spinners. */
+  const checkingIds = signal<ReadonlySet<string>>(new Set());
 
-  const skills = store.skills;
   const filtered = computed(() => filterSkills(skills(), query(), filter()));
   const filteredIds = computed(() => filtered().map((skill) => skill.id));
   const counts = computed(() => filterCounts(skills()));
@@ -91,10 +125,6 @@ export function createLibraryController(store: AppStore) {
       (active.kind === "apply_update" || active.kind === "delete" || active.kind === "rename")
     );
   });
-  /** The whole-library check runs or waits: its button shows a spinner in place of its icon. */
-  const checking = computed(() => globalCheckOp() !== null);
-  /** The Skills whose own checks run or wait: their buttons show spinners. */
-  const checkingIds = computed(() => new Set(Object.keys(oneCheckOps())));
   const detailSkill = computed(() => detail()?.skill ?? skillById(skills(), detailId()));
   const deleteItems = computed(() => {
     const ids = deleteIds();
@@ -112,8 +142,6 @@ export function createLibraryController(store: AppStore) {
     return deleteItems().filter((skill) => (deployments[skill.id]?.length ?? 0) > 0).length;
   });
 
-  let detailSequence = 0;
-
   function fail(prefix: MessageKey, error: unknown): void {
     store.notify("error", `${text(prefix)}: ${store.errorText(toAppError(error))}`);
   }
@@ -127,7 +155,7 @@ export function createLibraryController(store: AppStore) {
     } else {
       next.delete(id);
     }
-    selectedIds.set(next);
+    selectedSource.set(next);
   }
 
   function toggleAll(checked: boolean): void {
@@ -139,11 +167,11 @@ export function createLibraryController(store: AppStore) {
         next.delete(id);
       }
     }
-    selectedIds.set(next);
+    selectedSource.set(next);
   }
 
   function clearSelection(): void {
-    selectedIds.set(new Set());
+    selectedSource.set(new Set());
   }
 
   function toggleSelecting(): void {
@@ -157,31 +185,10 @@ export function createLibraryController(store: AppStore) {
 
   // Detail
 
-  async function loadDetail(id: string): Promise<void> {
-    const request = ++detailSequence;
-    detailLoading.set(true);
-    detailError.set(null);
-    try {
-      const result = await loadSkillDetail(id);
-      if (request === detailSequence) {
-        detail.set(result);
-      }
-    } catch (error) {
-      if (request === detailSequence) {
-        detailError.set(toAppError(error));
-      }
-    } finally {
-      if (request === detailSequence) {
-        detailLoading.set(false);
-      }
-    }
-  }
-
   function openDetail(skill: InstalledSkill, mode: "preview" | "status"): void {
-    detail.set(null);
-    detailError.set(null);
+    detailResource.mutate(null);
     detailMode.set(mode);
-    detailId.set(skill.id);
+    detailRequested.set(skill.id);
   }
 
   function openPreview(skill: InstalledSkill): void {
@@ -193,25 +200,19 @@ export function createLibraryController(store: AppStore) {
   }
 
   function closeDetail(): void {
-    detailSequence += 1;
-    detailId.set(null);
+    detailRequested.set(null);
     detailMode.set(null);
   }
 
   /** Drops what the detail dialog showed, once it is gone. */
   function detailClosed(): void {
     if (detailId() === null) {
-      detail.set(null);
-      detailError.set(null);
-      detailLoading.set(false);
+      detailResource.mutate(null);
     }
   }
 
   function reloadDetail(): void {
-    const id = detailId();
-    if (id !== null) {
-      void loadDetail(id);
-    }
+    detailResource.refetch();
   }
 
   // Rename
@@ -247,12 +248,11 @@ export function createLibraryController(store: AppStore) {
       closeRename();
       return;
     }
-    pendingId.set(
-      store.startOperation({
-        kind: "rename",
-        run: (task) => api.renameSkill(target.id, name, task.id, task.onEvent),
-      }),
-    );
+    store.startOperation({
+      kind: "rename",
+      run: (task) => api.renameSkill(target.id, name, task.id, task.onEvent),
+      onTerminal: report,
+    });
     closeRename();
   }
 
@@ -278,24 +278,25 @@ export function createLibraryController(store: AppStore) {
     }
     const confirmModified = items.some((skill) => skill.local_state === "modified");
     const ids = items.map((skill) => skill.id);
-    pendingId.set(
-      store.startOperation({
-        kind: "delete",
-        run: (task) => deleteSkills(ids, confirmModified, task),
-      }),
-    );
+    store.startOperation({
+      kind: "delete",
+      run: (task) => deleteSkills(ids, confirmModified, task),
+      onTerminal: report,
+    });
   }
 
   // Update
 
   function startUpdate(skill: InstalledSkill, policy: UpdateConflictPolicy): void {
     updatingId.set(skill.id);
-    pendingId.set(
-      store.startOperation({
-        kind: "apply_update",
-        run: (task) => applyUpdate(skill.id, policy, task),
-      }),
-    );
+    store.startOperation({
+      kind: "apply_update",
+      run: (task) => applyUpdate(skill.id, policy, task),
+      onTerminal: (snapshot) => {
+        updatingId.set(null);
+        report(snapshot);
+      },
+    });
   }
 
   function requestUpdate(skill: InstalledSkill): void {
@@ -323,33 +324,43 @@ export function createLibraryController(store: AppStore) {
   }
 
   function checkAll(): void {
-    if (globalCheckOp() !== null || checksBlocked()) {
+    if (checking() || checksBlocked()) {
       return;
     }
-    const checking = checkingIds();
+    const activeChecks = checkingIds();
     const ids = skills()
-      .filter((skill) => hasRemoteSource(skill.source) && !checking.has(skill.id))
+      .filter((skill) => hasRemoteSource(skill.source) && !activeChecks.has(skill.id))
       .map((skill) => skill.id);
     if (ids.length === 0) {
       return;
     }
-    globalCheckOp.set(
-      store.startOperation({
-        kind: "check_updates",
-        run: (task) => checkUpdates(ids, task),
-      }),
-    );
+    checking.set(true);
+    store.startOperation({
+      kind: "check_updates",
+      run: (task) => checkUpdates(ids, task),
+      onTerminal: (snapshot) => {
+        checking.set(false);
+        report(snapshot);
+      },
+    });
   }
 
   function checkOne(skill: InstalledSkill): void {
-    if (checksBlocked() || globalCheckOp() !== null || checkingIds().has(skill.id)) {
+    if (checksBlocked() || checking() || checkingIds().has(skill.id)) {
       return;
     }
-    const operationId = store.startOperation({
+    checkingIds.set(new Set([...checkingIds(), skill.id]));
+    store.startOperation({
       kind: "check_updates",
       run: (task) => checkUpdates([skill.id], task),
+      onTerminal: (snapshot) => {
+        const remaining = new Set(checkingIds());
+        remaining.delete(skill.id);
+        checkingIds.set(remaining);
+        const name = skillById(skills(), skill.id)?.display_name ?? skill.id;
+        report(snapshot, name);
+      },
     });
-    oneCheckOps.set({ ...oneCheckOps(), [skill.id]: operationId });
   }
 
   // Results
@@ -477,80 +488,6 @@ export function createLibraryController(store: AppStore) {
         return;
     }
   }
-
-  effect(() => {
-    const id = pendingId();
-    if (id === null) {
-      updatingId.set(null);
-      return;
-    }
-    const snapshot = store.operation(id);
-    if (snapshot !== null && isTerminal(snapshot)) {
-      pendingId.set(null);
-      updatingId.set(null);
-      report(snapshot);
-    }
-  });
-
-  // Each check reports itself when it ends, so single checks and the
-  // whole-library check can be queued together without masking each other.
-  effect(() => {
-    const id = globalCheckOp();
-    if (id === null) {
-      return;
-    }
-    const snapshot = store.operation(id);
-    if (snapshot !== null && isTerminal(snapshot)) {
-      globalCheckOp.set(null);
-      report(snapshot);
-    }
-  });
-
-  effect(() => {
-    const ops = oneCheckOps();
-    const entries = Object.entries(ops);
-    if (entries.length === 0) {
-      return;
-    }
-    const remaining: Record<string, string> = { ...ops };
-    let settled = false;
-    for (const [skillId, operationId] of entries) {
-      const snapshot = store.operation(operationId);
-      if (snapshot !== null && isTerminal(snapshot)) {
-        delete remaining[skillId];
-        settled = true;
-        const name = skillById(skills(), skillId)?.display_name ?? skillId;
-        report(snapshot, name);
-      }
-    }
-    if (settled) {
-      oneCheckOps.set(remaining);
-    }
-  });
-
-  // The detail follows the library: it reloads when the skills change and
-  // closes when its skill is gone.
-  effect(() => {
-    const id = detailId();
-    if (id === null) {
-      return;
-    }
-    if (!skills().some((skill) => skill.id === id)) {
-      closeDetail();
-      return;
-    }
-    void loadDetail(id);
-  });
-
-  // Skills that left the library leave the selection too.
-  effect(() => {
-    const ids = new Set(skills().map((skill) => skill.id));
-    const current = selectedIds();
-    const kept = [...current].filter((id) => ids.has(id));
-    if (kept.length !== current.size) {
-      selectedIds.set(new Set(kept));
-    }
-  });
 
   return {
     query,

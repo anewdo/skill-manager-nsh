@@ -1,4 +1,4 @@
-import { computed, effect, signal } from "nsh";
+import { computed, signal } from "nsh";
 import { toAppError } from "../../lib/errors";
 import { urlImportSession } from "../../lib/url-import";
 import type { AppError, LocalImportReport, OperationSnapshot, UrlCandidate, UrlDiscovery } from "../../lib/types";
@@ -24,7 +24,6 @@ export function createUrlImportController(store: AppStore) {
   const summary = computed(() => report() === null ? null : summarizeImport(report()!, store.text));
   let sequence = 0;
   let submitted: UrlCandidate[] = [];
-  let settling = false;
   let invalidation: Promise<void> = Promise.resolve();
 
   function editQuery(value: string): void {
@@ -74,8 +73,6 @@ export function createUrlImportController(store: AppStore) {
   }
 
   async function settle(snapshot: OperationSnapshot): Promise<void> {
-    if (settling) return;
-    settling = true;
     const result: LocalImportReport = snapshot.result as LocalImportReport | null ?? {
       items: submitted.map((candidate) => ({ candidate_id: candidate.id, name: candidate.name, path: candidate.path,
         status: snapshot.state === "cancelled" ? "cancelled" : "failed", skill: null, error: snapshot.error })),
@@ -92,16 +89,8 @@ export function createUrlImportController(store: AppStore) {
     } finally {
       submitted = [];
       pendingId.set(null);
-      settling = false;
     }
   }
-
-  effect(() => {
-    const id = pendingId();
-    if (id === null) return;
-    const snapshot = store.operation(id);
-    if (snapshot !== null && snapshot.state !== "queued" && snapshot.state !== "running") void settle(snapshot);
-  });
 
   function importSelected(): void {
     const session = discovery();
@@ -113,6 +102,7 @@ export function createUrlImportController(store: AppStore) {
       store.startOperation({
         kind: "import_url",
         run: (task) => urlImportSession.importSelected(session.session_id, ids, task),
+        onTerminal: (snapshot) => void settle(snapshot),
       }),
     );
   }
