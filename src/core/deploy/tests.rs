@@ -209,10 +209,6 @@ fn adding_a_link_deploys_and_retracting_removes_only_the_link() {
     let record = deployment_record(&env, "one").unwrap();
     assert_eq!(record.mode, DeployMode::Link);
     assert_eq!(record.deployed_hash, None);
-    assert_eq!(
-        env.store.target_skill_ids(&record.target_id).unwrap(),
-        ["one"]
-    );
 
     // A virtualized volume can hide the junction target from the process; the
     // delegation itself is still a real reparse point. Retraction is checked

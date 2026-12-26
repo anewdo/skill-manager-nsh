@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::core::agents::paths;
 use crate::core::central_repo::CentralRepo;
-use crate::core::deploy;
+use crate::core::deploy::service as deploy_service;
 use crate::core::error::{AppError, Result};
 use crate::core::model::{DeployMode, OperationProgress};
 use crate::core::operations::{OperationContext, OperationEvent, OperationEventSink};
@@ -46,11 +46,11 @@ impl AppNative {
             .map_err(|_| js_error(AppError::invalid_input("invalid deployment mode")))?;
         run_on_worker_thread(task_id, on_event, move |context| {
             let home = paths::home_directory()?;
-            deploy::service::set(
+            deploy_service::set(
                 &state.store,
                 &state.repo,
                 &home,
-                deploy::service::DeploymentRequest {
+                deploy_service::DeploymentRequest {
                     agent_key: &agent_key,
                     skill_id: &skill_id,
                     enabled,

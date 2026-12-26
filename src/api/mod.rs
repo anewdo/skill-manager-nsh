@@ -6,6 +6,7 @@ pub(crate) mod handles;
 pub(crate) mod http;
 pub(crate) mod library;
 pub(crate) mod native;
+pub(crate) mod presets;
 pub(crate) mod sources;
 pub(crate) mod store;
 pub(crate) mod tasks;

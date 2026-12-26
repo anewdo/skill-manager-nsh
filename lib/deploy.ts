@@ -1,4 +1,5 @@
 import { join } from "path";
+import type { MessageKey, Translate } from "../i18n";
 import * as api from "./api";
 import { loadAgentAdapters } from "./agents";
 import { skillRootPath } from "./library";
@@ -8,6 +9,7 @@ import type {
   AgentDeploymentRecord,
   AgentRecord,
   AgentSummary,
+  AppError,
   DeploymentAgent,
   DeploymentCandidate,
   DeploymentDrawer,
@@ -85,6 +87,80 @@ function pointsToSkill(
     return pathKey(info.link_target) === pathKey(source.path);
   }
   return { error: info.link_error ?? "the link target could not be read" };
+}
+
+const deployReasonKeys: Record<DeploymentReason, MessageKey> = {
+  name_conflict: "agents.deploy.reason.nameConflict",
+  name_taken: "agents.deploy.reason.nameTaken",
+  file_conflict: "agents.deploy.reason.fileConflict",
+  foreign_link: "agents.deploy.reason.foreignLink",
+  dangling_link: "agents.deploy.reason.danglingLink",
+  unreadable: "agents.deploy.reason.unreadable",
+  special_file: "agents.deploy.reason.specialFile",
+  skill_missing: "agents.deploy.reason.skillMissing",
+  paused: "agents.deploy.reason.paused",
+};
+
+export function deployReasonKey(reason: DeploymentReason): MessageKey {
+  return deployReasonKeys[reason];
+}
+
+/** A deployment refusal as one sentence in the language of the settings. */
+export function deployFailureText(
+  t: Translate,
+  errorText: (error: AppError) => string,
+  error: AppError,
+): string {
+  const reason =
+    error.details !== null && typeof error.details === "object"
+      ? (error.details as { reason?: unknown }).reason
+      : undefined;
+  switch (reason) {
+    case "copy_modified":
+      return t("agents.deploy.copyModified");
+    case "name_conflict":
+    case "name_taken":
+    case "file_conflict":
+    case "foreign_link":
+    case "dangling_link":
+    case "special_file":
+      return t("agents.deploy.nameConflict");
+    case "mode_conflict":
+      return t("agents.deploy.modeConflict");
+    case "deployment_paused":
+      return t("agents.deploy.paused");
+    case "baseline_missing":
+    case "unreadable":
+    case "skill_unreadable":
+      return t("agents.deploy.unreadable");
+    case "skill_missing":
+      return t("agents.deploy.skillMissing");
+    case "skill_invalid":
+      return t("agents.deploy.skillInvalid");
+    case "publish_failed":
+    case "remove_failed":
+      return t("agents.deploy.writeFailed");
+    case "recovery_failed":
+      return t("agents.deploy.recoveryFailed", {
+        paths: failurePaths(error).join("、"),
+      });
+    default:
+      return errorText(error);
+  }
+}
+
+function failurePaths(error: AppError): string[] {
+  const details = error.details as { path?: unknown; paths?: unknown } | null;
+  if (details === null || typeof details !== "object") {
+    return [];
+  }
+  if (Array.isArray(details.paths)) {
+    return details.paths.filter((path): path is string => typeof path === "string");
+  }
+  if (typeof details.path === "string") {
+    return [details.path];
+  }
+  return [];
 }
 
 /** The structured reason a blocked entry shows, with the detail worth naming. */

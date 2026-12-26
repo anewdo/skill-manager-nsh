@@ -70,7 +70,9 @@ function isTerminal(snapshot: OperationSnapshot): boolean {
 }
 
 function queueNameFor(kind: OperationKind): OperationQueueName {
-  return kind === "delete" || kind === "rename" || kind === "deploy" ? "maintenance" : "transfer";
+  return kind === "delete" || kind === "rename" || kind === "deploy" || kind === "preset_sync"
+    ? "maintenance"
+    : "transfer";
 }
 
 let nextSequence = 0;

@@ -41,8 +41,15 @@ src/core/sources/          # common.rs：来源共用类型与下载入口；Git
 - async 原生方法映射为 Promise。只读长任务使用 `nsh_core::prelude::blocking`；TSX 队列负责队列调度与写锁，原生写原语按所属任务的取消令牌执行。
 - Git、HTTP、哈希、ZIP 和批量文件 IO 不得占用 UI 引擎线程；操作事件使用 `Callback<JsonValue>.post(...)`。
 - 原生错误保留 `code`、`message`、`retryable` 和可选 `details`，前端通过字段处理，不解析错误字符串。
-- UI 使用 nsh 组件和 `signal` 响应式模型，不套用 React hooks 或浏览器全局对象。
 - 除非难以手工触发, 否则一般UI测试交给用户; 纯UI层改动不编写, 不运行任何测试.
+
+## 响应式约定
+
+- nsh 的响应式图禁止在 effect 或组件体内写 signal：会触发 `a signal was written in an effect` 警告并重跑整张图（debug 构建可见）。signal 写入只发生在事件回调或异步回调里。
+- 跟随另一个 signal 的值用 `computed`；需要本地编辑、源变更后自动重算的值用 `linkedSignal`。
+- 对事件或操作结果的反应写在触发点：UI 监听器里，或操作的终态回调 `onTerminal`（`store.startOperation` / `queue.start`）里，不要用 effect 轮询 `store.operation(id)`。
+- 异步加载用 `resource`：source 返回 null/undefined/false 时自动跳过并取消在途加载，`mutate` 写本地值，`refetch` 重载，`error()` 读失败。
+- 必须在 effect 内启动副作用并写状态时，把写入包进 `untracked(() => ...)`，effect 里只保留需要追踪的读取。
 
 ## UI 约定
 

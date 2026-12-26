@@ -1,8 +1,13 @@
 import { cleanup, computed, effect, linkedSignal, signal, type Signal, untracked } from "nsh";
 import * as api from "../../lib/api";
 import { previewAgentSkill, scanAgentDirectory } from "../../lib/agents";
-import { loadDeploymentDrawer } from "../../lib/deploy";
+import { deployFailureText, loadDeploymentDrawer } from "../../lib/deploy";
 import { appError, toAppError } from "../../lib/errors";
+import {
+  presetCoverage,
+  presetEnabledForAgent,
+  presetIsEmpty,
+} from "../../lib/presets";
 import type {
   AgentDirectoryEntry,
   AgentDirectorySnapshot,
@@ -13,6 +18,9 @@ import type {
   DeploymentDrawer,
   DeploymentOutcome,
   OperationSnapshot,
+  Preset,
+  PresetDeploymentOutcome,
+  PresetSkillFailure,
 } from "../../lib/types";
 import type { AppStore } from "../../store";
 import {
@@ -44,6 +52,20 @@ interface DeploymentRequest {
   next: boolean;
 }
 
+interface PresetToggleRequest {
+  agentKey: string;
+  presetId: string;
+  presetName: string;
+  next: boolean;
+}
+
+export interface PresetButtonView {
+  preset: Preset;
+  enabled: boolean;
+  disabled: boolean;
+  pending: boolean;
+}
+
 function setKeyActive(
   state: Signal<ReadonlySet<string>>,
   key: string,
@@ -56,6 +78,10 @@ function setKeyActive(
     next.delete(key);
   }
   state.set(next);
+}
+
+function presetPendingKey(agentKey: string, presetId: string): string {
+  return `${agentKey}::${presetId}`;
 }
 
 /**
@@ -99,6 +125,7 @@ export function createAgentsController(store: AppStore) {
   /** A row's chosen deployment mode, before or while it is deployed. */
   const modeOverrides = signal<Readonly<Record<string, DeployMode>>>({});
   const deployPending = signal<ReadonlySet<string>>(new Set());
+  const presetPending = signal<ReadonlySet<string>>(new Set());
   const drawerSequences = new Map<string, number>();
 
   const agent = computed(() => agentByKey(store.agents(), store.selectedAgentKey()));
@@ -124,11 +151,29 @@ export function createAgentsController(store: AppStore) {
     return key === null ? false : drawerLoading().has(key);
   });
   const defaultDeployMode = () => store.settings()?.deploy_mode ?? "link";
+  const presetButtons = computed<PresetButtonView[]>(() => {
+    const current = agent();
+    if (current === null) {
+      return [];
+    }
+    const pending = presetPending();
+    return store.presets().map((preset) => {
+      const pendingNow = pending.has(presetPendingKey(current.key, preset.id));
+      return {
+        preset,
+        enabled: presetEnabledForAgent(preset, current.key),
+        disabled:
+          presetIsEmpty(preset) || current.deploy_paused || pendingNow,
+        pending: pendingNow,
+      };
+    });
+  });
   const deployRows = computed(() => {
     const key = drawerKey();
     if (key === null) {
       return [];
     }
+    const presets = store.presets();
     return rowsFor(
       deployFiltered(),
       key,
@@ -137,7 +182,18 @@ export function createAgentsController(store: AppStore) {
       deployPending(),
       drawer()?.paused === true,
       defaultDeployMode(),
-    );
+    ).map((row) => {
+      const names = presetCoverage(presets, key, row.candidate.skill_id);
+      if (names.length === 0) {
+        return { ...row, presetNote: null };
+      }
+      return {
+        ...row,
+        presetNote: text("agents.deploy.presetProvided", {
+          names: names.join("、"),
+        }),
+      };
+    });
   });
 
   async function scan(key: string): Promise<void> {
@@ -236,62 +292,6 @@ export function createAgentsController(store: AppStore) {
     }
   }
 
-  /** The paths an error names: a single `path` or a list of `paths`. */
-  function failurePaths(error: AppError): string[] {
-    const details = error.details as {
-      path?: unknown;
-      paths?: unknown;
-      failures?: unknown;
-    } | null;
-    if (details === null || typeof details !== "object") {
-      return [];
-    }
-    if (Array.isArray(details.paths)) {
-      return details.paths.filter((path): path is string => typeof path === "string");
-    }
-    if (typeof details.path === "string") {
-      return [details.path];
-    }
-    return [];
-  }
-
-  function deployFailureMessage(error: AppError): string {
-    const reason =
-      error.details !== null && typeof error.details === "object"
-        ? (error.details as { reason?: unknown }).reason
-        : undefined;
-    switch (reason) {
-      case "copy_modified":
-        return text("agents.deploy.copyModified");
-      case "name_conflict":
-      case "name_taken":
-      case "file_conflict":
-      case "foreign_link":
-      case "dangling_link":
-      case "special_file":
-        return text("agents.deploy.nameConflict");
-      case "mode_conflict":
-        return text("agents.deploy.modeConflict");
-      case "deployment_paused":
-        return text("agents.deploy.paused");
-      case "baseline_missing":
-      case "unreadable":
-      case "skill_unreadable":
-        return text("agents.deploy.unreadable");
-      case "skill_missing":
-        return text("agents.deploy.skillMissing");
-      case "skill_invalid":
-        return text("agents.deploy.skillInvalid");
-      case "publish_failed":
-      case "remove_failed":
-        return text("agents.deploy.writeFailed");
-      case "recovery_failed":
-        return text("agents.deploy.recoveryFailed", { paths: failurePaths(error).join("、") });
-      default:
-        return store.errorText(error);
-    }
-  }
-
   function applyDrawerOutcome(key: string, outcome: DeploymentOutcome): void {
     const current = drawers()[key];
     if (current === undefined) {
@@ -322,7 +322,7 @@ export function createAgentsController(store: AppStore) {
       // again below, so it redraws with what the library actually holds.
       void store.refreshSkills();
     } else {
-      store.notify("error", deployFailureMessage(failure));
+      store.notify("error", deployFailureText(text, store.errorText, failure));
     }
     refreshFailedDeployment(agentKey);
   }
@@ -453,6 +453,92 @@ export function createAgentsController(store: AppStore) {
       return;
     }
     modeOverrides.set(setModeOverride(modeOverrides(), key, mode));
+  }
+
+  function presetFailureText(failure: PresetSkillFailure): string {
+    return text("agents.presets.failure", {
+      skill: failure.skill_name,
+      reason: deployFailureText(text, store.errorText, failure.error),
+    });
+  }
+
+  function settlePresetToggle(
+    request: PresetToggleRequest,
+    snapshot: OperationSnapshot,
+  ): void {
+    setKeyActive(
+      presetPending,
+      presetPendingKey(request.agentKey, request.presetId),
+      false,
+    );
+    void store.refreshPresets();
+
+    if (snapshot.state === "cancelled") {
+      store.notify("info", text("presets.notice.cancelled"));
+      return;
+    }
+    if (snapshot.state === "failed") {
+      store.notify(
+        "error",
+        snapshot.error === null
+          ? text("presets.notice.failed")
+          : `${text("presets.notice.failed")}: ${store.errorText(snapshot.error)}`,
+      );
+      return;
+    }
+    const outcome = snapshot.result as PresetDeploymentOutcome | null;
+    if (outcome === null) {
+      store.notify("error", text("presets.notice.failed"));
+      return;
+    }
+    const summary = text(
+      request.next ? "presets.notice.enabled" : "presets.notice.disabled",
+      {
+        name: request.presetName,
+        changed: outcome.changed,
+        skipped: outcome.skipped,
+      },
+    );
+    if (outcome.failures.length === 0) {
+      store.notify("success", summary);
+    } else {
+      const shown = outcome.failures.slice(0, 3).map(presetFailureText).join(" · ");
+      store.notify(
+        "warning",
+        `${summary} · ${shown}${outcome.failures.length > 3 ? " …" : ""}`,
+      );
+    }
+  }
+
+  /** Switches one Preset on or off for the shown Agent. */
+  function togglePreset(preset: Preset): void {
+    const current = agent();
+    if (current === null) {
+      return;
+    }
+    const pendingKey = presetPendingKey(current.key, preset.id);
+    if (
+      presetPending().has(pendingKey) ||
+      presetIsEmpty(preset) ||
+      current.deploy_paused
+    ) {
+      return;
+    }
+    const next = !presetEnabledForAgent(preset, current.key);
+    setKeyActive(presetPending, pendingKey, true);
+    const request: PresetToggleRequest = {
+      agentKey: current.key,
+      presetId: preset.id,
+      presetName: preset.name,
+      next,
+    };
+    store.startOperation({
+      kind: "preset_sync",
+      label: { name: preset.name, source: "preset" },
+      run: (task) =>
+        api.setPresetDeployment(current.key, preset.id, next, task.id, task.onEvent),
+      onTerminal: (snapshot) => settlePresetToggle(request, snapshot),
+    });
   }
 
   /** Reads one entry's SKILL.md only after the user opens its preview. */
@@ -615,5 +701,7 @@ export function createAgentsController(store: AppStore) {
     refreshDrawer,
     toggleDeployment,
     setDeploymentMode,
+    presetButtons,
+    togglePreset,
   };
 }

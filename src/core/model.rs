@@ -115,6 +115,17 @@ pub struct DeployTargetRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetRecord {
+    pub id: String,
+    pub name: String,
+    pub name_key: String,
+    pub icon: Option<String>,
+    pub sort_order: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDeploymentRecord {
     pub skill_id: String,
     pub dir_name: String,
@@ -365,6 +376,14 @@ pub struct Settings {
     /// How often each remote Skill is checked, in hours.
     #[serde(default = "update_check_interval_hours_default")]
     pub update_check_interval_hours: u32,
+    /// The height the sidebar's Workspace section asks for, in points; mirrors
+    /// `DEFAULT_SIDEBAR_WORKSPACE_HEIGHT` in `lib/settings.ts`.
+    #[serde(default = "sidebar_workspace_height_default")]
+    pub sidebar_workspace_height: u32,
+    /// The height the sidebar's Presets section asks for, in points; mirrors
+    /// `DEFAULT_SIDEBAR_PRESETS_HEIGHT` in `lib/settings.ts`.
+    #[serde(default = "sidebar_presets_height_default")]
+    pub sidebar_presets_height: u32,
 }
 
 fn show_market_avatars_default() -> bool {
@@ -383,6 +402,14 @@ fn update_check_interval_hours_default() -> u32 {
     3
 }
 
+fn sidebar_workspace_height_default() -> u32 {
+    168
+}
+
+fn sidebar_presets_height_default() -> u32 {
+    184
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -396,6 +423,8 @@ impl Default for Settings {
             deploy_mode: deploy_mode_default(),
             auto_check_updates: auto_check_updates_default(),
             update_check_interval_hours: update_check_interval_hours_default(),
+            sidebar_workspace_height: sidebar_workspace_height_default(),
+            sidebar_presets_height: sidebar_presets_height_default(),
         }
     }
 }
@@ -427,6 +456,8 @@ mod tests {
         assert_eq!(saved.deploy_mode, DeployMode::Link);
         assert!(saved.auto_check_updates);
         assert_eq!(saved.update_check_interval_hours, 3);
+        assert_eq!(saved.sidebar_workspace_height, 168);
+        assert_eq!(saved.sidebar_presets_height, 184);
     }
 
     #[test]

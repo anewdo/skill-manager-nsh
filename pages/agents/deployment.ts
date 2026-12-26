@@ -78,6 +78,8 @@ export interface DeploymentRowView {
   switch: SwitchState;
   mode: DeployMode;
   modeDisabled: boolean;
+  /** The enabled Presets covering this Skill for the Agent, when any. */
+  presetNote?: string | null;
 }
 
 export function rowsFor(

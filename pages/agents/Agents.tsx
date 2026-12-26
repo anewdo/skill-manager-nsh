@@ -20,13 +20,13 @@ import {
   Toolbar,
 } from "../../components/ui";
 import type { MessageKey } from "../../i18n";
+import { deployReasonKey } from "../../lib/deploy";
 import type {
   AgentDirectoryEntry,
   AgentEntryKind,
   AgentManagedSource,
   DeployMode,
   DeploymentCandidate,
-  DeploymentReason,
 } from "../../lib/types";
 import { gridColumnsFor } from "../../lib/window";
 import type { AppStore, TextFn } from "../../store";
@@ -38,19 +38,6 @@ const managedSourceKeys: Record<AgentManagedSource, MessageKey> = {
   skills_sh: "agents.badge.skillsSh",
   import: "agents.badge.import",
 };
-
-const deployReasonKeys: Record<DeploymentReason, MessageKey> = {
-  name_conflict: "agents.deploy.reason.nameConflict",
-  name_taken: "agents.deploy.reason.nameTaken",
-  file_conflict: "agents.deploy.reason.fileConflict",
-  foreign_link: "agents.deploy.reason.foreignLink",
-  dangling_link: "agents.deploy.reason.danglingLink",
-  unreadable: "agents.deploy.reason.unreadable",
-  special_file: "agents.deploy.reason.specialFile",
-  skill_missing: "agents.deploy.reason.skillMissing",
-  paused: "agents.deploy.reason.paused",
-};
-
 
 const deployModes: readonly DeployMode[] = ["link", "copy"];
 
@@ -132,7 +119,7 @@ function DeploymentRow(props: {
     const current = candidate();
     const currentReason = reason();
     if (currentReason !== null) {
-      return props.text(deployReasonKeys[currentReason]);
+      return props.text(deployReasonKey(currentReason));
     }
     if (current.state === "deployed" && current.detail !== undefined) {
       switch (current.detail) {
@@ -161,6 +148,13 @@ function DeploymentRow(props: {
               lines={1}
             >
               {noteText()}
+            </Label>
+          )}
+        </If>
+        <If when={props.row.presetNote ?? null}>
+          {(presetNote) => (
+            <Label variant="caption" tone="muted" lines={1}>
+              {presetNote()}
             </Label>
           )}
         </If>
@@ -267,6 +261,36 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                       )} ${agent().deploy_notes.join(" · ")}`}
                     />
                   </Notices>
+                </View>
+              )}
+            </If>
+
+            <If when={c.presetButtons().length > 0}>
+              {() => (
+                <View
+                  class="flex-row flex-wrap items-center gap-2 px-6 pb-3"
+                  testID="agent-presets"
+                >
+                  <Label variant="caption" tone="muted">
+                    {text("agents.presets.label")}
+                  </Label>
+                  <Each
+                    of={c.presetButtons()}
+                    key={(item) => item.preset.id}
+                  >
+                    {(item) => (
+                      <Button
+                        label={item().preset.name}
+                        icon={item().enabled ? "check" : "layers"}
+                        variant={item().enabled ? "success" : "secondary"}
+                        size="sm"
+                        busy={item().pending}
+                        disabled={item().disabled && !item().pending}
+                        onPress={() => c.togglePreset(item().preset)}
+                        testID={`agent-preset-${item().preset.id}`}
+                      />
+                    )}
+                  </Each>
                 </View>
               )}
             </If>

@@ -5,14 +5,15 @@ use std::time::Duration;
 
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use uuid::Uuid;
 
 use super::central_repo::CentralRepo;
 use super::error::{AppError, ErrorCode, Result};
 use super::migrations;
 use super::model::{
     AgentDeploymentRecord, AgentRecord, DeployMode, DeployScope, DeployTargetRecord,
-    DeploymentRecord, InstalledSkill, LocalState, PendingDeployment, PendingOperation, Settings,
-    SkillSource, UpdateState,
+    DeploymentRecord, InstalledSkill, LocalState, PendingDeployment, PendingOperation,
+    PresetRecord, Settings, SkillSource, UpdateState,
 };
 use super::sources::github::common::GitVerification;
 
@@ -457,6 +458,187 @@ impl Store {
         Ok(())
     }
 
+    pub fn list_presets(&self) -> Result<Vec<PresetRecord>> {
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT id, name, name_key, icon, sort_order, created_at, updated_at
+             FROM presets ORDER BY sort_order, created_at, id",
+        )?;
+        let presets = statement
+            .query_map([], map_preset)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(presets)
+    }
+
+    pub fn preset(&self, id: &str) -> Result<Option<PresetRecord>> {
+        let conn = self.conn()?;
+        let preset = conn
+            .query_row(
+                "SELECT id, name, name_key, icon, sort_order, created_at, updated_at
+                 FROM presets WHERE id = ?1",
+                [id],
+                map_preset,
+            )
+            .optional()?;
+        Ok(preset)
+    }
+
+    pub fn insert_preset(&self, name: &str, name_key: &str) -> Result<PresetRecord> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        let sort_order: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM presets",
+            [],
+            |row| row.get(0),
+        )?;
+        let now = now_millis();
+        let record = PresetRecord {
+            id: Uuid::new_v4().to_string(),
+            name: name.to_owned(),
+            name_key: name_key.to_owned(),
+            icon: None,
+            sort_order,
+            created_at: now,
+            updated_at: now,
+        };
+        transaction
+            .execute(
+                "INSERT INTO presets (id, name, name_key, icon, sort_order, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    record.id,
+                    record.name,
+                    record.name_key,
+                    record.icon,
+                    record.sort_order,
+                    record.created_at,
+                    record.updated_at,
+                ],
+            )
+            .map_err(map_preset_name_conflict)?;
+        transaction.commit()?;
+        Ok(record)
+    }
+
+    pub fn rename_preset(&self, id: &str, name: &str, name_key: &str) -> Result<PresetRecord> {
+        let affected = self
+            .conn()?
+            .execute(
+                "UPDATE presets SET name = ?2, name_key = ?3, updated_at = ?4 WHERE id = ?1",
+                params![id, name, name_key, now_millis()],
+            )
+            .map_err(map_preset_name_conflict)?;
+        if affected == 0 {
+            return Err(preset_not_found());
+        }
+        self.preset(id)?.ok_or_else(preset_not_found)
+    }
+
+    /// Removes a Preset. Deployments stay as they are.
+    pub fn delete_preset(&self, id: &str) -> Result<()> {
+        let conn = self.conn()?;
+        ensure_preset_exists(&conn, id)?;
+        conn.execute("DELETE FROM presets WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn preset_skill_ids(&self, preset_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn()?;
+        query_column(
+            &conn,
+            "SELECT skill_id FROM preset_skills WHERE preset_id = ?1
+             ORDER BY sort_order, skill_id",
+            preset_id,
+        )
+    }
+
+    pub fn add_preset_skill(&self, preset_id: &str, skill_id: &str) -> Result<bool> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        ensure_preset_exists(&transaction, preset_id)?;
+        ensure_skill_exists(&transaction, skill_id)?;
+        let sort_order: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM preset_skills WHERE preset_id = ?1",
+            [preset_id],
+            |row| row.get(0),
+        )?;
+        let affected = transaction.execute(
+            "INSERT OR IGNORE INTO preset_skills (preset_id, skill_id, sort_order)
+             VALUES (?1, ?2, ?3)",
+            params![preset_id, skill_id, sort_order],
+        )?;
+        if affected > 0 {
+            transaction.execute(
+                "UPDATE presets SET updated_at = ?2 WHERE id = ?1",
+                params![preset_id, now_millis()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(affected > 0)
+    }
+
+    pub fn remove_preset_skill(&self, preset_id: &str, skill_id: &str) -> Result<bool> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        ensure_preset_exists(&transaction, preset_id)?;
+        ensure_skill_exists(&transaction, skill_id)?;
+        let affected = transaction.execute(
+            "DELETE FROM preset_skills WHERE preset_id = ?1 AND skill_id = ?2",
+            params![preset_id, skill_id],
+        )?;
+        if affected > 0 {
+            transaction.execute(
+                "UPDATE presets SET updated_at = ?2 WHERE id = ?1",
+                params![preset_id, now_millis()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(affected > 0)
+    }
+
+    pub fn preset_targets(&self, preset_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn()?;
+        query_column(
+            &conn,
+            "SELECT target_id FROM target_presets WHERE preset_id = ?1 ORDER BY target_id",
+            preset_id,
+        )
+    }
+
+    pub fn set_target_preset(&self, target_id: &str, preset_id: &str, enabled: bool) -> Result<()> {
+        let conn = self.conn()?;
+        if enabled {
+            ensure_preset_exists(&conn, preset_id)?;
+            conn.execute(
+                "INSERT OR IGNORE INTO target_presets (target_id, preset_id) VALUES (?1, ?2)",
+                params![target_id, preset_id],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM target_presets WHERE target_id = ?1 AND preset_id = ?2",
+                params![target_id, preset_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn target_for_agent(&self, agent_key: &str) -> Result<Option<DeployTargetRecord>> {
+        let conn = self.conn()?;
+        let target = conn
+            .query_row(
+                "SELECT t.id, t.scope, t.root_path, t.root_key, t.project_path
+                 FROM deploy_targets t
+                 JOIN target_agents ta ON ta.target_id = t.id
+                 WHERE ta.agent_key = ?1
+                 ORDER BY CASE t.scope WHEN 'global' THEN 0 ELSE 1 END, t.id
+                 LIMIT 1",
+                [agent_key],
+                map_target,
+            )
+            .optional()?;
+        Ok(target)
+    }
+
     pub fn deploy_targets(&self) -> Result<Vec<DeployTargetRecord>> {
         let conn = self.conn()?;
         let mut statement = conn.prepare(
@@ -589,16 +771,6 @@ impl Store {
         Ok(target)
     }
 
-    pub fn target_skill_ids(&self, target_id: &str) -> Result<Vec<String>> {
-        let conn = self.conn()?;
-        let mut statement = conn
-            .prepare("SELECT skill_id FROM target_skills WHERE target_id = ?1 ORDER BY skill_id")?;
-        let ids = statement
-            .query_map([target_id], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(ids)
-    }
-
     pub fn deployment_records_for_target(&self, target_id: &str) -> Result<Vec<DeploymentRecord>> {
         let conn = self.conn()?;
         let mut statement = conn.prepare(
@@ -651,12 +823,11 @@ impl Store {
         Ok(record)
     }
 
-    /// Whether a Skill still has a deployment or a switched-on entry anywhere.
+    /// Whether a Skill still has a deployment anywhere.
     pub fn skill_is_deployed(&self, skill_id: &str) -> Result<bool> {
         let conn = self.conn()?;
         let deployed: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM deployments WHERE skill_id = ?1)
-                    OR EXISTS(SELECT 1 FROM target_skills WHERE skill_id = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM deployments WHERE skill_id = ?1)",
             [skill_id],
             |row| row.get(0),
         )?;
@@ -678,14 +849,10 @@ impl Store {
         Ok(rows)
     }
 
-    /// Records one deployment together with its desired state.
+    /// Records one deployment and clears its pending marker.
     pub fn commit_deployment_add(&self, record: &DeploymentRecord, pending_id: &str) -> Result<()> {
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
-        transaction.execute(
-            "INSERT OR IGNORE INTO target_skills (target_id, skill_id) VALUES (?1, ?2)",
-            params![record.target_id, record.skill_id],
-        )?;
         transaction.execute(
             "INSERT INTO deployments
                 (target_id, skill_id, dir_name, dir_key, mode, deployed_hash, created_at, updated_at)
@@ -727,10 +894,6 @@ impl Store {
             insert_skill_on(&transaction, skill, verification)?;
         }
         transaction.execute(
-            "INSERT OR IGNORE INTO target_skills (target_id, skill_id) VALUES (?1, ?2)",
-            params![record.target_id, record.skill_id],
-        )?;
-        transaction.execute(
             "INSERT INTO deployments
                 (target_id, skill_id, dir_name, dir_key, mode, deployed_hash, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
@@ -748,7 +911,7 @@ impl Store {
         Ok(())
     }
 
-    /// Removes one deployment and its desired state in a single transaction.
+    /// Removes one deployment and clears its pending marker.
     pub fn commit_deployment_remove(
         &self,
         target_id: &str,
@@ -757,10 +920,6 @@ impl Store {
     ) -> Result<()> {
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
-        transaction.execute(
-            "DELETE FROM target_skills WHERE target_id = ?1 AND skill_id = ?2",
-            params![target_id, skill_id],
-        )?;
         transaction.execute(
             "DELETE FROM deployments WHERE target_id = ?1 AND skill_id = ?2",
             params![target_id, skill_id],
@@ -773,23 +932,26 @@ impl Store {
         Ok(())
     }
 
-    /// Removes desired state and records without a file change, for a missing entry.
+    /// Removes a deployment record without a file change, for a missing entry.
     pub fn clear_deployment(&self, target_id: &str, skill_id: &str) -> Result<()> {
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
-        delete_deployment_rows(&transaction, target_id, Some(skill_id))?;
+        transaction.execute(
+            "DELETE FROM deployments WHERE target_id = ?1 AND skill_id = ?2",
+            params![target_id, skill_id],
+        )?;
         transaction.commit()?;
         Ok(())
     }
 
-    /// Drops every deployment and desired state for a Target an Agent leaves.
+    /// Drops every deployment and switched-on Preset for a Target an Agent leaves.
     ///
-    /// A Target no Agent uses any more is removed with its switched-on presets;
+    /// A Target no Agent uses any more is removed with its Preset state;
     /// one another Agent shares stays.
     pub fn forget_target(&self, target_id: &str) -> Result<()> {
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
-        delete_deployment_rows(&transaction, target_id, None)?;
+        delete_deployment_rows(&transaction, target_id)?;
         transaction.execute(
             "DELETE FROM deploy_targets
              WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM target_agents WHERE target_id = ?1)",
@@ -836,6 +998,18 @@ impl Store {
             [id],
         )?;
         Ok(())
+    }
+
+    /// Every marker left for one Deploy Target.
+    pub fn pending_deployments_for_target(
+        &self,
+        target_id: &str,
+    ) -> Result<Vec<PendingDeployment>> {
+        Ok(self
+            .pending_deployments(None)?
+            .into_iter()
+            .filter(|marker| marker.target_id == target_id)
+            .collect())
     }
 
     /// Every marker, or the ones left for one Agent.
@@ -1050,31 +1224,71 @@ fn delete_orphan_targets(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn delete_deployment_rows(
-    conn: &Connection,
-    target_id: &str,
-    skill_id: Option<&str>,
-) -> Result<()> {
-    match skill_id {
-        Some(skill_id) => {
-            conn.execute(
-                "DELETE FROM target_skills WHERE target_id = ?1 AND skill_id = ?2",
-                params![target_id, skill_id],
-            )?;
-            conn.execute(
-                "DELETE FROM deployments WHERE target_id = ?1 AND skill_id = ?2",
-                params![target_id, skill_id],
-            )?;
-        }
-        None => {
-            conn.execute(
-                "DELETE FROM target_skills WHERE target_id = ?1",
-                [target_id],
-            )?;
-            conn.execute("DELETE FROM deployments WHERE target_id = ?1", [target_id])?;
-        }
-    }
+fn delete_deployment_rows(conn: &Connection, target_id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM target_presets WHERE target_id = ?1",
+        [target_id],
+    )?;
+    conn.execute("DELETE FROM deployments WHERE target_id = ?1", [target_id])?;
     Ok(())
+}
+
+fn query_column(conn: &Connection, sql: &str, value: &str) -> Result<Vec<String>> {
+    let mut statement = conn.prepare(sql)?;
+    let rows = statement
+        .query_map([value], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(rows)
+}
+
+fn ensure_preset_exists(conn: &Connection, id: &str) -> Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM presets WHERE id = ?1)",
+        [id],
+        |row| row.get(0),
+    )?;
+    if exists {
+        Ok(())
+    } else {
+        Err(preset_not_found())
+    }
+}
+
+fn ensure_skill_exists(conn: &Connection, id: &str) -> Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM skills WHERE id = ?1)",
+        [id],
+        |row| row.get(0),
+    )?;
+    if exists {
+        Ok(())
+    } else {
+        Err(skill_not_found())
+    }
+}
+
+fn preset_not_found() -> AppError {
+    AppError::new(ErrorCode::NotFound, "preset was not found")
+}
+
+fn map_preset_name_conflict(error: rusqlite::Error) -> AppError {
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
+        return AppError::new(ErrorCode::Conflict, "preset name is already used")
+            .with_details(serde_json::json!({ "reason": "preset_name_taken" }));
+    }
+    error.into()
+}
+
+fn map_preset(row: &Row<'_>) -> rusqlite::Result<PresetRecord> {
+    Ok(PresetRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        name_key: row.get(2)?,
+        icon: row.get(3)?,
+        sort_order: row.get(4)?,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
+    })
 }
 
 fn agent_not_found() -> AppError {

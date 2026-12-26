@@ -24,6 +24,34 @@ export type UpdateCheckIntervalHours = (typeof UPDATE_CHECK_INTERVAL_OPTIONS)[nu
 
 export const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: UpdateCheckIntervalHours = 3;
 
+/** The smallest height the sidebar's Workspace section takes, in points. */
+export const SIDEBAR_WORKSPACE_MIN_HEIGHT = 64;
+
+/** The Workspace section's starting height, in points: five Agent rows. */
+export const DEFAULT_SIDEBAR_WORKSPACE_HEIGHT = 168;
+
+/** The smallest height the sidebar's Presets section takes, in points. */
+export const SIDEBAR_PRESETS_MIN_HEIGHT = 96;
+
+/** The Presets section's starting height, in points: its header, three Preset rows and the create button. */
+export const DEFAULT_SIDEBAR_PRESETS_HEIGHT = 184;
+
+/** Rounds the Workspace height and keeps it at or above its minimum. */
+export function normalizeSidebarWorkspaceHeight(value: number): number {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_SIDEBAR_WORKSPACE_HEIGHT;
+  }
+  return Math.max(SIDEBAR_WORKSPACE_MIN_HEIGHT, Math.round(value));
+}
+
+/** Rounds the Presets height and keeps it at or above its minimum. */
+export function normalizeSidebarPresetsHeight(value: number): number {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_SIDEBAR_PRESETS_HEIGHT;
+  }
+  return Math.max(SIDEBAR_PRESETS_MIN_HEIGHT, Math.round(value));
+}
+
 export function isUpdateCheckIntervalHours(value: number): value is UpdateCheckIntervalHours {
   return (UPDATE_CHECK_INTERVAL_OPTIONS as readonly number[]).includes(value);
 }
@@ -99,6 +127,12 @@ export function normalizeSettingsPatch(current: Settings, patch: SettingsPatch):
     auto_check_updates: patch.auto_check_updates ?? current.auto_check_updates,
     update_check_interval_hours: normalizeUpdateCheckInterval(
       patch.update_check_interval_hours ?? current.update_check_interval_hours,
+    ),
+    sidebar_workspace_height: normalizeSidebarWorkspaceHeight(
+      patch.sidebar_workspace_height ?? current.sidebar_workspace_height,
+    ),
+    sidebar_presets_height: normalizeSidebarPresetsHeight(
+      patch.sidebar_presets_height ?? current.sidebar_presets_height,
     ),
   };
   return {

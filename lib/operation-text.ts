@@ -10,6 +10,7 @@ const kindKeys: Record<Exclude<OperationKind, "install">, MessageKey> = {
   delete: "operation.kind.delete",
   rename: "operation.kind.rename",
   deploy: "operation.kind.deploy",
+  preset_sync: "operation.kind.preset_sync",
 };
 
 const phaseKeys: Record<string, MessageKey> = {
@@ -20,6 +21,7 @@ const phaseKeys: Record<string, MessageKey> = {
   renaming: "operation.phase.renaming",
   deleting: "operation.phase.deleting",
   checking: "operation.phase.checking",
+  deploying: "operation.phase.deploying",
 };
 
 const gitStepKeys: Record<string, MessageKey> = {
@@ -34,6 +36,9 @@ const gitStepKeys: Record<string, MessageKey> = {
 export function operationTitle(t: Translate, snapshot: OperationSnapshot): string {
   if (snapshot.kind === "install") {
     return snapshot.label?.name ?? t("operation.unnamed");
+  }
+  if (snapshot.kind === "preset_sync" && snapshot.label?.name) {
+    return `${t(kindKeys[snapshot.kind])} · ${snapshot.label.name}`;
   }
   return t(kindKeys[snapshot.kind]);
 }

@@ -8,6 +8,7 @@ import { AgentManagementPage } from "./pages/agent-management/AgentManagement";
 import { AgentsPage } from "./pages/agents/Agents";
 import { LibraryPage } from "./pages/library/Library";
 import { MarketplacePage } from "./pages/marketplace/Marketplace";
+import { PresetsPage } from "./pages/presets/Presets";
 import { SettingsPage } from "./pages/settings/Settings";
 import { Sidebar, type PageId } from "./shell/Sidebar";
 import { createAppStore } from "./store";
@@ -112,6 +113,9 @@ function App() {
               onManageAgents={() => openPage("agent-management")}
             />
           )}
+        </PageSlot>
+        <PageSlot page="presets" current={page()} visited={visited()}>
+          {() => <PresetsPage store={store} />}
         </PageSlot>
         <PageSlot page="agent-management" current={page()} visited={visited()}>
           {() => <AgentManagementPage store={store} />}

@@ -51,6 +51,19 @@ impl OperationContext {
         self.emit(OperationEvent::DeploymentChanged);
     }
 
+    /// A context whose deployment changes are reported by the caller once at the end.
+    pub fn without_deployment_changed(&self) -> Self {
+        let sink = self.sink.clone();
+        Self::new(
+            self.token.clone(),
+            Arc::new(move |event| {
+                if !matches!(event, OperationEvent::DeploymentChanged) {
+                    sink(event);
+                }
+            }),
+        )
+    }
+
     fn emit(&self, event: OperationEvent) {
         (self.sink)(event);
     }

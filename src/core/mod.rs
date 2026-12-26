@@ -14,6 +14,7 @@ pub mod model;
 pub mod naming;
 pub mod network;
 pub mod operations;
+pub mod presets;
 pub(crate) mod skill_path;
 pub mod sources;
 pub mod store;

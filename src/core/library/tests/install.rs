@@ -103,6 +103,7 @@ fn installs_with_a_suffix_and_reports_an_unmanaged_same_named_directory() {
     .unwrap();
 
     assert_eq!(outcome.unmanaged_copy.as_deref(), Some("demo"));
+    assert_eq!(outcome.skill.display_name, "demo-2");
     assert_eq!(outcome.skill.root_relpath, "demo-2");
     let orphan_content = fs::read_to_string(orphan.join("SKILL.md")).unwrap();
     assert!(orphan_content.contains("same"));
@@ -187,6 +188,7 @@ fn same_name_with_different_content_uses_a_numeric_suffix() {
     .unwrap()
     .skill;
 
+    assert_eq!(skill.display_name, "demo-2");
     assert_eq!(skill.root_relpath, "demo-2");
     assert!(
         repo.skill_path("demo-2")
@@ -213,6 +215,7 @@ fn an_untracked_existing_target_is_never_overwritten() {
     .unwrap();
 
     assert_eq!(outcome.unmanaged_copy.as_deref(), Some("demo"));
+    assert_eq!(outcome.skill.display_name, "demo-2");
     assert_eq!(outcome.skill.root_relpath, "demo-2");
     assert_eq!(
         fs::read_to_string(target.join("sentinel.txt")).unwrap(),

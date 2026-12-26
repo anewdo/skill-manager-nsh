@@ -65,23 +65,80 @@ pub fn set(
         .skill(request.skill_id)?
         .ok_or_else(|| AppError::new(ErrorCode::NotFound, "skill was not found"))?;
 
+    let placement = Placement {
+        agent_key: request.agent_key,
+        root: &root,
+        target: None,
+    };
     if request.enabled {
         let mode = request.mode.unwrap_or(store.settings()?.deploy_mode);
-        add(store, repo, request.agent_key, &root, &skill, mode, context)
+        add(store, repo, &placement, &skill, mode, context)
     } else {
-        remove(store, repo, request.agent_key, &root, &skill, context)
+        remove(store, repo, &placement, &skill, context)
+    }
+}
+
+/// Where one deployment write lands: an Agent's resolved root, and the Target
+/// when the caller already holds it.
+struct Placement<'a> {
+    agent_key: &'a str,
+    root: &'a Path,
+    target: Option<&'a DeployTargetRecord>,
+}
+
+/// Sets or retracts one Skill on a known Deploy Target, without resolving an Agent's path.
+pub fn set_on_target(
+    store: &Store,
+    repo: &CentralRepo,
+    target: &DeployTargetRecord,
+    skill_id: &str,
+    enabled: bool,
+    mode: Option<DeployMode>,
+    context: &OperationContext,
+) -> Result<DeploymentOutcome> {
+    let inspection = inspect_pending_for_target(store, repo, &target.id)?;
+    if inspection.paused {
+        return Err(AppError::new(
+            ErrorCode::Conflict,
+            "this target is paused until its unfinished deployment is checked",
+        )
+        .with_details(json!({
+            "reason": "deployment_paused",
+            "target": target.id,
+            "notes": inspection.notes,
+        })));
+    }
+
+    let agent_key = store
+        .target_agents(&target.id)?
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let skill = store
+        .skill(skill_id)?
+        .ok_or_else(|| AppError::new(ErrorCode::NotFound, "skill was not found"))?;
+    let placement = Placement {
+        agent_key: &agent_key,
+        root: Path::new(&target.root_path),
+        target: Some(target),
+    };
+    if enabled {
+        let mode = mode.unwrap_or(store.settings()?.deploy_mode);
+        add(store, repo, &placement, &skill, mode, context)
+    } else {
+        remove(store, repo, &placement, &skill, context)
     }
 }
 
 fn add(
     store: &Store,
     repo: &CentralRepo,
-    agent_key: &str,
-    root: &Path,
+    placement: &Placement<'_>,
     skill: &InstalledSkill,
     mode: DeployMode,
     context: &OperationContext,
 ) -> Result<DeploymentOutcome> {
+    let agent_key = placement.agent_key;
     let source = repo.skill_path(&skill.root_relpath)?;
     validate_source(&source)?;
 
@@ -94,14 +151,18 @@ fn add(
     }
 
     // Check everything before writing, including the Target row itself.
-    let existing = match target_for_root(store, root)? {
+    let existing = match placement.target {
         Some(target) => store.deployment_record(&target.id, &skill.id)?,
-        None => None,
+        None => match target_for_root(store, placement.root)? {
+            Some(target) => store.deployment_record(&target.id, &skill.id)?,
+            None => None,
+        },
     };
     let new_deployment = NewDeployment {
         store,
         agent_key,
-        root,
+        root: placement.root,
+        target: placement.target,
         skill_id: &skill.id,
         source: &source,
         dir_name: &dir_name,
@@ -138,6 +199,7 @@ struct NewDeployment<'a> {
     store: &'a Store,
     agent_key: &'a str,
     root: &'a Path,
+    target: Option<&'a DeployTargetRecord>,
     skill_id: &'a str,
     source: &'a Path,
     dir_name: &'a str,
@@ -148,7 +210,11 @@ fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOu
     let dir_key = paths::name_key(spec.dir_name);
     let final_path = spec.root.join(spec.dir_name);
 
-    if let Some(target) = target_for_root(spec.store, spec.root)?
+    let existing_target = match spec.target {
+        Some(target) => Some(target.clone()),
+        None => target_for_root(spec.store, spec.root)?,
+    };
+    if let Some(target) = existing_target
         && let Some(other) = spec
             .store
             .deployment_records_for_target(&target.id)?
@@ -193,7 +259,10 @@ fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOu
     }
 
     ensure_root(spec.root)?;
-    let target = spec.store.ensure_global_target(spec.agent_key, spec.root)?;
+    let target = match spec.target {
+        Some(target) => target.clone(),
+        None => spec.store.ensure_global_target(spec.agent_key, spec.root)?,
+    };
     let request = AddRequest {
         store: spec.store,
         agent_key: spec.agent_key,
@@ -365,16 +434,17 @@ fn add_copy(request: &AddRequest<'_>) -> Result<DeploymentOutcome> {
 fn remove(
     store: &Store,
     repo: &CentralRepo,
-    agent_key: &str,
-    root: &Path,
+    placement: &Placement<'_>,
     skill: &InstalledSkill,
     context: &OperationContext,
 ) -> Result<DeploymentOutcome> {
-    let target = match target_for_root(store, root)? {
-        Some(target) => target,
-        None => {
-            return Ok(unchanged(agent_key, &skill.id, None));
-        }
+    let agent_key = placement.agent_key;
+    let target = match placement.target {
+        Some(target) => Some(target.clone()),
+        None => target_for_root(store, placement.root)?,
+    };
+    let Some(target) = target else {
+        return Ok(unchanged(agent_key, &skill.id, None));
     };
     let record = match store.deployment_record(&target.id, &skill.id)? {
         Some(record) => record,
@@ -1089,8 +1159,29 @@ pub fn inspect_pending(
     repo: &CentralRepo,
     agent_key: &str,
 ) -> Result<PendingInspection> {
+    inspect_pending_markers(store, repo, store.pending_deployments(Some(agent_key))?)
+}
+
+/// Reads what unfinished deployments left for one Deploy Target.
+pub fn inspect_pending_for_target(
+    store: &Store,
+    repo: &CentralRepo,
+    target_id: &str,
+) -> Result<PendingInspection> {
+    inspect_pending_markers(
+        store,
+        repo,
+        store.pending_deployments_for_target(target_id)?,
+    )
+}
+
+fn inspect_pending_markers(
+    store: &Store,
+    repo: &CentralRepo,
+    markers: Vec<PendingDeployment>,
+) -> Result<PendingInspection> {
     let mut inspection = PendingInspection::default();
-    for marker in store.pending_deployments(Some(agent_key))? {
+    for marker in markers {
         if marker.recovery_failed {
             inspection.paused = true;
             inspection.notes.push(marker.final_path.clone());

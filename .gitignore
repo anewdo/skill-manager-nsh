@@ -11,3 +11,7 @@ temp/
 
 .scratch/
 .archify/
+.trae/
+.claude/
+.agent/
+

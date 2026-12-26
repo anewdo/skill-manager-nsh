@@ -29,6 +29,8 @@ function settings(overrides: Partial<Settings> = {}): Settings {
     deploy_mode: "link",
     auto_check_updates: true,
     update_check_interval_hours: 3,
+    sidebar_workspace_height: 168,
+    sidebar_presets_height: 184,
     ...overrides,
   };
 }

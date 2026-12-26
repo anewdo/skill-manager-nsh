@@ -61,7 +61,7 @@ _Avoid_: 重新安装、同步
 _Avoid_: 安装、更新
 
 **Preset**:
-由用户组织并命名的一组 Installed Skill。Preset 本身不部署任何东西，只在被某个 Deploy Target 启用时成为其 Desired State 的一部分。
+由用户组织并命名的一组 Installed Skill。Preset 在某个 Deploy Target 上启用后，切换其按钮会整体部署或撤回当前成员，已处于目标状态的 Deployment 会被跳过。
 _Avoid_: 场景、安装批次、标签
 
 **Agent**:
@@ -80,10 +80,6 @@ _Avoid_: 同步、安装
 一份复制 Deployment 上次成功部署时的完整目录内容状态，用于识别副本此后的文件增删、目录变化和内容修改。
 _Avoid_: Content Baseline、当前源内容
 
-**Desired State**:
-用户希望某个 Deploy Target 拥有的 Installed Skill 集合，等于其启用的 Preset 的成员与单独启用的 Skill 的并集。
-_Avoid_: 已部署列表、当前 Preset
-
-**Reconcile**:
-比较 Deploy Target 的 Desired State 与其 Deployment 及磁盘现状，并新增、移除或修复 Deployment 使二者一致。Reconcile 不触碰不属于应用的文件。
-_Avoid_: 同步、应用 Preset
+**Preset Activation**:
+某个 Preset 在某个 Deploy Target 上处于启用状态的记录，决定 Agent 页 Preset 按钮的显示状态。切换时按该 Target 当前的 Deployment 记录批量部署或撤回成员。
+_Avoid_: Desired State、同步

@@ -11,7 +11,8 @@ export type OperationKind =
   | "apply_update"
   | "delete"
   | "rename"
-  | "deploy";
+  | "deploy"
+  | "preset_sync";
 export type Language = "zh_cn" | "en";
 export type Theme = "light" | "dark" | "system";
 export type ProxyMode = "system" | "none" | "custom";
@@ -270,6 +271,10 @@ export interface Settings {
   auto_check_updates: boolean;
   /** How often each remote Skill is checked, in hours. */
   update_check_interval_hours: number;
+  /** The height the sidebar's Workspace section asks for, in points. */
+  sidebar_workspace_height: number;
+  /** The height the sidebar's Presets section asks for, in points. */
+  sidebar_presets_height: number;
 }
 
 export interface SettingsPatch {
@@ -283,6 +288,8 @@ export interface SettingsPatch {
   deploy_mode?: DeployMode;
   auto_check_updates?: boolean;
   update_check_interval_hours?: number;
+  sidebar_workspace_height?: number;
+  sidebar_presets_height?: number;
 }
 
 /** A remote Skill download held by the native layer until released. */
@@ -699,4 +706,50 @@ export interface DeploymentAgent {
 export interface SkillDeploymentSummary {
   skill_id: string;
   agents: DeploymentAgent[];
+}
+
+/** One Deploy Target a Preset is switched on for. */
+export interface PresetTarget {
+  id: string;
+  scope: "global" | "project";
+  root_path: string;
+  project_path: string | null;
+  agent_keys: string[];
+}
+
+/** One Preset with its members and the Deploy Targets it is switched on for. */
+export interface Preset {
+  id: string;
+  name: string;
+  skill_ids: string[];
+  enabled_targets: PresetTarget[];
+  created_at: number;
+  updated_at: number;
+}
+
+/** One Skill a Preset sync could not deploy or retract. */
+export interface PresetSkillFailure {
+  agent_key: string;
+  skill_id: string;
+  skill_name: string;
+  error: AppError;
+}
+
+export interface PresetSyncOutcome {
+  preset_id: string;
+  skill_id: string;
+  included: boolean;
+  member_changed: boolean;
+  changed: number;
+  skipped: number;
+  failures: PresetSkillFailure[];
+}
+
+export interface PresetDeploymentOutcome {
+  preset_id: string;
+  agent_key: string;
+  enabled: boolean;
+  changed: number;
+  skipped: number;
+  failures: PresetSkillFailure[];
 }

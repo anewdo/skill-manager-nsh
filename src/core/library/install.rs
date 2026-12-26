@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::common::{
     cleanup_parent_directories, create_parent_directories, deployed_error, ensure_target_missing,
-    target_conflict,
+    last_component, target_conflict,
 };
 use crate::core::agents::common::is_link;
 use crate::core::agents::paths as agent_paths;
@@ -229,7 +229,7 @@ pub(crate) fn commit_prepared(
     let now = Utc::now().timestamp_millis();
     let skill = InstalledSkill {
         id: Uuid::new_v4().to_string(),
-        display_name: downloaded.metadata.name.clone(),
+        display_name: last_component(&relative_root).to_owned(),
         root_relpath: relative_root,
         root_key: final_root_key,
         source,
@@ -559,7 +559,7 @@ fn new_installed_skill(
     let now = Utc::now().timestamp_millis();
     InstalledSkill {
         id: Uuid::new_v4().to_string(),
-        display_name: downloaded.metadata.name.clone(),
+        display_name: last_component(&relative_root).to_owned(),
         root_relpath: relative_root,
         root_key: display_root_key,
         source,

@@ -121,20 +121,14 @@ fn create_schema(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX idx_preset_skills_skill ON preset_skills(skill_id);
 
-        -- Desired state: presets and single skills switched on for a target.
+        -- Presets switched on for a Target. This is the Preset button's own
+        -- state; deployments record what the batch actions actually placed.
         CREATE TABLE target_presets (
             target_id TEXT NOT NULL REFERENCES deploy_targets(id) ON DELETE CASCADE,
             preset_id TEXT NOT NULL REFERENCES presets(id) ON DELETE CASCADE,
             PRIMARY KEY (target_id, preset_id)
         );
         CREATE INDEX idx_target_presets_preset ON target_presets(preset_id);
-
-        CREATE TABLE target_skills (
-            target_id TEXT NOT NULL REFERENCES deploy_targets(id) ON DELETE CASCADE,
-            skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
-            PRIMARY KEY (target_id, skill_id)
-        );
-        CREATE INDEX idx_target_skills_skill ON target_skills(skill_id);
 
         -- Actual state: what the app placed in a target. A row records past
         -- intent, never proof of what is on disk now, so it has no cascade:

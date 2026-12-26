@@ -12,6 +12,7 @@ import { normalizeSettingsPatch, normalizeUpdateCheckInterval } from "../lib/set
 import { checkUpdates } from "../lib/update";
 import { translate, type MessageKey, type MessageParams } from "../i18n";
 import { reconcileSelection } from "./agents";
+import { reconcilePresetSelection } from "./presets";
 import type {
   AgentDraft,
   AgentPatch,
@@ -22,6 +23,7 @@ import type {
   InstallResult,
   OperationLabel,
   OperationSnapshot,
+  Preset,
   ReleaseFailure,
   Settings,
   SettingsPatch,
@@ -53,6 +55,11 @@ export interface AppStore {
   readonly agentsError: Signal<AppError | null>;
   /** Which Agents each Skill is recorded as deployed to, by Skill id. */
   readonly deployments: Signal<Readonly<Record<string, DeploymentAgent[]>>>;
+  /** Every Preset with its members and enabled Agents. */
+  readonly presets: Signal<Preset[]>;
+  /** The Preset shown by the Presets page; null when there is none. */
+  readonly selectedPresetId: Signal<string | null>;
+  readonly presetsCollapsed: Signal<boolean>;
   /** The Agent shown by the Agents page; null when every Agent is hidden. */
   readonly selectedAgentKey: Signal<string | null>;
   readonly agentsCollapsed: Signal<boolean>;
@@ -70,6 +77,14 @@ export interface AppStore {
   refreshSkills(): Promise<void>;
   refreshDescriptions(): Promise<void>;
   refreshAgents(): Promise<void>;
+  refreshPresets(): Promise<void>;
+  createPreset(name: string): Promise<Preset>;
+  renamePreset(id: string, name: string): Promise<Preset>;
+  deletePreset(id: string): Promise<void>;
+  selectPreset(id: string): void;
+  setPresetsCollapsed(collapsed: boolean): void;
+  /** Keeps the heights the user dragged the sidebar's Workspace and Presets sections to. */
+  setSidebarSectionHeights(workspaceHeight: number, presetsHeight: number): Promise<void>;
   setAgentVisible(key: string, visible: boolean): Promise<void>;
   /** Saves the order the Agents were dragged into; the sidebar follows it. */
   setAgentOrder(keys: string[]): Promise<void>;
@@ -108,6 +123,9 @@ export function createAppStore(): AppStore {
   const agents = signal<AgentSummary[]>([]);
   const agentsError = signal<AppError | null>(null);
   const deployments = signal<Readonly<Record<string, DeploymentAgent[]>>>({});
+  const presets = signal<Preset[]>([]);
+  const selectedPresetId = signal<string | null>(null);
+  const presetsCollapsed = signal(false);
   const selectedAgentKey = signal<string | null>(null);
   const agentsCollapsed = signal(false);
   const agentVisibilityPending = signal<ReadonlySet<string>>(new Set());
@@ -124,6 +142,7 @@ export function createAppStore(): AppStore {
       void refreshSkills();
       void refreshDescriptions();
       void refreshDeployments();
+      void refreshPresets();
     },
     onDeploymentChanged: () => {
       void refreshAgents().then(refreshDeployments);
@@ -152,6 +171,7 @@ export function createAppStore(): AppStore {
   let started = false;
   let skillsRequest = 0;
   let skillsRefreshing: Promise<void> = Promise.resolve();
+  let presetsRequest = 0;
   let agentsRequest = 0;
   let settingsQueue: Promise<unknown> = Promise.resolve();
   let settingsReady: Promise<void> | null = null;
@@ -203,6 +223,62 @@ export function createAppStore(): AppStore {
       descriptions.set(bySkill);
     } catch {
       // The library still reads without descriptions; the next change retries.
+    }
+  }
+
+  async function refreshPresets(): Promise<void> {
+    const request = ++presetsRequest;
+    try {
+      const list = await api.listPresets();
+      if (request !== presetsRequest) {
+        return;
+      }
+      presets.set(list);
+      selectedPresetId.set(reconcilePresetSelection(list, selectedPresetId()));
+    } catch {
+      // The sidebar still reads without presets; the next change retries.
+    }
+  }
+
+  async function createPreset(name: string): Promise<Preset> {
+    const created = await queue.runWithWriteLock(() => api.createPreset(name));
+    await refreshPresets();
+    selectedPresetId.set(created.id);
+    return created;
+  }
+
+  async function renamePreset(id: string, name: string): Promise<Preset> {
+    const updated = await queue.runWithWriteLock(() => api.renamePreset(id, name));
+    await refreshPresets();
+    return updated;
+  }
+
+  async function deletePreset(id: string): Promise<void> {
+    await queue.runWithWriteLock(() => api.deletePreset(id));
+    await refreshPresets();
+  }
+
+  function selectPreset(id: string): void {
+    if (presets().some((preset) => preset.id === id)) {
+      selectedPresetId.set(id);
+    }
+  }
+
+  function setPresetsCollapsed(collapsed: boolean): void {
+    presetsCollapsed.set(collapsed);
+  }
+
+  async function setSidebarSectionHeights(
+    workspaceHeight: number,
+    presetsHeight: number,
+  ): Promise<void> {
+    try {
+      await saveSettings({
+        sidebar_workspace_height: workspaceHeight,
+        sidebar_presets_height: presetsHeight,
+      });
+    } catch (error) {
+      notifyFailure("settings.saveFailed", error);
     }
   }
 
@@ -332,12 +408,14 @@ export function createAppStore(): AppStore {
   async function createAgent(draft: AgentDraft): Promise<void> {
     await queue.runWithWriteLock(() => api.createAgent(draft));
     await refreshAgents();
+    await refreshPresets();
   }
 
   async function updateAgent(key: string, patch: AgentPatch): Promise<void> {
     const result = await queue.runWithWriteLock(() => api.updateAgent(key, patch));
     await refreshAgents();
     await refreshDeployments();
+    await refreshPresets();
     reportReleaseFailures(result.warnings);
   }
 
@@ -345,6 +423,7 @@ export function createAppStore(): AppStore {
     const result = await queue.runWithWriteLock(() => api.deleteAgent(key));
     await refreshAgents();
     await refreshDeployments();
+    await refreshPresets();
     reportReleaseFailures(result.warnings);
   }
 
@@ -406,6 +485,7 @@ export function createAppStore(): AppStore {
     void refreshDescriptions();
     void refreshAgents();
     void refreshDeployments();
+    void refreshPresets();
     autoUpdates?.start(Promise.all([settingsLoaded, skillsLoaded]).then(() => undefined));
   }
 
@@ -538,6 +618,9 @@ export function createAppStore(): AppStore {
     agents,
     agentsError,
     deployments,
+    presets,
+    selectedPresetId,
+    presetsCollapsed,
     selectedAgentKey,
     agentsCollapsed,
     agentVisibilityPending,
@@ -551,6 +634,13 @@ export function createAppStore(): AppStore {
     refreshSkills,
     refreshDescriptions,
     refreshAgents,
+    refreshPresets,
+    createPreset,
+    renamePreset,
+    deletePreset,
+    selectPreset,
+    setPresetsCollapsed,
+    setSidebarSectionHeights,
     setAgentVisible,
     setAgentOrder,
     setAllAgentsVisible,

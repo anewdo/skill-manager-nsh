@@ -26,6 +26,9 @@ import type {
   OperationProgress,
   PathInfo,
   PendingInspection,
+  Preset,
+  PresetDeploymentOutcome,
+  PresetSyncOutcome,
   ResolvedLocalPath,
   Settings,
   SkillDeploymentPair,
@@ -172,6 +175,26 @@ interface NativeModules {
       onEvent: OperationEventCallback,
     ): Promise<unknown>;
   };
+  PresetsNative: {
+    list(): Promise<unknown>;
+    create(name: string): Promise<unknown>;
+    rename(id: string, name: string): Promise<unknown>;
+    delete(id: string): Promise<unknown>;
+    setPresetSkill(
+      presetId: string,
+      skillId: string,
+      included: boolean,
+      taskId: string,
+      onEvent: OperationEventCallback,
+    ): Promise<unknown>;
+    setPresetDeployment(
+      agentKey: string,
+      presetId: string,
+      enabled: boolean,
+      taskId: string,
+      onEvent: OperationEventCallback,
+    ): Promise<unknown>;
+  };
   GitNative: {
     discover(input: string, taskId: string): Promise<unknown>;
     validateRoots(
@@ -233,6 +256,7 @@ const {
   DialogNative,
   LibraryNative,
   GitNative,
+  PresetsNative,
 } = nativeModule<NativeModules>("skills-manager-nsh/native");
 
 /** Fetches a URL with the app's proxy settings and returns its UTF-8 body. */
@@ -705,4 +729,52 @@ export async function testConnectivity(): Promise<ConnectivityCheck[]> {
 
 export async function dataDirectory(): Promise<string> {
   return await AppNative.dataDirectory() as string;
+}
+
+export async function listPresets(): Promise<Preset[]> {
+  return await PresetsNative.list() as Preset[];
+}
+
+export async function createPreset(name: string): Promise<Preset> {
+  return await PresetsNative.create(name) as Preset;
+}
+
+export async function renamePreset(id: string, name: string): Promise<Preset> {
+  return await PresetsNative.rename(id, name) as Preset;
+}
+
+export async function deletePreset(id: string): Promise<void> {
+  await PresetsNative.delete(id);
+}
+
+export async function setPresetSkill(
+  presetId: string,
+  skillId: string,
+  included: boolean,
+  taskId: string,
+  onEvent: OperationEventCallback,
+): Promise<PresetSyncOutcome> {
+  return await PresetsNative.setPresetSkill(
+    presetId,
+    skillId,
+    included,
+    taskId,
+    onEvent,
+  ) as PresetSyncOutcome;
+}
+
+export async function setPresetDeployment(
+  agentKey: string,
+  presetId: string,
+  enabled: boolean,
+  taskId: string,
+  onEvent: OperationEventCallback,
+): Promise<PresetDeploymentOutcome> {
+  return await PresetsNative.setPresetDeployment(
+    agentKey,
+    presetId,
+    enabled,
+    taskId,
+    onEvent,
+  ) as PresetDeploymentOutcome;
 }
