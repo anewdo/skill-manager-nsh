@@ -1,22 +1,54 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 use super::error::{AppError, Result};
+
+type AppDirs = (PathBuf, PathBuf);
+
+static APP_DIRS: OnceLock<AppDirs> = OnceLock::new();
+
+/// Resolves the app's data and cache directories from NSH's engine context.
+/// Native calls that hand work to a blocking thread must call this on the
+/// engine thread first, since NSH's ambient directories are thread-local.
+pub fn capture_app_dirs() -> Result<()> {
+    if APP_DIRS.get().is_some() {
+        return Ok(());
+    }
+    // Hosts without a per-app directory (such as the headless test runner) keep
+    // the desktop app's own home directory fallback.
+    let data_dir = nsh_core::data_dir()
+        .or_else(|| dirs::home_dir().map(|home| home.join(".skills-manager-nsh")))
+        .ok_or_else(|| AppError::internal("cannot determine the app data directory"))?;
+    let cache_dir = nsh_core::cache_dir().unwrap_or_else(|| data_dir.join("cache"));
+    let _ = APP_DIRS.set((data_dir, cache_dir));
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct CentralRepo {
     root: PathBuf,
+    cache_root: PathBuf,
 }
 
 impl CentralRepo {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        let root = root.into();
+        let cache_root = root.join("cache");
+        Self { root, cache_root }
     }
 
     pub fn default_location() -> Result<Self> {
-        let home = dirs::home_dir()
-            .ok_or_else(|| AppError::internal("cannot determine the user home directory"))?;
-        Ok(Self::new(home.join(".skills-manager-nsh")))
+        capture_app_dirs()?;
+        let Some((root, cache_root)) = APP_DIRS.get() else {
+            return Err(AppError::internal(
+                "cannot determine the app data directory",
+            ));
+        };
+        Ok(Self {
+            root: root.clone(),
+            cache_root: cache_root.clone(),
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -32,11 +64,11 @@ impl CentralRepo {
     }
 
     pub fn git_cache_dir(&self) -> PathBuf {
-        self.root.join("cache").join("git")
+        self.cache_root.join("git")
     }
 
     pub fn market_cache_dir(&self) -> PathBuf {
-        self.root.join("cache").join("market")
+        self.cache_root.join("market")
     }
 
     pub fn staging_dir(&self) -> PathBuf {

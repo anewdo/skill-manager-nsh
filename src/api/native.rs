@@ -6,7 +6,7 @@ use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 
 use crate::core::agents::paths;
-use crate::core::central_repo::CentralRepo;
+use crate::core::central_repo::{CentralRepo, capture_app_dirs};
 use crate::core::deploy::service as deploy_service;
 use crate::core::error::{AppError, Result};
 use crate::core::model::{DeployMode, OperationProgress};
@@ -117,6 +117,7 @@ pub(crate) async fn run_on_blocking_pool<T>(
 where
     T: Serialize + Send + 'static,
 {
+    capture_app_dirs().map_err(js_error)?;
     let token = tasks::token(&task_id).map_err(js_error)?;
     let sink: OperationEventSink = Arc::new(|_| {});
     let context = OperationContext::new(token, sink);
@@ -127,6 +128,7 @@ fn spawn_worker_thread<T: Serialize + Send + 'static>(
     task_id: String,
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
 ) -> Result<WorkerChannel<T>> {
+    capture_app_dirs()?;
     let token = tasks::token(&task_id)?;
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<WorkerMessage<T>>();
     let sink_sender = sender.clone();
@@ -263,6 +265,7 @@ pub(crate) async fn run_blocking<T>(
 where
     T: Send + 'static,
 {
+    capture_app_dirs().map_err(js_error)?;
     blocking(work)
         .await
         .map_err(|error| js_error(AppError::internal(format!("blocking task failed: {error}"))))?

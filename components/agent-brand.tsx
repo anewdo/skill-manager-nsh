@@ -1,15 +1,15 @@
 import { Image, View } from "nsh";
 import type { ImageAsset } from "nsh";
 
-import antigravity from "../public/agents/antigravity.svg";
-import claudeCode from "../public/agents/claude-code.svg";
-import codex from "../public/agents/codex.svg";
-import cursor from "../public/agents/cursor.svg";
-import deepseekHarness from "../public/agents/deepseek-harness.svg";
-import geminiCli from "../public/agents/gemini-cli.svg";
-import pi from "../public/agents/pi.svg";
-import qoder from "../public/agents/qoder.svg";
-import trae from "../public/agents/trae.svg";
+import antigravity from "../assets/agents/antigravity.svg";
+import claudeCode from "../assets/agents/claude-code.svg";
+import codex from "../assets/agents/codex.svg";
+import cursor from "../assets/agents/cursor.svg";
+import deepseekHarness from "../assets/agents/deepseek-harness.svg";
+import geminiCli from "../assets/agents/gemini-cli.svg";
+import pi from "../assets/agents/pi.svg";
+import qoder from "../assets/agents/qoder.svg";
+import trae from "../assets/agents/trae.svg";
 import { Icon } from "./icon";
 
 const BRANDS: Record<string, ImageAsset> = {

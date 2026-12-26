@@ -35,9 +35,8 @@ src/core/sources/          # common.rs：来源共用类型与下载入口；Git
 
 - Rust 的 `mod.rs` 只声明模块；共享类型、常量和函数放在 `common.rs` 或 `shared.rs`，调用方直接引用具体职责模块。
 - 以本机安装的 nsh 版本为准，`nsh.json` 的 `"nsh"` 声明项目要求的最低版本
-- 查询 nsh API 或行为时，先读 `docs/NSH-DOCS-LOOKUP.md`；优先 Context7 `/longbridge/nsh`，每项最多 4 次查询，不臆造 API 或文档地址
+- 查询 nsh API 或行为时，先读 `docs/NSH-DOCS-LOOKUP.md`
 - 原生服务通过 `#[module]` 注册；Rust snake\_case 方法会生成 TypeScript camelCase 名称
-- 修改原生接口后同步更新 `lib/api.ts` 和 `lib/types.ts`，运行 `nsh check` 并核对生成声明；`.nsh/types/` 不手工编辑
 - async 原生方法映射为 Promise。只读长任务使用 `nsh_core::prelude::blocking`；TSX 队列负责队列调度与写锁，原生写原语按所属任务的取消令牌执行。
 - Git、HTTP、哈希、ZIP 和批量文件 IO 不得占用 UI 引擎线程；操作事件使用 `Callback<JsonValue>.post(...)`。
 - 原生错误保留 `code`、`message`、`retryable` 和可选 `details`，前端通过字段处理，不解析错误字符串。

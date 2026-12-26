@@ -1,5 +1,17 @@
-import { nativeModule } from "nsh";
 import { randomUUID } from "crypto";
+import {
+  AgentsNative,
+  AppNative,
+  DialogNative,
+  FsNative,
+  GitNative,
+  HttpNative,
+  LibraryNative,
+  PresetsNative,
+  SourcesNative,
+  StoreNative,
+  TasksNative,
+} from "skills-manager-nsh/native";
 import type {
   AgentAdapter,
   AgentDeleteResult,
@@ -48,216 +60,10 @@ import type {
 
 type OperationEventCallback = (event: OperationEvent) => void;
 
-interface NativeModules {
-  AppNative: {
-    cancelTask(id: string): void;
-    setSkillDeployment(
-      agentKey: string,
-      skillId: string,
-      enabled: boolean,
-      mode: DeployMode,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    dataDirectory(): Promise<unknown>;
-  };
-  HttpNative: {
-    request(url: string, timeoutMs: number, maxBytes: number): Promise<string>;
-    testConnectivity(): Promise<unknown>;
-  };
-  SourcesNative: {
-    canonicalize(source: unknown): Promise<unknown>;
-    download(
-      source: unknown,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    releaseDownloadedSource(id: string): Promise<void>;
-  };
-  FsNative: {
-    inspectPaths(paths: string[]): Promise<unknown>;
-    readTextFile(path: string, maxBytes: number): Promise<string>;
-    contentSummary(path: string): Promise<unknown>;
-    resolveLocalPath(input: string): Promise<unknown>;
-    scanSkillDirectory(path: string, maxEntries: number): Promise<unknown>;
-    scanSkillCandidates(root: string): Promise<unknown>;
-    extractZip(path: string, oldDigest: string | null): Promise<unknown>;
-    stageSkill(sourceRoot: string, metadata: unknown, taskId: string): Promise<unknown>;
-    releaseStagedSkill(id: string): Promise<void>;
-    releaseArchive(id: string): Promise<void>;
-  };
-  StoreNative: {
-    skills(): Promise<unknown>;
-    skill(id: string): Promise<unknown>;
-    updateSkillLocalState(
-      id: string,
-      currentHash: string | null,
-      localState: LocalState,
-      updatedAt: number,
-    ): Promise<unknown>;
-    gitVerification(id: string): Promise<unknown>;
-    updateUpdateCheck(
-      id: string,
-      expected: { baseline_hash: string | null; source_key: string | null },
-      remoteRevision: string | null,
-      updateState: UpdateState,
-      checkedAt: number,
-      lastError: string | null,
-      verification: GitVerification | null,
-    ): Promise<unknown>;
-    deploymentPairs(): Promise<unknown>;
-    agentRecords(): Promise<unknown>;
-    deploymentsForRoot(root: string): Promise<unknown>;
-    getSettings(): Promise<unknown>;
-    saveSettings(settings: unknown): Promise<unknown>;
-  };
-  AgentsNative: {
-    adapters(): Promise<unknown>;
-    inspectPending(agentKeys: string[]): Promise<unknown>;
-    chooseDirectory(): Promise<unknown>;
-    create(draft: unknown): Promise<unknown>;
-    update(agentKey: string, patch: unknown): Promise<unknown>;
-    delete(agentKey: string): Promise<unknown>;
-  };
-  TasksNative: {
-    register(id: string): Promise<void>;
-    unregister(id: string): Promise<void>;
-    shutdown(): Promise<void>;
-  };
-  DialogNative: {
-    choosePaths(kind: string): Promise<unknown>;
-  };
-  LibraryNative: {
-    validateInstallSource(
-      source: unknown,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    commitPrepared(
-      handleId: string,
-      source: unknown,
-      progress: OperationProgress,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    commitTakeover(
-      handleId: string,
-      origin: TakeoverOrigin,
-      progress: OperationProgress,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    renameSkill(
-      id: string,
-      newName: string,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    deleteSkill(
-      id: string,
-      confirmModified: boolean,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    validateUpdate(
-      id: string,
-      conflictPolicy: UpdateConflictPolicy,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    commitUpdate(
-      handleId: string,
-      id: string,
-      expectedRootRelpath: string,
-      conflictPolicy: UpdateConflictPolicy,
-      progress: OperationProgress,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-  };
-  PresetsNative: {
-    list(): Promise<unknown>;
-    create(name: string): Promise<unknown>;
-    rename(id: string, name: string): Promise<unknown>;
-    delete(id: string): Promise<unknown>;
-    setPresetSkill(
-      presetId: string,
-      skillId: string,
-      included: boolean,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    setPresetDeployment(
-      agentKey: string,
-      presetId: string,
-      enabled: boolean,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-  };
-  GitNative: {
-    discover(input: string, taskId: string): Promise<unknown>;
-    validateRoots(
-      snapshotId: string,
-      roots: string[],
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    materialize(
-      snapshotId: string,
-      roots: string[],
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    stageSkill(
-      snapshotId: string,
-      root: string,
-      metadata: SkillMetadata,
-      taskId: string,
-    ): Promise<unknown>;
-    resolveTarget(
-      url: string,
-      gitRef: string | null,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    fetchSnapshot(
-      url: string,
-      reference: string,
-      revision: string,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    inspectSnapshotSkill(
-      snapshotId: string,
-      source: SkillSource,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    stageSnapshotSkill(
-      snapshotId: string,
-      root: string,
-      taskId: string,
-      onEvent: OperationEventCallback,
-    ): Promise<unknown>;
-    releaseSnapshotDownload(id: string): Promise<void>;
-    releaseGitSnapshot(snapshotId: string): Promise<void>;
-  };
+/** Adapts the app's typed operation event handler to the generated native callback signature. */
+function nativeEventCallback(onEvent: OperationEventCallback): (value: unknown) => void {
+  return (value) => onEvent(value as OperationEvent);
 }
-
-const {
-  AppNative,
-  HttpNative,
-  SourcesNative,
-  FsNative,
-  StoreNative,
-  AgentsNative,
-  TasksNative,
-  DialogNative,
-  LibraryNative,
-  GitNative,
-  PresetsNative,
-} = nativeModule<NativeModules>("skills-manager-nsh/native");
 
 /** Fetches a URL with the app's proxy settings and returns its UTF-8 body. */
 export async function httpRequest(
@@ -344,7 +150,7 @@ export async function validateInstallSource(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<SkillSource> {
-  return await LibraryNative.validateInstallSource(source, taskId, onEvent) as SkillSource;
+  return await LibraryNative.validateInstallSource(source, taskId, nativeEventCallback(onEvent)) as SkillSource;
 }
 
 /** Commits one staged skill into the library under the write lock. */
@@ -360,7 +166,7 @@ export async function commitPrepared(
     source,
     progress,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as CommitOutcome;
 }
 
@@ -377,7 +183,7 @@ export async function commitTakeover(
     origin,
     progress,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as CommitOutcome;
 }
 
@@ -387,7 +193,7 @@ export async function renameSkill(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<InstalledSkill> {
-  return await LibraryNative.renameSkill(id, newName, taskId, onEvent) as InstalledSkill;
+  return await LibraryNative.renameSkill(id, newName, taskId, nativeEventCallback(onEvent)) as InstalledSkill;
 }
 
 /** Deletes one Skill atomically, retracting deployments first when needed. */
@@ -401,7 +207,7 @@ export async function deleteSkill(
     id,
     confirmModified,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as DeletedItem;
 }
 
@@ -416,7 +222,7 @@ export async function validateUpdate(
     id,
     conflictPolicy,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as ValidatedUpdate;
 }
 
@@ -437,7 +243,7 @@ export async function commitUpdate(
     conflictPolicy,
     progress,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as InstalledSkill;
 }
 
@@ -456,7 +262,7 @@ export async function validateUrlRoots(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<UrlRootValidation[]> {
-  return await GitNative.validateRoots(snapshotId, roots, taskId, onEvent) as UrlRootValidation[];
+  return await GitNative.validateRoots(snapshotId, roots, taskId, nativeEventCallback(onEvent)) as UrlRootValidation[];
 }
 
 /** Materializes selected snapshot paths in the shared checkout. */
@@ -466,7 +272,7 @@ export async function materializeUrlRoots(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<void> {
-  await GitNative.materialize(snapshotId, roots, taskId, onEvent);
+  await GitNative.materialize(snapshotId, roots, taskId, nativeEventCallback(onEvent));
 }
 
 /** Stages one snapshot path with its revision and Git identity attached. */
@@ -490,7 +296,7 @@ export async function resolveGitTarget(
     url,
     gitRef,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as GitRemoteTarget;
 }
 
@@ -507,7 +313,7 @@ export async function fetchGitSnapshot(
     reference,
     revision,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as GitSnapshot;
 }
 
@@ -522,7 +328,7 @@ export async function inspectSnapshotSkill(
     snapshotId,
     source,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as SnapshotSkill;
 }
 
@@ -537,7 +343,7 @@ export async function stageSnapshotSkill(
     snapshotId,
     root,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as SnapshotDownload;
 }
 
@@ -557,7 +363,7 @@ export async function downloadSource(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<DownloadedSource> {
-  return await SourcesNative.download(source, taskId, onEvent) as DownloadedSource;
+  return await SourcesNative.download(source, taskId, nativeEventCallback(onEvent)) as DownloadedSource;
 }
 
 /** Downloads a remote Skill source outside any operation queue, for previews. */
@@ -719,7 +525,7 @@ export async function setSkillDeployment(
     enabled,
     mode,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as DeploymentOutcome;
 }
 
@@ -759,7 +565,7 @@ export async function setPresetSkill(
     skillId,
     included,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as PresetSyncOutcome;
 }
 
@@ -775,6 +581,6 @@ export async function setPresetDeployment(
     presetId,
     enabled,
     taskId,
-    onEvent,
+    nativeEventCallback(onEvent),
   ) as PresetDeploymentOutcome;
 }

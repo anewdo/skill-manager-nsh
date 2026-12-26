@@ -6,6 +6,7 @@
   "nsh": ">=0.11.0",
   "rust": ".",
   "theme": "theme.json",
+  "dataDir": "${homeDir}/.skills-manager-nsh",
   "logDir": "${homeDir}/.skills-manager-nsh/logs",
   "tailwind": {
     "ease": {
