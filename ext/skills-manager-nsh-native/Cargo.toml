@@ -1,5 +1,5 @@
 [package]
-name = "skills-manager-nsh"
+name = "skills-manager-nsh-native"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"

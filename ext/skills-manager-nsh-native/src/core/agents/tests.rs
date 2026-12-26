@@ -14,12 +14,7 @@ use crate::core::store::Store;
 use crate::core::test_support::TempDir;
 
 fn context() -> (TempDir, CentralRepo, Store, std::path::PathBuf) {
-    let base = std::env::current_dir()
-        .unwrap()
-        .join("temp")
-        .join("agents-tests");
-    fs::create_dir_all(&base).unwrap();
-    let temp = TempDir::in_dir(&base, "agents-");
+    let temp = TempDir::new();
     let repo = CentralRepo::new(temp.path().join("data"));
     repo.ensure().unwrap();
     let store = Store::open(&repo).unwrap();

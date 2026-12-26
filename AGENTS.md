@@ -7,7 +7,7 @@
 ## 技术栈
 
 - nsh / nsh-core `0.11.0`
-- Rust 2024；`src/api/` 负责 nsh 接口边界，`src/core/` 负责可测试的领域与基础设施逻辑。
+- Rust 2024；`ext/skills-manager-nsh-native/src/api/` 负责 nsh 接口边界，`ext/skills-manager-nsh-native/src/core/` 负责可测试的领域与基础设施逻辑。
 - SQLite（rusqlite）、serde / serde\_json、reqwest、Git CLI、SHA-256、ZIP、tokio mpsc。
 
 ## 项目结构
@@ -15,19 +15,21 @@
 ```text
 App.tsx                    # nsh UI 入口（外壳、页面保活）
 theme.json                 # 设计令牌：Light / Dark 两套颜色与圆角，nsh.json 的 "theme" 指向它
-store/                     # index.ts（应用状态与操作跟踪）、downloads.ts（下载队列）、toasts.ts
-shell/                     # 侧边栏导航与全局任务指示
-lib/                       # api.ts（原生 API 封装）、types.ts（前端 DTO）、errors.ts、format.ts、operation-text.ts
-i18n/                      # zh_CN.ts / en.ts 文案表与 index.ts（translate、MessageKey）
-components/ui/             # 基础组件（按钮、输入、分段筛选、对话框、列表行、卡片、空状态、徽标、Toast）
-components/icon.tsx        # 图标集，规范见 docs/icon-usage.md
-pages/<page>/              # 技能库、市场、设置：<Page>.tsx（视图）、controller.ts（状态与动作）、model.ts（纯函数）、components/
-nsh.json                   # mixed 工程配置，rust = "."
-Cargo.toml                 # Rust crate 配置
-src/lib.rs                 # native_module 注册；无 src/main.rs
-src/api/                   # native.rs：AppNative、JsError、blocking、Callback
-src/core/                  # 模型、Store、路径、取消令牌（tasks.rs）；library/、local_import/ 按职责拆分
-src/core/sources/          # common.rs：来源共用类型与下载入口；GitHub、well-known、skills.sh、预览
+nsh.json                   # mixed 工程配置，dependencies 指向 ext/ 下的原生 crate
+assets/                    # 被 TSX 导入的图片资源
+src/store/                 # index.ts（应用状态与操作跟踪）、downloads.ts（下载队列）、toasts.ts
+src/shell/                 # 侧边栏导航与全局任务指示
+src/lib/                   # api.ts（原生 API 封装）、types.ts（前端 DTO）、errors.ts、format.ts、operation-text.ts
+src/i18n/                  # zh_CN.ts / en.ts 文案表与 index.ts（translate、MessageKey）
+src/components/ui/         # 基础组件（按钮、输入、分段筛选、对话框、列表行、卡片、空状态、徽标、Toast）
+src/components/icon.tsx    # 图标集，规范见 docs/icon-usage.md
+src/pages/<page>/          # 技能库、市场、设置：<Page>.tsx（视图）、controller.ts（状态与动作）、model.ts（纯函数）、components/
+ext/skills-manager-nsh-native/              # 应用自己的 Rust nshm crate
+ext/skills-manager-nsh-native/Cargo.toml    # Rust crate 配置
+ext/skills-manager-nsh-native/src/lib.rs    # native_module 注册；无 src/main.rs
+ext/skills-manager-nsh-native/src/api/      # native.rs：AppNative、JsError、blocking、Callback
+ext/skills-manager-nsh-native/src/core/     # 模型、Store、路径、取消令牌（tasks.rs）；library/、local_import/ 按职责拆分
+ext/skills-manager-nsh-native/src/core/sources/ # common.rs：来源共用类型与下载入口；GitHub、well-known、skills.sh、预览
 .nsh/types/                # nsh 自动生成的声明
 ```
 
@@ -52,15 +54,15 @@ src/core/sources/          # common.rs：来源共用类型与下载入口；Git
 
 ## UI 约定
 
-- 颜色、圆角只来自 `theme.json` 的令牌。页面和外壳不写具体色值，也不写 `text-*` 字号与颜色类：文字用 `Label` 的 `variant` / `tone`，其余用 `components/ui` 的组件；页面里的 class 只负责布局（`flex-*`、`gap-*`、宽度、内边距）。
-- 新的视觉样式先加到 `components/ui`，再在页面使用。直接使用 `nsh/base` 的无样式组件只应出现在 `components/ui` 和 `shell/`。
-- 页面首次打开后保持挂载（`App.tsx` 的 `PageSlot`），切页只切换显示。页面状态放在各自的 `controller.ts`，共享状态放在 `store/`。
+- 颜色、圆角只来自 `theme.json` 的令牌。页面和外壳不写具体色值，也不写 `text-*` 字号与颜色类：文字用 `Label` 的 `variant` / `tone`，其余用 `src/components/ui` 的组件；页面里的 class 只负责布局（`flex-*`、`gap-*`、宽度、内边距）。
+- 新的视觉样式先加到 `src/components/ui`，再在页面使用。直接使用 `nsh/base` 的无样式组件只应出现在 `src/components/ui` 和 `src/shell/`。
+- 页面首次打开后保持挂载（`App.tsx` 的 `PageSlot`），切页只切换显示。页面状态放在各自的 `controller.ts`，共享状态放在 `src/store/`。
 - 长列表用 `nsh` 的 `List`（虚拟化、回收行）。
 - 对话框统一用 `Modal`，操作结果统一用 `store.notify` 的 Toast，进行中的操作统一显示在侧边栏底部的任务指示里。
 - `nsh test` 的无界面运行会读写真实的 `~/.skills-manager-nsh`。常驻测试只做不改变已保存设置和技能库的操作；会安装、删除或改设置的实机验收脚本放在 `temp/`，用完删除。
 
 ## 验证与文档
 
-完成 Rust 或接口改动后记得运行fmt和clippy以及check
+完成 Rust 或接口改动后记得运行fmt和clippy以及check。Rust crate 位于 `ext/skills-manager-nsh-native/`，Cargo 命令在该目录执行或传入 `--manifest-path ext/skills-manager-nsh-native/Cargo.toml`。
 
 > 测试尽量仅运行本次改动相关部分而非全量运行

@@ -11,7 +11,7 @@ import {
   SourcesNative,
   StoreNative,
   TasksNative,
-} from "skills-manager-nsh/native";
+} from "skills-manager-nsh-native";
 import type {
   AgentAdapter,
   AgentDeleteResult,

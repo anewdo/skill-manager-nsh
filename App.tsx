@@ -1,18 +1,18 @@
 import { mount, signal, View, type JSX } from "nsh";
 import { Scrollbar } from "nsh/base";
 import { Application, displays, Window } from "nsh/desktop";
-import { shutdownTasks } from "./lib/api";
-import { Banner, Button, Notices } from "./components/ui";
-import { primaryWorkArea, startingWindowBounds } from "./lib/window";
-import { AgentManagementPage } from "./pages/agent-management/AgentManagement";
-import { AgentsPage } from "./pages/agents/Agents";
-import { LibraryPage } from "./pages/library/Library";
-import { MarketplacePage } from "./pages/marketplace/Marketplace";
-import { PresetsPage } from "./pages/presets/Presets";
-import { SettingsPage } from "./pages/settings/Settings";
-import { Sidebar, type PageId } from "./shell/Sidebar";
-import { Toasts } from "./shell/Toasts";
-import { createAppStore } from "./store";
+import { shutdownTasks } from "./src/lib/api";
+import { Banner, Button, Notices } from "./src/components/ui";
+import { primaryWorkArea, startingWindowBounds } from "./src/lib/window";
+import { AgentManagementPage } from "./src/pages/agent-management/AgentManagement";
+import { AgentsPage } from "./src/pages/agents/Agents";
+import { LibraryPage } from "./src/pages/library/Library";
+import { MarketplacePage } from "./src/pages/marketplace/Marketplace";
+import { PresetsPage } from "./src/pages/presets/Presets";
+import { SettingsPage } from "./src/pages/settings/Settings";
+import { Sidebar, type PageId } from "./src/shell/Sidebar";
+import { Toasts } from "./src/shell/Toasts";
+import { createAppStore } from "./src/store";
 
 /**
  * Keeps a page mounted once it has been opened and only hides it afterwards,

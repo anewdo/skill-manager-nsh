@@ -2,7 +2,7 @@
 
 ## 1. 方案
 
-nsh 不提供内置图标。项目内所有图标集中定义在 [icon.tsx](../components/icon.tsx)：每个图标是一段 lucide 的 SVG 路径数据，由 `Image` 以 `data:image/svg+xml` 的 data URI 渲染。
+nsh 不提供内置图标。项目内所有图标集中定义在 [icon.tsx](../src/components/icon.tsx)：每个图标是一段 lucide 的 SVG 路径数据，由 `Image` 以 `data:image/svg+xml` 的 data URI 渲染。
 
 颜色来自 theme token：`Icon` 读取 `color` 指定的 token 当前值，把它写进 SVG 的 `stroke`（以及路径数据中标记为 `#000000` 的 `fill`），按「图标 + 颜色」缓存生成的 data URI。token 随浅色 / 深色主题变化，图标随之重绘，一个图标只需要一份路径数据。
 
@@ -62,7 +62,7 @@ import { Icon } from "../../components/icon";
 | `accessibilityLabel` | 图标的无障碍语义，与所在按钮文案一致 |
 | `testID` | 测试定位 |
 
-页面里的按钮不直接拼 `Icon`：带文案的按钮用 [components/ui](../components/ui/button.tsx) 的 `Button`（`icon` 传 `IconName`），只有图标的按钮用 `IconButton`（`label` 同时是无障碍文案和悬停提示，`tone="danger"` 时图标取 `destructive`）。
+页面里的按钮不直接拼 `Icon`：带文案的按钮用 [components/ui](../src/components/ui/button.tsx) 的 `Button`（`icon` 传 `IconName`），只有图标的按钮用 `IconButton`（`label` 同时是无障碍文案和悬停提示，`tone="danger"` 时图标取 `destructive`）。
 
 ## 4. 新增图标
 

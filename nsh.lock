@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "skills-manager-nsh-native",
+      "version": "0.1.0",
+      "path": "ext/skills-manager-nsh-native",
+      "module": "skills-manager-nsh-native"
+    }
+  ]
+}

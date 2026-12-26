@@ -4,7 +4,9 @@
   "version": "1.0.0",
   "build": 1,
   "nsh": ">=0.11.0",
-  "rust": ".",
+  "dependencies": {
+    "skills-manager-nsh-native": { "path": "ext/skills-manager-nsh-native" }
+  },
   "theme": "theme.json",
   "dataDir": "${homeDir}/.skills-manager-nsh",
   "logDir": "${homeDir}/.skills-manager-nsh/logs",

@@ -24,7 +24,7 @@ struct Env {
 }
 
 fn env() -> Env {
-    let temp = TempDir::in_dir(&project_temp(), "presets-test-");
+    let temp = TempDir::new();
     let repo = CentralRepo::new(temp.path().join("data"));
     repo.ensure().unwrap();
     let store = Arc::new(Store::open(&repo).unwrap());
@@ -53,12 +53,6 @@ fn env() -> Env {
         root,
         _temp: temp,
     }
-}
-
-fn project_temp() -> PathBuf {
-    let path = std::env::current_dir().unwrap().join("temp");
-    fs::create_dir_all(&path).unwrap();
-    path
 }
 
 fn add_skill(env: &Env, id: &str, name: &str) -> InstalledSkill {

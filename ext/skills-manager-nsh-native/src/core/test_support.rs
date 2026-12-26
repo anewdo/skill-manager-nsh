@@ -16,15 +16,6 @@ impl TempDir {
         Self::adopt(tempfile::tempdir().expect("create a temporary directory"))
     }
 
-    pub(crate) fn in_dir(base: &Path, prefix: &str) -> Self {
-        Self::adopt(
-            tempfile::Builder::new()
-                .prefix(prefix)
-                .tempdir_in(base)
-                .expect("create a temporary directory"),
-        )
-    }
-
     pub(crate) fn path(&self) -> &Path {
         self.inner
             .as_ref()
