@@ -1,4 +1,5 @@
 import type { SelectOption } from "../../components/ui";
+import type { Translate } from "../../i18n";
 import {
   GITHUB_MIRROR_URLS,
   normalizeMirrorUrl,
@@ -31,6 +32,15 @@ export function updateCheckIntervalOption(hours: number): UpdateCheckIntervalOpt
 
 export function updateCheckIntervalHours(option: UpdateCheckIntervalOption): UpdateCheckIntervalHours {
   return normalizeUpdateCheckInterval(Number(option));
+}
+
+/** The reason a target failed to connect, without exposing the raw backend text. */
+export function connectivityFailureText(t: Translate, error: string): string {
+  const status = /^HTTP (\d+)$/.exec(error);
+  if (status !== null) {
+    return t("settings.proxy.test.httpStatus", { status: status[1] });
+  }
+  return t("settings.proxy.test.network");
 }
 
 export { normalizeMirrorUrl };

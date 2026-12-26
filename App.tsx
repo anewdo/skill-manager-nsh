@@ -2,7 +2,7 @@ import { mount, signal, View, type JSX } from "nsh";
 import { Scrollbar } from "nsh/base";
 import { Application, displays, Window } from "nsh/desktop";
 import { shutdownTasks } from "./lib/api";
-import { Banner, Notices, ToastHost, type ToastPlacement } from "./components/ui";
+import { Banner, Button, Notices } from "./components/ui";
 import { primaryWorkArea, startingWindowBounds } from "./lib/window";
 import { AgentManagementPage } from "./pages/agent-management/AgentManagement";
 import { AgentsPage } from "./pages/agents/Agents";
@@ -11,10 +11,8 @@ import { MarketplacePage } from "./pages/marketplace/Marketplace";
 import { PresetsPage } from "./pages/presets/Presets";
 import { SettingsPage } from "./pages/settings/Settings";
 import { Sidebar, type PageId } from "./shell/Sidebar";
+import { Toasts } from "./shell/Toasts";
 import { createAppStore } from "./store";
-
-/** Any of ToastStack's anchors: topRight, bottomRight, bottomCenter, topCenter, ... */
-const TOAST_PLACEMENT: ToastPlacement = "bottomRight";
 
 /**
  * Keeps a page mounted once it has been opened and only hides it afterwards,
@@ -94,7 +92,14 @@ function App() {
                 <Banner
                   tone="warning"
                   message={`${store.text("app.stateError")}: ${store.errorText(error())}`}
-                />
+                >
+                  <Button
+                    label={store.text("common.retry")}
+                    variant="ghost"
+                    size="sm"
+                    onPress={() => void store.refreshSettings()}
+                  />
+                </Banner>
               </Notices>
             </View>
           )}
@@ -124,13 +129,9 @@ function App() {
           {() => <SettingsPage store={store} />}
         </PageSlot>
       </View>
-      <ToastHost
-        toasts={store.toasts()}
-        onDismiss={store.dismissToast}
-        placement={TOAST_PLACEMENT}
-        onExpandedChange={store.setToastsExpanded}
-        onCancel={store.dismissNewestToast}
-      />
+      <If when={page() !== "agents" && page() !== "presets"}>
+        {() => <Toasts store={store} placement="bottomRight" />}
+      </If>
     </View>
   );
 }

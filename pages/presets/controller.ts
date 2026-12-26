@@ -163,8 +163,6 @@ export function createPresetsController(store: AppStore) {
       {
         skill: request.skillName,
         name: request.presetName,
-        changed: outcome.changed,
-        skipped: outcome.skipped,
       },
     );
     if (outcome.failures.length === 0) {

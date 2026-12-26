@@ -340,6 +340,10 @@ export async function loadDeploymentDrawer(input: {
     const info = infos[index];
     if (info !== undefined) {
       byPath.set(path, info);
+      const raw = info.error ?? info.link_error ?? info.canonical_error ?? info.target_error;
+      if (raw !== null) {
+        console.warn(`[deploy] inspect path=${JSON.stringify(path)} error=${JSON.stringify(raw)}`);
+      }
     }
   });
   return buildDeploymentDrawer({

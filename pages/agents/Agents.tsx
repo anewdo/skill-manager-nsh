@@ -30,6 +30,7 @@ import type {
 } from "../../lib/types";
 import { gridColumnsFor } from "../../lib/window";
 import type { AppStore, TextFn } from "../../store";
+import { Toasts } from "../../shell/Toasts";
 import { createAgentsController } from "./controller";
 import type { DeploymentRowView } from "./deployment";
 import { AgentPreviewModal } from "./components/AgentPreviewModal";
@@ -130,7 +131,7 @@ function DeploymentRow(props: {
         case "skill_files_missing":
           return props.text("agents.deploy.anomalySkillMissing");
         default:
-          return props.text("agents.deploy.anomaly", { detail: current.detail });
+          return props.text("agents.deploy.anomaly");
       }
     }
     return null;
@@ -231,7 +232,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                 testID="agents-refresh"
               />
             </PageHeader>
-            <View class="flex-row items-center gap-2 px-6 pb-3">
+            <View class="flex-col items-start gap-1 px-6 pb-3">
               <Label variant="caption" tone="muted" selectable>
                 {`${text("agents.skillsPath")}: ${agent().skills_path}`}
               </Label>
@@ -239,7 +240,6 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                 {() => (
                   <Label variant="caption" tone="muted" testID="agents-skill-summary">
                     {text("agents.skillSummary", {
-                      count: c.skillSummary().total,
                       managed: c.skillSummary().managed,
                       total: c.skillSummary().total,
                     })}
@@ -339,9 +339,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                       tone="warning"
                       message={`${text("agents.issueCount", {
                         count: c.snapshot()?.issues.length ?? 0,
-                      })}: ${c.snapshot()?.issues[0]?.path ?? ""} — ${
-                        c.snapshot()?.issues[0]?.message ?? ""
-                      }`}
+                      })}${c.snapshot()?.issues[0]?.path ? `: ${c.snapshot()?.issues[0]?.path}` : ""}`}
                     />
                   </Notices>
                 </View>
@@ -408,6 +406,9 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
             </If>
           </View>
         )}
+      </If>
+      <If when={!c.drawerOpen()}>
+        {() => <Toasts store={props.store} placement="bottomRight" />}
       </If>
       <Drawer
         open={c.drawerOpen()}
@@ -500,6 +501,10 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                 )}
               </List>
             )}
+          </If>
+
+          <If when={c.drawerOpen()}>
+            {() => <Toasts store={props.store} placement="topCenter" />}
           </If>
         </View>
       </Drawer>

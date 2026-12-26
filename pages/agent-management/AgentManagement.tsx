@@ -482,7 +482,7 @@ export function AgentManagementPage(props: { store: AppStore }) {
             <Notices>
               <Banner
                 tone="danger"
-                message={`${text("agents.error")}: ${props.store.errorText(error())}`}
+                message={`${text("agents.listError")}: ${props.store.errorText(error())}`}
               >
                 <Button
                   label={text("common.retry")}

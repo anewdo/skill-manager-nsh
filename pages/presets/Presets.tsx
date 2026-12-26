@@ -15,6 +15,7 @@ import {
 import type { InstalledSkill } from "../../lib/types";
 import { gridColumnsFor } from "../../lib/window";
 import type { AppStore } from "../../store";
+import { Toasts } from "../../shell/Toasts";
 import { createPresetsController } from "./controller";
 import type { PresetDrawerRow } from "./model";
 import { PresetPreviewModal } from "./components/PresetPreviewModal";
@@ -158,19 +159,14 @@ export function PresetsPage(props: { store: AppStore }) {
         )}
       </If>
 
+      <If when={!c.drawerOpen()}>
+        {() => <Toasts store={props.store} placement="bottomRight" />}
+      </If>
       <Drawer
         open={c.drawerOpen()}
         title={text("presets.drawerTitle", { name: c.preset()?.name ?? "" })}
         closeLabel={text("common.close")}
         onClose={c.closeDrawer}
-        footer={
-          <Label variant="caption" tone="muted">
-            {text("presets.drawerCount", {
-              selected: c.memberCount(),
-              total: c.libraryCount(),
-            })}
-          </Label>
-        }
       >
         <View class="flex-1 gap-3">
           <TextField
@@ -218,6 +214,10 @@ export function PresetsPage(props: { store: AppStore }) {
                 )}
               </List>
             )}
+          </If>
+
+          <If when={c.drawerOpen()}>
+            {() => <Toasts store={props.store} placement="topCenter" />}
           </If>
         </View>
       </Drawer>

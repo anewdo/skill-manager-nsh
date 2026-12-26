@@ -19,6 +19,7 @@ import type { ConnectivityTarget, DeployMode, Language, ProxyMode, Theme } from 
 import type { AppStore } from "../../store";
 import { createSettingsController } from "./controller";
 import {
+  connectivityFailureText,
   DEPLOY_MODES,
   MIRROR_OPTIONS,
   UPDATE_CHECK_INTERVALS,
@@ -169,7 +170,10 @@ export function SettingsPage(props: { store: AppStore }) {
                     <Each of={c.testChecks().filter((check) => !check.ok && check.error !== null)}>
                       {(check) => (
                         <Label variant="caption" tone="danger" lines={2}>
-                          {`${text(targetKeys[check().target])}: ${check().error ?? ""}`}
+                          {`${text(targetKeys[check().target])}: ${connectivityFailureText(
+                            text,
+                            check().error ?? "",
+                          )}`}
                         </Label>
                       )}
                     </Each>

@@ -293,7 +293,6 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                     <Label variant="caption">
                       {text("import.local.finalSkill", {
                         name: skill().display_name,
-                        path: skill().root_relpath,
                       })}
                     </Label>
                   )}

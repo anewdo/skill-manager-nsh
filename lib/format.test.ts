@@ -74,7 +74,7 @@ test("describes where an operation is", () => {
         error: { code: "NETWORK", message: "timed out", retryable: true },
       }),
     ),
-  ).toBe("timed out");
+  ).toBe(t("error.network"));
   expect(
     operationDetail(
       t,

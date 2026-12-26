@@ -1,4 +1,4 @@
-import { toAppError } from "../lib/errors";
+import { logError, toAppError } from "../lib/errors";
 import type { BackgroundRun } from "../lib/queue";
 import type {
   CheckUpdatesReport,
@@ -118,6 +118,7 @@ export function createUpdateCheckScheduler(
       });
     }
     for (const failure of report.failed) {
+      logError(failure.error, `update-check skill=${failure.id}`);
       reported.add(failure.id);
       const previous = ledger.get(failure.id);
       ledger.set(failure.id, {
@@ -180,6 +181,7 @@ export function createUpdateCheckScheduler(
     } catch (error) {
       const failure = toAppError(error);
       if (failure.code !== "CANCELLED") {
+        logError(failure, "update-check batch");
         recordBatchFailure(ids, timers.now());
         batchNotBefore = timers.now() + BATCH_GAP_MS;
       }

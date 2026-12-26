@@ -3,7 +3,7 @@ import type { ToastMessage, ToastTone } from "../components/ui";
 import { computeAgentSummaries, loadAgentAdapters } from "../lib/agents";
 import * as api from "../lib/api";
 import { loadDeploymentSummary } from "../lib/deploy";
-import { appError, conflictSkillId, describeError, toAppError } from "../lib/errors";
+import { appError, conflictSkillId, describeError, logError, toAppError } from "../lib/errors";
 import { loadSkillDescriptions, loadSkills } from "../lib/library";
 import { installFromSource } from "../lib/install";
 import { homeDirectory } from "../lib/paths";
@@ -74,6 +74,7 @@ export interface AppStore {
   /** An error as a sentence in the language of the settings. */
   errorText(error: AppError): string;
   start(): void;
+  refreshSettings(): Promise<void>;
   refreshSkills(): Promise<void>;
   refreshDescriptions(): Promise<void>;
   refreshAgents(): Promise<void>;
@@ -149,6 +150,13 @@ export function createAppStore(): AppStore {
     },
     onProgress: (snapshot) => downloads.sample(snapshot),
     onTerminal: (snapshot) => {
+      if (snapshot.state === "failed" && snapshot.error !== null) {
+        const name = snapshot.label?.name;
+        logError(
+          snapshot.error,
+          `operation kind=${snapshot.kind} id=${snapshot.id}${name === undefined ? "" : ` name=${JSON.stringify(name)}`}`,
+        );
+      }
       downloads.forget(snapshot.id);
       settleInstall(snapshot);
       if (snapshot.state !== "failed") {
@@ -221,7 +229,8 @@ export function createAppStore(): AppStore {
         }
       }
       descriptions.set(bySkill);
-    } catch {
+    } catch (error) {
+      logError(toAppError(error), "descriptions");
       // The library still reads without descriptions; the next change retries.
     }
   }
@@ -235,7 +244,8 @@ export function createAppStore(): AppStore {
       }
       presets.set(list);
       selectedPresetId.set(reconcilePresetSelection(list, selectedPresetId()));
-    } catch {
+    } catch (error) {
+      logError(toAppError(error), "presets");
       // The sidebar still reads without presets; the next change retries.
     }
   }
@@ -290,7 +300,8 @@ export function createAppStore(): AppStore {
         bySkill[summary.skill_id] = summary.agents;
       }
       deployments.set(bySkill);
-    } catch {
+    } catch (error) {
+      logError(toAppError(error), "deployments");
       // The library still reads without deployment notes; the next change retries.
     }
   }
@@ -465,6 +476,7 @@ export function createAppStore(): AppStore {
       settings.set(value);
       settingsError.set(null);
       setColorScheme(value.theme);
+      autoUpdates?.settingsChanged();
       if (interval !== loaded.update_check_interval_hours) {
         toasts.push("warning", text("settings.update.intervalInvalid"));
       }
@@ -631,6 +643,7 @@ export function createAppStore(): AppStore {
     text,
     errorText,
     start,
+    refreshSettings: loadSettings,
     refreshSkills,
     refreshDescriptions,
     refreshAgents,

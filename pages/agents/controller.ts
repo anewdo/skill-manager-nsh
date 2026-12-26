@@ -211,6 +211,11 @@ export function createAgentsController(store: AppStore) {
         dataDir: await resolveDataDir(),
       });
       if (sequences.get(key) === request) {
+        for (const issue of result.issues) {
+          console.warn(
+            `[agents] scan issue path=${JSON.stringify(issue.path)} message=${JSON.stringify(issue.message)}`,
+          );
+        }
         scans.set(applySnapshot(scans(), result));
       }
     } catch (error) {
@@ -365,12 +370,14 @@ export function createAgentsController(store: AppStore) {
         : text("agents.deploy.removed", { name: request.name }),
     );
     if (outcome.warning !== undefined) {
-      store.notify(
-        "warning",
-        outcome.warning === "backup_cleanup_failed"
-          ? text("agents.deploy.cleanupFailed", { path: outcome.warning_path ?? "" })
-          : outcome.warning,
-      );
+      if (outcome.warning === "backup_cleanup_failed") {
+        store.notify(
+          "warning",
+          text("agents.deploy.cleanupFailed", { path: outcome.warning_path ?? "" }),
+        );
+      } else {
+        console.warn(`[deploy] unknown warning=${JSON.stringify(outcome.warning)}`);
+      }
     }
     // A committed change broadcasts deployment-changed, which refreshes the
     // page, the drawer and the library summary. One that changed nothing has
@@ -496,7 +503,6 @@ export function createAgentsController(store: AppStore) {
       {
         name: request.presetName,
         changed: outcome.changed,
-        skipped: outcome.skipped,
       },
     );
     if (outcome.failures.length === 0) {

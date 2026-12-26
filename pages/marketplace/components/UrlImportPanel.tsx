@@ -116,7 +116,7 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
               </View>
               <Label variant="caption" tone="muted">{item().path || "/"}</Label>
               <If when={item().skill}>
-                {(skill) => <Label variant="caption">{text("import.local.finalSkill", { name: skill().display_name, path: skill().root_relpath })}</Label>}
+                {(skill) => <Label variant="caption">{text("import.local.finalSkill", { name: skill().display_name })}</Label>}
               </If>
               <If when={item().error}>{(error) => <Label variant="caption" tone="danger">{props.store.errorText(error())}</Label>}</If>
             </View>

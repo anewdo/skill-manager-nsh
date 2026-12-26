@@ -1,5 +1,5 @@
 import * as api from "./api";
-import { appError, toAppError } from "./errors";
+import { appError, logError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
 import { cancelledOperationError } from "./queue";
 import {
@@ -237,6 +237,7 @@ async function recordCheckFailure(
   failure: AppError,
   checkedAt: number,
 ): Promise<{ updated: boolean; error: AppError }> {
+  logError(failure, `update-check skill=${skill.id}`);
   try {
     return await context.runWithWriteLock(async () => {
       if (context.isCancelRequested()) {
@@ -303,10 +304,9 @@ export async function checkUpdates(
         throw failure;
       }
       if (skill === null) {
-        report.failed.push({
-          id,
-          error: appError("NOT_FOUND", "skill was not found"),
-        });
+        const failure = appError("NOT_FOUND", "skill was not found");
+        logError(failure, `update-check skill=${id}`);
+        report.failed.push({ id, error: failure });
         continue;
       }
 
@@ -329,6 +329,7 @@ export async function checkUpdates(
           break;
         }
         if (options.recordFailures === false) {
+          logError(failure, `update-check skill=${skill.id}`);
           report.failed.push({ id, error: failure });
           continue;
         }
@@ -349,6 +350,7 @@ export async function checkUpdates(
         if (recorded.updated) {
           changed = true;
         }
+        logError(recorded.error, `update-check skill=${skill.id}`);
         report.failed.push({ id, error: recorded.error });
         continue;
       }
@@ -366,6 +368,7 @@ export async function checkUpdates(
           report.cancelled = true;
           break;
         }
+        logError(failure, `update-check skill=${skill.id}`);
         report.failed.push({ id, error: failure });
         continue;
       }

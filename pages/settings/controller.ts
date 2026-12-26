@@ -126,7 +126,15 @@ export function createSettingsController(store: AppStore) {
     testBusy.set(true);
     clearTest();
     try {
-      testChecks.set(await api.testConnectivity());
+      const checks = await api.testConnectivity();
+      for (const check of checks) {
+        if (!check.ok && check.error !== null) {
+          console.warn(
+            `[connectivity] target=${check.target} error=${JSON.stringify(check.error)}`,
+          );
+        }
+      }
+      testChecks.set(checks);
     } catch (error) {
       testError.set(toAppError(error));
     } finally {

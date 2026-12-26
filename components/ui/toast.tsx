@@ -119,11 +119,11 @@ export function ToastHost(props: ToastHostProps) {
           {(toast) => (
             <Toast
               transitionStatus={toast().status}
-              class="overflow-hidden rounded-(--radius-lg) border border-border bg-popover shadow-raised transition-all duration-300 ease-emph"
+              class="overflow-hidden rounded-(--radius-lg) border border-border bg-popover shadow-raised transition-all duration-200 ease-out"
               startingClass={
                 upward
-                  ? "opacity-0 translate-y-4 scale-95"
-                  : "opacity-0 -translate-y-4 scale-95"
+                  ? "opacity-0 translate-y-4"
+                  : "opacity-0 -translate-y-4"
               }
               endingClass="opacity-0 scale-95"
               swipingClass="transition-none"

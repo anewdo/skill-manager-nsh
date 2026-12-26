@@ -192,9 +192,9 @@ export function SkillListRow(props: SkillItemProps) {
           )}
         </If>
         <If when={props.skill.last_error}>
-          {(message) => (
+          {() => (
             <Label variant="caption" tone="danger" lines={2}>
-              {message()}
+              {props.text("library.lastCheckFailed")}
             </Label>
           )}
         </If>
@@ -241,9 +241,9 @@ export function SkillCard(props: SkillItemProps) {
         {props.description ?? "\u00A0"}
       </Label>
       <If when={props.skill.last_error}>
-        {(message) => (
+        {() => (
           <Label variant="caption" tone="danger" lines={2}>
-            {message()}
+            {props.text("library.lastCheckFailed")}
           </Label>
         )}
       </If>

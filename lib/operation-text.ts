@@ -1,4 +1,5 @@
 import type { MessageKey, Translate } from "../i18n";
+import { describeError } from "./errors";
 import { formatBytes, progressPercent } from "./format";
 import type { OperationKind, OperationSnapshot } from "./types";
 
@@ -45,23 +46,37 @@ export function operationTitle(t: Translate, snapshot: OperationSnapshot): strin
 
 function phaseLabel(t: Translate, phase: string): string {
   const key = phaseKeys[phase];
-  return key === undefined ? phase : t(key);
+  return key === undefined ? t("operation.working") : t(key);
 }
 
-/** The step the backend reported in English, in the user's language when it is a known one. */
-function stepLabel(t: Translate, detail: string): string {
+function gitStepText(t: Translate, detail: string): string | null {
   const key = gitStepKeys[detail];
   if (key !== undefined) {
     return t(key);
   }
   const transfer = /^(Receiving objects|Writing files) \((\d+)\/(\d+)\)$/.exec(detail);
   if (transfer === null) {
-    return detail;
+    return null;
   }
   return t(
     transfer[1] === "Receiving objects" ? "operation.git.receiving" : "operation.git.writing",
     { current: transfer[2], total: transfer[3] },
   );
+}
+
+/** The step the backend reported in English, in the user's language when it is a known one. */
+function stepLabel(t: Translate, detail: string): string {
+  const translated = gitStepText(t, detail);
+  if (translated !== null) {
+    return translated;
+  }
+  const separator = detail.lastIndexOf(" · ");
+  if (separator < 0) {
+    return detail;
+  }
+  const prefix = detail.slice(0, separator);
+  const step = gitStepText(t, detail.slice(separator + 3));
+  return step === null ? prefix : `${prefix} · ${step}`;
 }
 
 /**
@@ -81,7 +96,7 @@ export function operationDetail(
     return t("operation.cancelling");
   }
   if (snapshot.state === "failed") {
-    return snapshot.error === null ? t("operation.failed") : snapshot.error.message;
+    return snapshot.error === null ? t("operation.failed") : describeError(snapshot.error, t);
   }
   const progress = snapshot.progress;
   if (progress === null) {

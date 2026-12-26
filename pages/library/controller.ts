@@ -442,15 +442,20 @@ export function createLibraryController(store: AppStore) {
         const available = (result?.checked ?? []).filter(
           (item) => item.update_state === "available",
         ).length;
-        const summary =
-          available === 0
-            ? text("library.notice.checkNone")
-            : text("library.notice.checkDone", { count: available });
+        if (failed === 0) {
+          store.notify(
+            "success",
+            available === 0
+              ? text("library.notice.checkNone")
+              : text("library.notice.checkDone", { count: available }),
+          );
+          return;
+        }
         store.notify(
-          failed === 0 ? "success" : "warning",
-          failed === 0
-            ? summary
-            : `${summary}${text("library.notice.checkFailed", { count: failed })}`,
+          "warning",
+          available === 0
+            ? text("library.notice.checkFailed", { failed })
+            : text("library.notice.checkDoneFailed", { count: available, failed }),
         );
         return;
       }

@@ -42,6 +42,13 @@ export function appError(
 export function toAppError(error: unknown): AppError {
   if (typeof error === "object" && error !== null) {
     const fields = error as Record<string, unknown>;
+    if (
+      isErrorCode(fields.code) &&
+      typeof fields.message === "string" &&
+      typeof fields.retryable === "boolean"
+    ) {
+      return error as AppError;
+    }
     const message = typeof fields.message === "string" ? fields.message : String(error);
     return {
       code: isErrorCode(fields.code) ? fields.code : "INTERNAL",
@@ -57,9 +64,27 @@ export function toAppError(error: unknown): AppError {
   };
 }
 
-export function describeError(error: AppError, t: Translate): string {
+const loggedErrors = new WeakSet<object>();
+
+/** Writes the raw error detail to the app log; the UI only shows translated text. */
+export function logError(error: AppError, context?: string): void {
+  if (error.code === "CANCELLED" || loggedErrors.has(error)) {
+    return;
+  }
+  loggedErrors.add(error);
+  const detail = JSON.stringify({
+    code: error.code,
+    message: error.message,
+    retryable: error.retryable,
+    ...(error.details !== undefined && error.details !== null ? { details: error.details } : {}),
+  });
+  console.warn(`[error]${context === undefined ? "" : ` ${context}`} ${detail}`);
+}
+
+export function describeError(error: AppError, t: Translate, context?: string): string {
+  logError(error, context);
   const key = `error.${error.code.toLowerCase()}` as MessageKey;
-  return `${t(key)}: ${error.message}`;
+  return t(key);
 }
 
 /** The Installed Skill a lineage conflict points at, when the backend named one. */
