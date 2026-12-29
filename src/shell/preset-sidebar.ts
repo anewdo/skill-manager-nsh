@@ -51,7 +51,7 @@ export function createPresetSidebarController(store: AppStore) {
     }
     const name = createName().trim();
     if (name === "") {
-      createError.set(store.text("presets.nameInvalid"));
+      createError.set(store.text("common.nameRequired"));
       return;
     }
     createBusy.set(true);
@@ -63,7 +63,7 @@ export function createPresetSidebarController(store: AppStore) {
       createError.set(
         presetNameTaken(error)
           ? store.text("presets.nameTaken")
-          : `${store.text("presets.createFailed")}: ${store.errorText(toAppError(error))}`,
+          : store.errorText(toAppError(error)),
       );
     } finally {
       createBusy.set(false);
@@ -95,7 +95,7 @@ export function createPresetSidebarController(store: AppStore) {
     }
     const name = editName().trim();
     if (name === "") {
-      editError.set(store.text("presets.nameInvalid"));
+      editError.set(store.text("common.nameRequired"));
       return;
     }
     if (target.name === name) {
@@ -111,7 +111,7 @@ export function createPresetSidebarController(store: AppStore) {
       editError.set(
         presetNameTaken(error)
           ? store.text("presets.nameTaken")
-          : `${store.text("presets.renameFailed")}: ${store.errorText(toAppError(error))}`,
+          : store.errorText(toAppError(error)),
       );
     } finally {
       renameBusy.set(false);
@@ -138,10 +138,7 @@ export function createPresetSidebarController(store: AppStore) {
       await store.deletePreset(target.id);
       deleteTarget.set(null);
     } catch (error) {
-      store.notify(
-        "error",
-        `${store.text("presets.deleteFailed")}: ${store.errorText(toAppError(error))}`,
-      );
+      store.notify("error", store.errorText(toAppError(error)));
     } finally {
       deleteBusy.set(false);
     }

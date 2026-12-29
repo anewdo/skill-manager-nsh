@@ -35,14 +35,11 @@ export function PreviewModal(props: { store: AppStore; controller: MarketplaceCo
       }
     >
       <If when={c.previewLoading()}>
-        {() => <LoadingState label={text("marketplace.preview.loading")} />}
+        {() => <LoadingState label={text("common.loading")} />}
       </If>
       <If when={c.previewError()}>
         {(error) => (
-          <Banner
-            tone="danger"
-            message={`${text("marketplace.preview.error")}: ${props.store.errorText(error())}`}
-          >
+          <Banner tone="danger" message={props.store.errorText(error())}>
             <Button
               label={text("common.retry")}
               variant="ghost"
@@ -60,9 +57,9 @@ export function PreviewModal(props: { store: AppStore; controller: MarketplaceCo
       <If when={c.preview()}>
         {(result) => (
           <Scroll class="max-h-[480px]" contentClass="gap-3">
-            <Label tone="muted">
-              {result().description || text("marketplace.preview.noDescription")}
-            </Label>
+            <If when={result().description}>
+              {(description) => <Label tone="muted">{description()}</Label>}
+            </If>
             <Card class="p-4">
               <Markdown source={skillBody(result().skill_md)} />
             </Card>

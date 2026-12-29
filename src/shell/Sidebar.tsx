@@ -24,8 +24,8 @@ interface NavEntry {
 const navEntries: NavEntry[] = [
   { page: "marketplace", icon: "download", label: "nav.marketplace" },
   { page: "library", icon: "library", label: "nav.library" },
-  { page: "agents", icon: "folder", label: "nav.agents" },
   { page: "agent-management", icon: "bot", label: "nav.agentManagement" },
+  { page: "agents", icon: "folder", label: "nav.agents" },
   { page: "settings", icon: "settings", label: "nav.settings" },
 ];
 
@@ -76,8 +76,8 @@ export function Sidebar(props: SidebarProps) {
           </Each>
         </NavList>
 
-        {/* Presets keep the rest of the sidebar below a divider. */}
-        <View class="min-h-0 flex-1 gap-0.5 border-t border-sidebar-border pt-2">
+        {/* Presets sit below a divider, taking only the height they need. */}
+        <View class="min-h-0 shrink-0 gap-0.5 border-t border-sidebar-border pt-2">
           <PresetSection
             store={props.store}
             current={props.current}

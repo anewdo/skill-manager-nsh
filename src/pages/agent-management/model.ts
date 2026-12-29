@@ -78,7 +78,7 @@ export function agentFieldError(error: AppError, t: Translate): AgentFieldError 
   }
 
   if (error.code === "INVALID_INPUT" && details.field === "name") {
-    return { field: "name", message: t("agents.nameRequired") };
+    return { field: "name", message: t("common.nameRequired") };
   }
 
   if (error.code === "PATH_CONFLICT" && reason !== null) {

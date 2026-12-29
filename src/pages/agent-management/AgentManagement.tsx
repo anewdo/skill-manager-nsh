@@ -89,7 +89,7 @@ function InlineEditor(props: {
           icon="check"
           tone="primary"
           size="sm"
-          label={text("agents.save")}
+          label={text("common.save")}
           busy={c.saving()}
           onPress={() => void c.saveEdit()}
           testID={`agent-edit-save-${props.field}`}
@@ -183,7 +183,7 @@ function AgentCardBody(props: {
                 store={props.store}
                 controller={c}
                 field="name"
-                placeholder={text("agents.namePlaceholder")}
+                placeholder={text("agents.name")}
               />
             )}
           </If>
@@ -194,7 +194,7 @@ function AgentCardBody(props: {
               icon="trash"
               tone="danger"
               size="sm"
-              label={text("agents.delete")}
+              label={text("common.delete")}
               onPress={() => c.requestDelete(agent())}
               testID={`agent-delete-${agent().key}`}
             />
@@ -430,20 +430,15 @@ export function AgentManagementPage(props: { store: AppStore }) {
   });
   return (
     <Page>
-      <PageHeader title={text("agents.managementTitle")} />
+      <PageHeader title={text("nav.agentManagement")} />
 
       <Toolbar>
-        <View class="flex-row items-center gap-2">
-          <Label variant="caption" tone="muted">
-            {text("agents.managementShown", {
-              shown: shown(),
-              total: props.store.agents().length,
-            })}
-          </Label>
-          <Label variant="caption" tone="muted">
-            {text("agents.managementShownHint")}
-          </Label>
-        </View>
+        <Label variant="caption" tone="muted">
+          {text("agents.managementShown", {
+            shown: shown(),
+            total: props.store.agents().length,
+          })}
+        </Label>
         <View class="flex-1" />
         <Button
           label={text("agents.add")}
@@ -452,21 +447,21 @@ export function AgentManagementPage(props: { store: AppStore }) {
           testID="agent-add"
         />
         <Button
-          label={text("agents.selectAll")}
+          label={text("agents.showAll")}
           variant="soft"
           size="sm"
           onPress={() => void props.store.setAllAgentsVisible(true)}
           testID="agent-management-select-all"
         />
         <Button
-          label={text("agents.selectNone")}
+          label={text("agents.hideAll")}
           variant="soft"
           size="sm"
           onPress={() => void props.store.setAllAgentsVisible(false)}
           testID="agent-management-select-none"
         />
         <Button
-          label={text("agents.refresh")}
+          label={text("common.refresh")}
           icon="refresh"
           busy={c.refreshing()}
           onPress={() => void c.refresh()}
@@ -480,7 +475,7 @@ export function AgentManagementPage(props: { store: AppStore }) {
             <Notices>
               <Banner
                 tone="danger"
-                message={`${text("agents.listError")}: ${props.store.errorText(error())}`}
+                message={props.store.errorText(error())}
               >
                 <Button
                   label={text("common.retry")}
@@ -497,7 +492,7 @@ export function AgentManagementPage(props: { store: AppStore }) {
       <If when={props.store.agents().length === 0}>
         {() =>
           props.store.agentsError() === null ? (
-            <LoadingState label={text("agents.loading")} />
+            <LoadingState label={text("common.loading")} />
           ) : (
             <EmptyState icon="bot" title={text("agents.managementEmpty")} />
           )
@@ -649,6 +644,7 @@ export function AgentManagementPage(props: { store: AppStore }) {
               <TextField
                 class="flex-1"
                 value={c.createGlobal()}
+                placeholder="~/.my-agent/skills"
                 onChange={c.editCreateGlobal}
                 onSubmit={() => void c.submitCreate()}
                 testID="agent-create-global"
@@ -660,9 +656,6 @@ export function AgentManagementPage(props: { store: AppStore }) {
                 testID="agent-create-choose-directory"
               />
             </View>
-            <Label variant="caption" tone="muted">
-              {text("agents.globalPathHint")}
-            </Label>
             <CreateFieldError controller={c} field="global" />
           </View>
 
@@ -693,7 +686,7 @@ export function AgentManagementPage(props: { store: AppStore }) {
           <>
             <Button label={text("common.cancel")} variant="ghost" onPress={c.closeDelete} />
             <Button
-              label={text("agents.delete")}
+              label={text("common.delete")}
               variant="danger"
               busy={c.deleting()}
               onPress={() => void c.confirmDelete()}

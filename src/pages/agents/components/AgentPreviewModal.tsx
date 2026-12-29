@@ -23,30 +23,19 @@ export function AgentPreviewModal(props: { store: AppStore; controller: AgentsCo
       title={
         c.previewEntry()?.display_name ??
         c.previewEntry()?.name ??
-        text("agents.preview.title")
+        text("marketplace.preview.title")
       }
       subtitle={c.preview()?.path ?? c.previewEntry()?.path}
       closeLabel={text("common.close")}
       onClose={c.closePreview}
       onClosed={c.previewClosed}
-      footer={
-        <Button
-          label={text("common.close")}
-          variant="ghost"
-          onPress={c.closePreview}
-          testID="agents-preview-close"
-        />
-      }
     >
       <If when={c.previewLoading()}>
-        {() => <LoadingState label={text("agents.preview.loading")} />}
+        {() => <LoadingState label={text("common.loading")} />}
       </If>
       <If when={c.previewError()}>
         {(error) => (
-          <Banner
-            tone="danger"
-            message={`${text("agents.preview.error")}: ${props.store.errorText(error())}`}
-          >
+          <Banner tone="danger" message={props.store.errorText(error())}>
             <Button
               label={text("common.retry")}
               variant="ghost"
@@ -60,9 +49,9 @@ export function AgentPreviewModal(props: { store: AppStore; controller: AgentsCo
       <If when={c.preview()}>
         {(result) => (
           <Scroll class="max-h-[480px]" contentClass="gap-3">
-            <Label tone="muted">
-              {result().description || text("agents.preview.noDescription")}
-            </Label>
+            <If when={result().description}>
+              {(description) => <Label tone="muted">{description()}</Label>}
+            </If>
             <Card class="p-4">
               <Markdown source={skillBody(result().skill_md)} />
             </Card>

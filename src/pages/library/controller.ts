@@ -3,7 +3,6 @@ import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import { deleteSkills, loadSkillDetail } from "../../lib/library";
 import { applyUpdate, checkUpdates } from "../../lib/update";
-import type { MessageKey } from "../../i18n";
 import type {
   AppError,
   CheckUpdatesReport,
@@ -142,8 +141,8 @@ export function createLibraryController(store: AppStore) {
     return deleteItems().filter((skill) => (deployments[skill.id]?.length ?? 0) > 0).length;
   });
 
-  function fail(prefix: MessageKey, error: unknown): void {
-    store.notify("error", `${text(prefix)}: ${store.errorText(toAppError(error))}`);
+  function fail(error: unknown): void {
+    store.notify("error", store.errorText(toAppError(error)));
   }
 
   // Selection
@@ -241,7 +240,7 @@ export function createLibraryController(store: AppStore) {
     }
     const name = renameValue().trim();
     if (name === "") {
-      renameError.set(text("library.rename.invalid"));
+      renameError.set(text("common.nameRequired"));
       return;
     }
     if (name === target.display_name) {
@@ -390,25 +389,25 @@ export function createLibraryController(store: AppStore) {
 
   function report(snapshot: OperationSnapshot, singleCheckName?: string): void {
     if (snapshot.state === "cancelled") {
-      store.notify("info", text("library.notice.cancelled"));
+      store.notify("info", text("common.cancelled"));
       return;
     }
     if (snapshot.state === "failed") {
       if (snapshot.error === null) {
-        store.notify("error", text("library.notice.failed"));
+        store.notify("error", text("operation.failed"));
         return;
       }
       const error = toAppError(snapshot.error);
       if (isCopySyncFailure(error)) {
         store.notify(
           "warning",
-          text("library.notice.updatedCopiesFailed", { paths: copySyncPaths(error).join("、") }),
+          text("library.notice.updatedCopiesFailed", { paths: copySyncPaths(error).join(", ") }),
         );
         return;
       }
       const target = locallyModifiedSkill(error);
       if (target === null) {
-        fail("library.notice.failed", error);
+        fail(error);
         return;
       }
       overwriteTarget.set(target);
@@ -420,10 +419,7 @@ export function createLibraryController(store: AppStore) {
         if (singleCheckName !== undefined) {
           const failure = result?.failed[0];
           if (failure !== undefined) {
-            store.notify(
-              "warning",
-              `${text("library.notice.checkOneFailed", { name: singleCheckName })}: ${store.errorText(failure.error)}`,
-            );
+            store.notify("warning", store.errorText(failure.error));
             return;
           }
           const available = (result?.checked ?? []).some(
@@ -470,7 +466,7 @@ export function createLibraryController(store: AppStore) {
           return;
         }
         if (deleted === 0 && failures.length === 1) {
-          fail("library.delete.title", failures[0].error);
+          fail(failures[0].error);
           return;
         }
         store.notify(

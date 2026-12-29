@@ -40,7 +40,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
           checked={c.localAllSelected()}
           indeterminate={c.localSomeSelected()}
           disabled={c.localBusy() || c.localCandidates().length === 0}
-          label={text("import.selectAll")}
+          label={text("common.selectAll")}
           onChange={c.toggleAllLocal}
           testID="import-local-select-all"
         />
@@ -100,7 +100,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
           </If>
           <If when={c.localPendingId()}>
             {() => (
-              <Banner tone="info" message={text("import.local.running")}>
+              <Banner tone="info" message={text("import.running")}>
                 <Button
                   label={text("common.cancel")}
                   size="sm"
@@ -144,7 +144,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
             {() => (
               <View class="flex-row justify-end">
                 <Button
-                  label={text("import.local.discard")}
+                  label={text("common.clear")}
                   size="sm"
                   variant="ghost"
                   disabled={c.localBusy()}
@@ -161,7 +161,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
         {() => (
           <EmptyState
             icon="folder"
-            title={text("import.local.empty")}
+            title={text("common.noSkills")}
             hint={text("import.local.emptyHint")}
           />
         )}
@@ -195,11 +195,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                         </If>
                         <View class="flex-1 flex-row items-center gap-2">
                           <Label variant="strong">{group().label}</Label>
-                          <Badge
-                            label={text("import.local.groupCount", {
-                              count: group().candidates.length,
-                            })}
-                          />
+                          <Badge label={String(group().candidates.length)} />
                         </View>
                         <Label variant="caption" tone="muted" lines={1} class="max-w-[50%]">
                           {group().roots.length === 1
@@ -263,9 +259,6 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
         closeLabel={text("common.close")}
         onClose={() => c.localReportOpen.set(false)}
         size="lg"
-        footer={
-          <Button label={text("common.close")} onPress={() => c.localReportOpen.set(false)} />
-        }
       >
         <List<LocalImportItem>
           each={c.localReport()?.items ?? []}
@@ -288,14 +281,8 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                   />
                 </View>
                 <Label variant="caption" tone="muted">{item().path}</Label>
-                <If when={item().skill}>
-                  {(skill) => (
-                    <Label variant="caption">
-                      {text("import.local.finalSkill", {
-                        name: skill().display_name,
-                      })}
-                    </Label>
-                  )}
+                <If when={item().skill?.display_name !== item().name ? item().skill?.display_name ?? null : null}>
+                  {(name) => <Label variant="caption">{"→ " + name()}</Label>}
                 </If>
                 <If when={item().unmanaged_copy}>
                   {(copy) => (

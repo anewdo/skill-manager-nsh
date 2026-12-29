@@ -6,7 +6,6 @@ import {
   IconButton,
   Label,
   Page,
-  PageHeader,
   Section,
   Segmented,
   SelectField,
@@ -63,17 +62,15 @@ export function SettingsPage(props: { store: AppStore }) {
 
   return (
     <Page>
-      <PageHeader title={text("settings.title")} />
-
       <Scroll class="flex-1">
         <View class="flex-row justify-center">
-          <View class="flex-1 max-w-[720px] gap-4 px-6 pb-6">
+          <View class="flex-1 max-w-[720px] gap-4 px-6 pt-5 pb-6">
             <If when={c.saveError()}>
               {(message) => (
                 <Banner tone="danger" message={message()} testID="settings-save-error">
                   <IconButton
                     icon="close"
-                    label={text("settings.dismiss")}
+                    label={text("common.close")}
                     onPress={c.dismissSaveError}
                   />
                 </Banner>
@@ -131,10 +128,7 @@ export function SettingsPage(props: { store: AppStore }) {
                   </SettingRow>
                 )}
               </If>
-              <SettingRow
-                label={text("settings.mirror.title")}
-                hint={text("settings.mirror.hint")}
-              >
+              <SettingRow label={text("settings.mirror.title")}>
                 <Switch
                   checked={c.mirrorEnabled()}
                   label={text("settings.mirror.title")}
@@ -167,20 +161,10 @@ export function SettingsPage(props: { store: AppStore }) {
                       onPress={() => void c.testConnectivity()}
                       testID="settings-test-connectivity"
                     />
-                    <Each of={c.testChecks().filter((check) => !check.ok && check.error !== null)}>
-                      {(check) => (
-                        <Label variant="caption" tone="danger" lines={2}>
-                          {`${text(targetKeys[check().target])}: ${connectivityFailureText(
-                            text,
-                            check().error ?? "",
-                          )}`}
-                        </Label>
-                      )}
-                    </Each>
                     <If when={c.testError()}>
                       {(error) => (
                         <Label variant="caption" tone="danger" testID="settings-connectivity-error">
-                          {`${text("settings.proxy.test.error")}: ${props.store.errorText(error())}`}
+                          {props.store.errorText(error())}
                         </Label>
                       )}
                     </If>
@@ -199,10 +183,10 @@ export function SettingsPage(props: { store: AppStore }) {
                           color={check().ok ? "success" : "destructive"}
                         />
                         <Label variant="caption" tone={check().ok ? "default" : "danger"}>
-                          {`${text(targetKeys[check().target])} ${
+                          {`${text(targetKeys[check().target])} · ${
                             check().ok
                               ? text("settings.proxy.test.ok", { latency: check().latency_ms })
-                              : text("settings.proxy.test.fail")
+                              : connectivityFailureText(text, check().error ?? "")
                           }`}
                         </Label>
                       </View>
@@ -237,7 +221,7 @@ export function SettingsPage(props: { store: AppStore }) {
                   {(error) => (
                     <Banner
                       tone="danger"
-                      message={`${text("settings.data.error")}: ${props.store.errorText(error())}`}
+                      message={props.store.errorText(error())}
                     >
                       <Button
                         label={text("common.retry")}

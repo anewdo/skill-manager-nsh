@@ -51,7 +51,7 @@ export function createSettingsController(store: AppStore) {
       await store.saveSettings(patch);
       return true;
     } catch (error) {
-      saveError.set(`${text("settings.saveFailed")}: ${store.errorText(toAppError(error))}`);
+      saveError.set(store.errorText(toAppError(error)));
       return false;
     }
   }

@@ -8,14 +8,6 @@ export const viewModeKeys: Record<ViewMode, MessageKey> = {
   card: "library.view.card",
 };
 
-export const filterKeys: Record<StatusFilter, MessageKey> = {
-  all: "library.filter.all",
-  clean: "library.filter.clean",
-  modified: "library.filter.modified",
-  missing: "library.filter.missing",
-  update_available: "library.filter.update_available",
-};
-
 export const localStateKeys: Record<LocalState, MessageKey> = {
   clean: "library.state.clean",
   modified: "library.state.modified",
@@ -23,8 +15,16 @@ export const localStateKeys: Record<LocalState, MessageKey> = {
   unknown: "library.state.unknown",
 };
 
+export const filterKeys: Record<StatusFilter, MessageKey> = {
+  all: "library.filter.all",
+  clean: "library.state.clean",
+  modified: "library.state.modified",
+  missing: "library.state.missing",
+  update_available: "library.updateState.available",
+};
+
 export const updateStateKeys: Record<UpdateState, MessageKey> = {
-  unknown: "library.updateState.unknown",
+  unknown: "library.state.unknown",
   up_to_date: "library.updateState.up_to_date",
   available: "library.updateState.available",
   check_failed: "library.updateState.check_failed",

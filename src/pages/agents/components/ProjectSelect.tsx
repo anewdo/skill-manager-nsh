@@ -78,7 +78,7 @@ export function ProjectSelect(props: ProjectSelectProps) {
       offset={4}
       margin={8}
       padding="none"
-      class="overflow-hidden"
+      class="w-[270px] overflow-hidden"
       trigger={
         <Pressable
           class={cx(
@@ -98,7 +98,7 @@ export function ProjectSelect(props: ProjectSelectProps) {
           <If
             when={selected()}
             else={
-              <Label variant="body" tone="muted" lines={1} class="flex-1">
+              <Label variant="body" tone="muted" lines={1} class="min-w-0 flex-1">
                 {props.placeholder}
               </Label>
             }
@@ -148,7 +148,7 @@ export function ProjectSelect(props: ProjectSelectProps) {
                   size={14}
                   color={isSelected(option().path) ? "primary" : "muted-foreground"}
                 />
-                <Label variant="body" lines={1} class="flex-1">
+                <Label variant="body" lines={1} class="min-w-0 flex-1">
                   {option().name}
                 </Label>
               </Pressable>

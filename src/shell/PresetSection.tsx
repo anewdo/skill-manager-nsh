@@ -25,13 +25,13 @@ export function PresetSection(props: PresetSectionProps) {
   const presets = () => props.store.presets();
 
   return (
-    <View class="min-h-0 flex-1" testID="presets-section">
+    <View class="min-h-0" testID="presets-section">
       <Collapsible
         open={!collapsed()}
-        class="min-h-0 flex-1"
+        class="min-h-0"
         content={
-          <View class="min-h-0 flex-1 gap-1">
-            <Scroll class="min-h-0 flex-1">
+          <View class="min-h-0 gap-1">
+            <Scroll class="min-h-0 max-h-[180px]">
               <View class="gap-1">
                 <If when={presets().length > 0}>
                   {() => (
@@ -68,14 +68,14 @@ export function PresetSection(props: PresetSectionProps) {
                               <View class="flex-row items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                                 <IconButton
                                   icon="rename"
-                                  label={text("presets.rename")}
+                                  label={text("common.rename")}
                                   size="sm"
                                   onPress={() => controller.startRename(preset())}
                                   testID={`preset-rename-${preset().id}`}
                                 />
                                 <IconButton
                                   icon="trash"
-                                  label={text("presets.delete")}
+                                  label={text("common.delete")}
                                   tone="danger"
                                   size="sm"
                                   onPress={() => controller.requestDelete(preset())}
@@ -92,12 +92,9 @@ export function PresetSection(props: PresetSectionProps) {
 
                 <If when={presets().length === 0}>
                   {() => (
-                    <View class="gap-0.5 px-3 py-2">
+                    <View class="px-3 py-2">
                       <Label variant="caption" tone="muted">
                         {text("presets.empty")}
-                      </Label>
-                      <Label variant="caption" tone="muted">
-                        {text("presets.emptyHint")}
                       </Label>
                     </View>
                   )}
@@ -151,14 +148,14 @@ export function PresetSection(props: PresetSectionProps) {
         footer={
           <View class="flex-row items-center gap-2">
             <Button
-              label={text("presets.cancel")}
+              label={text("common.cancel")}
               variant="ghost"
               size="sm"
               onPress={controller.closeCreate}
               testID="preset-create-cancel"
             />
             <Button
-              label={text("presets.save")}
+              label={text("common.save")}
               variant="primary"
               size="sm"
               busy={controller.createBusy()}
@@ -193,14 +190,14 @@ export function PresetSection(props: PresetSectionProps) {
         footer={
           <View class="flex-row items-center gap-2">
             <Button
-              label={text("presets.cancel")}
+              label={text("common.cancel")}
               variant="ghost"
               size="sm"
               onPress={controller.cancelRename}
               testID="preset-rename-cancel"
             />
             <Button
-              label={text("presets.save")}
+              label={text("common.save")}
               variant="primary"
               size="sm"
               busy={controller.renameBusy()}
@@ -237,14 +234,14 @@ export function PresetSection(props: PresetSectionProps) {
         footer={
           <View class="flex-row items-center gap-2">
             <Button
-              label={text("presets.cancel")}
+              label={text("common.cancel")}
               variant="ghost"
               size="sm"
               onPress={controller.closeDelete}
               testID="preset-delete-cancel"
             />
             <Button
-              label={text("presets.deleteConfirm")}
+              label={text("common.delete")}
               variant="danger"
               size="sm"
               busy={controller.deleteBusy()}

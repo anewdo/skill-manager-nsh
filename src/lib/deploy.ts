@@ -97,7 +97,7 @@ const deployReasonKeys: Record<DeploymentReason, MessageKey> = {
   dangling_link: "agents.deploy.reason.danglingLink",
   unreadable: "agents.deploy.reason.unreadable",
   special_file: "agents.deploy.reason.specialFile",
-  skill_missing: "agents.deploy.reason.skillMissing",
+  skill_missing: "agents.deploy.skillMissing",
   paused: "agents.deploy.reason.paused",
 };
 
@@ -146,7 +146,7 @@ export function deployFailureText(
       return t("agents.deploy.writeFailed");
     case "recovery_failed":
       return t("agents.deploy.recoveryFailed", {
-        paths: failurePaths(error).join("、"),
+        paths: failurePaths(error).join(", "),
       });
     default:
       return errorText(error);

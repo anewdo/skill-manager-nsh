@@ -1,4 +1,3 @@
-import { Button } from "../../../components/ui";
 import { SkillDetailModal } from "../../../components/skill-detail-modal";
 import type { AppStore } from "../../../store";
 import type { PresetsController } from "../controller";
@@ -22,14 +21,6 @@ export function PresetPreviewModal(props: {
       }
       subtitle={detail()?.local.path}
       closeLabel={text("common.close")}
-      footer={
-        <Button
-          label={text("common.close")}
-          variant="ghost"
-          onPress={c.closePreview}
-          testID="preset-preview-close"
-        />
-      }
       onClose={c.closePreview}
       onClosed={c.previewClosed}
       loading={c.previewLoading()}

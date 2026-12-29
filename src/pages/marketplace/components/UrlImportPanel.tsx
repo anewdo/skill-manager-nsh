@@ -49,7 +49,7 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
           </Banner>}
         </If>
         <If when={c.pendingId()}>
-          {() => <Banner tone="info" message={text("import.url.running")}>
+          {() => <Banner tone="info" message={text("import.running")}>
             <Button label={text("common.cancel")} variant="ghost" size="sm" onPress={c.cancel} testID="import-url-cancel" />
           </Banner>}
         </If>
@@ -69,16 +69,16 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
         </If>
       </Notices>
       <If when={c.discovery() !== null && c.candidates().length === 0}>
-        {() => <EmptyState icon="github" title={text("import.url.empty")} hint={text("import.url.emptyHint")} />}
+        {() => <EmptyState icon="github" title={text("common.noSkills")} hint={text("import.url.emptyHint")} />}
       </If>
       <If when={c.discovery() === null && !c.loading() && c.error() === null && c.report() === null}>
-        {() => <EmptyState icon="github" title={text("import.url.initial")} hint={text("import.url.initialHint")} />}
+        {() => <EmptyState icon="github" title={text("import.url.initial")} />}
       </If>
       <If when={c.candidates().length > 0}>
         {() => <>
           <Toolbar>
             <Checkbox checked={c.allSelected()} indeterminate={c.someSelected()} disabled={c.busy()}
-              label={text("import.selectAll")} onChange={c.toggleAll} testID="import-url-select-all" />
+              label={text("common.selectAll")} onChange={c.toggleAll} testID="import-url-select-all" />
             <Label tone="muted">{text("import.local.found", { count: c.candidates().length })}</Label>
           </Toolbar>
           <List<UrlCandidate> each={c.candidates()} keyExtractor={(candidate) => candidate.id}
@@ -92,11 +92,11 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
                 <Label tone="muted" lines={2}>{candidate().description}</Label>
                 <Label variant="caption" tone="muted" selectable>{candidate().path || "/"}</Label>
                 <If when={candidate().existing}>
-                  {(skill) => <Label variant="caption">{text("import.url.existing", { name: skill().display_name, path: skill().root_relpath })}</Label>}
+                  {() => <Label variant="caption">{text("import.url.existing")}</Label>}
                 </If>
               </View>
               <If when={candidate().existing}>
-                {(skill) => <Button label={text("import.url.openUpdate")} variant="ghost" size="sm"
+                {(skill) => <Button label={text("library.update")} variant="ghost" size="sm"
                   disabled={c.busy()} onPress={() => props.onOpenLibrary(skill().id)} />}
               </If>
             </ListRow>}
@@ -104,7 +104,6 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
         </>}
       </If>
       <Modal open={c.reportOpen()} title={text("import.local.results")} size="lg"
-        footer={<Button label={text("common.close")} onPress={() => c.reportOpen.set(false)} />}
         closeLabel={text("common.close")} onClose={() => c.reportOpen.set(false)}>
         <List<LocalImportItem> each={c.report()?.items ?? []} keyExtractor={(item) => item.candidate_id}
           estimatedItemSize={104} class="h-[360px]" contentClass="gap-2" testID="import-url-result-list">
@@ -115,13 +114,13 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
                 <Badge label={text(`import.local.status.${item().status}`)} tone={item().status === "failed" ? "danger" : item().status === "cancelled" ? "neutral" : "success"} />
               </View>
               <Label variant="caption" tone="muted">{item().path || "/"}</Label>
-              <If when={item().skill}>
-                {(skill) => <Label variant="caption">{text("import.local.finalSkill", { name: skill().display_name })}</Label>}
+              <If when={item().skill?.display_name !== item().name ? item().skill?.display_name ?? null : null}>
+                {(name) => <Label variant="caption">{"→ " + name()}</Label>}
               </If>
               <If when={item().error}>{(error) => <Label variant="caption" tone="danger">{props.store.errorText(error())}</Label>}</If>
             </View>
             <If when={item().skill?.source}>
-              {() => <Button label={text("import.url.openUpdate")} size="sm" variant="ghost"
+              {() => <Button label={text("library.update")} size="sm" variant="ghost"
                 onPress={() => { c.reportOpen.set(false); props.onOpenLibrary(item().skill!.id); }} />}
             </If>
           </ListRow>}

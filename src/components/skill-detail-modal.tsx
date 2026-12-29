@@ -34,10 +34,7 @@ export function SkillDetailModal(props: {
       <View class="gap-3">
         <If when={props.error}>
           {(error) => (
-            <Banner
-              tone="danger"
-              message={`${text("library.detail.error")}: ${props.store.errorText(error())}`}
-            >
+            <Banner tone="danger" message={props.store.errorText(error())}>
               <Button
                 label={text("common.retry")}
                 variant="ghost"
@@ -48,15 +45,14 @@ export function SkillDetailModal(props: {
           )}
         </If>
         <If when={props.detail === null && props.loading}>
-          {() => <LoadingState label={text("library.detail.loading")} />}
+          {() => <LoadingState label={text("common.loading")} />}
         </If>
         <If when={props.detail}>
           {(value) => (
             <Scroll class="max-h-[480px]" contentClass="gap-3">
-              <Label tone="muted">
-                {value().local.metadata?.description ||
-                  text("library.detail.noDescription")}
-              </Label>
+              <If when={value().local.metadata?.description}>
+                {(description) => <Label tone="muted">{description()}</Label>}
+              </If>
               <If when={value().local.skill_md_error}>
                 {(error) => (
                   <Banner

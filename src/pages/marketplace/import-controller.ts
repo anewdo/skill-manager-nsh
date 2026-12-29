@@ -71,7 +71,7 @@ export function createImportController(store: AppStore) {
         id: item.candidate_id,
         name: item.name,
         reason:
-          item.error === null ? text("import.local.unknownError") : store.errorText(item.error),
+          item.error === null ? text("operation.failed") : store.errorText(item.error),
       }));
   });
   const localHasZip = computed(() => localDiscovery().sources.some((source) => source.kind === "zip"));
@@ -108,10 +108,7 @@ export function createImportController(store: AppStore) {
       );
       localReport.set(null);
     } catch (error) {
-      store.notify(
-        "error",
-        `${text("import.local.discoveryFailed")}: ${store.errorText(toAppError(error))}`,
-      );
+      store.notify("error", store.errorText(toAppError(error)));
     } finally {
       localLoading.set(false);
     }

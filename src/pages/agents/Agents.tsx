@@ -19,7 +19,6 @@ import {
   SkeletonCards,
   Switch,
   TextField,
-  Toolbar,
 } from "../../components/ui";
 import type { MessageKey } from "../../i18n";
 import { deployReasonKey } from "../../lib/deploy";
@@ -42,7 +41,7 @@ import { ProjectSelect } from "./components/ProjectSelect";
 
 const managedSourceKeys: Record<AgentManagedSource, MessageKey> = {
   skills_sh: "agents.badge.skillsSh",
-  import: "agents.badge.import",
+  import: "library.source.local",
 };
 
 const deployModes: readonly DeployMode[] = ["link", "copy"];
@@ -139,9 +138,9 @@ function DeploymentRow(props: {
         case "deployment_missing":
           return props.text("agents.deploy.anomalyMissing");
         case "entry_differs":
-          return props.text("agents.deploy.anomalyDiffers");
+          return props.text("agents.deploy.anomaly");
         case "skill_files_missing":
-          return props.text("agents.deploy.anomalySkillMissing");
+          return props.text("agents.deploy.skillMissing");
         default:
           return props.text("agents.deploy.anomaly");
       }
@@ -221,12 +220,9 @@ function AgentList(props: {
         </NavList>
         <If when={agents().length === 0}>
           {() => (
-            <View class="gap-0.5 px-3 py-2">
+            <View class="px-3 py-2">
               <Label variant="caption" tone="muted">
                 {text("agents.noneVisible")}
-              </Label>
-              <Label variant="caption" tone="muted">
-                {text("agents.noneVisibleHint")}
               </Label>
             </View>
           )}
@@ -284,15 +280,17 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
         </If>
       </View>
 
-      <Toolbar>
-        <Segmented
-          options={scopes}
-          value={c.scope()}
-          size="md"
-          label={(option) => text(scopeKeys[option])}
-          onChange={c.scope.set}
-          testID="workspace-scope"
-        />
+      <View class="flex-row items-center pb-3">
+        <View class="w-[180px] shrink-0 flex-row items-center pl-6">
+          <Segmented
+            options={scopes}
+            value={c.scope()}
+            size="md"
+            label={(option) => text(scopeKeys[option])}
+            onChange={c.scope.set}
+            testID="workspace-scope"
+          />
+        </View>
         <If when={c.scope() === "project"}>
           {() => (
             <ProjectSelect
@@ -303,7 +301,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
               emptyLabel={text("workspace.projectHistoryEmpty")}
               chooseProjectLabel={text("workspace.chooseProject")}
               removeLabel={text("workspace.removeProject")}
-              label={text("workspace.projectSelectLabel")}
+              label={text("workspace.chooseProject")}
               onSelect={c.useProject}
               onChooseProject={() => void c.chooseProject()}
               onRemove={c.removeProject}
@@ -312,31 +310,33 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
           )}
         </If>
         <View class="flex-1" />
-        <TextField
-          class="w-[240px]"
-          icon="search"
-          value={c.query()}
-          placeholder={text("agents.searchPlaceholder")}
-          clearLabel={text("common.clear")}
-          onChange={(value) => c.query.set(value)}
-          testID="agents-search"
-        />
-        <Button
-          label={text("agents.deploy.addSkill")}
-          icon="plus"
-          variant="primary"
-          disabled={c.targetRoot() === null}
-          onPress={c.openDrawer}
-          testID="agents-deploy-open"
-        />
-        <Button
-          label={text("agents.refresh")}
-          icon="refresh"
-          busy={c.busy()}
-          onPress={c.refresh}
-          testID="agents-refresh"
-        />
-      </Toolbar>
+        <View class="flex-row items-center gap-3 pr-6">
+          <TextField
+            class="w-[240px]"
+            icon="search"
+            value={c.query()}
+            placeholder={text("common.searchSkills")}
+            clearLabel={text("common.clear")}
+            onChange={(value) => c.query.set(value)}
+            testID="agents-search"
+          />
+          <Button
+            label={text("agents.deploy.addSkill")}
+            icon="plus"
+            variant="primary"
+            disabled={c.targetRoot() === null}
+            onPress={c.openDrawer}
+            testID="agents-deploy-open"
+          />
+          <Button
+            label={text("common.refresh")}
+            icon="refresh"
+            busy={c.busy()}
+            onPress={c.refresh}
+            testID="agents-refresh"
+          />
+        </View>
+      </View>
 
       <View class="min-h-0 flex-1 flex-row">
         <AgentList store={props.store} agents={visibleAgents} />
@@ -407,7 +407,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                         <Notices>
                                           <Banner
                                             tone="danger"
-                                            message={`${text("agents.error")}: ${props.store.errorText(error())}`}
+                                            message={props.store.errorText(error())}
                                           >
                                             <Button
                                               label={text("common.retry")}
@@ -455,7 +455,6 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                       <EmptyState
                                         icon="folder"
                                         title={text("agents.empty")}
-                                        hint={text("agents.emptyHint", { name: agent().display_name })}
                                       />
                                     )}
                                   </If>
@@ -465,13 +464,12 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                       <EmptyState
                                         icon="folder"
                                         title={text("agents.noEntries")}
-                                        hint={text("agents.noEntriesHint")}
                                       />
                                     )}
                                   </If>
 
                                   <If when={c.entries().length > 0 && c.filtered().length === 0}>
-                                    {() => <EmptyState icon="searchX" title={text("agents.searchEmpty")} />}
+                                    {() => <EmptyState icon="searchX" title={text("common.noMatches")} />}
                                   </If>
 
                                   <If when={c.filtered().length > 0}>
@@ -506,7 +504,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                             hint={text("workspace.projectUnavailable")}
                           >
                             <Button
-                              label={text("workspace.manageAgents")}
+                              label={text("agents.manage")}
                               icon="bot"
                               variant="primary"
                               onPress={props.onManageAgents}
@@ -520,8 +518,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                   {() => (
                     <EmptyState
                       icon="folder"
-                      title={text("workspace.chooseProject")}
-                      hint={text("workspace.noProjectHint")}
+                      title={text("agents.projectNone")}
                     >
                       <Button
                         label={text("workspace.chooseProject")}
@@ -539,7 +536,6 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                 <EmptyState
                   icon="bot"
                   title={text("agents.noneVisible")}
-                  hint={text("agents.noneVisibleHint")}
                 >
                   <Button
                     label={text("agents.manage")}
@@ -561,7 +557,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
         open={c.drawerOpen()}
         title={text("agents.deploy.title", { name: c.agent()?.display_name ?? "" })}
         subtitle={c.drawer()?.root_path}
-        closeLabel={text("agents.deploy.close")}
+        closeLabel={text("common.close")}
         onClose={c.closeDrawer}
         footer={
           <View class="flex-row items-center justify-between">
@@ -574,7 +570,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
               })}
             </Label>
             <Button
-              label={text("agents.refresh")}
+              label={text("common.refresh")}
               icon="refresh"
               size="sm"
               busy={c.drawerBusy()}
@@ -588,14 +584,14 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
           <TextField
             icon="search"
             value={c.drawerQuery()}
-            placeholder={text("agents.deploy.searchPlaceholder")}
+            placeholder={text("common.searchSkills")}
             clearLabel={text("common.clear")}
             onChange={(value) => c.drawerQuery.set(value)}
             testID="deploy-search"
           />
 
           <If when={c.drawer() === null}>
-            {() => <LoadingState label={text("agents.scanning")} />}
+            {() => <LoadingState label={text("common.loading")} />}
           </If>
 
           <If when={(c.drawer()?.notes.length ?? 0) > 0}>
@@ -615,7 +611,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
             {() => (
               <EmptyState
                 icon="package"
-                title={text("agents.deploy.empty")}
+                title={text("common.noSkills")}
                 hint={text("agents.deploy.emptyHint")}
               />
             )}
@@ -626,7 +622,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
               (c.drawer()?.candidates.length ?? 0) > 0 && c.deployFiltered().length === 0
             }
           >
-            {() => <EmptyState icon="searchX" title={text("agents.deploy.searchEmpty")} />}
+            {() => <EmptyState icon="searchX" title={text("common.noMatches")} />}
           </If>
 
           <If when={c.deployRows().length > 0}>

@@ -11,14 +11,14 @@ export function LibraryDialogs(props: { store: AppStore; controller: LibraryCont
       <Modal
         open={c.renameTarget() !== null}
         size="sm"
-        title={text("library.rename.title")}
+        title={text("common.rename")}
         closeLabel={text("common.close")}
         onClose={c.closeRename}
         footer={
           <>
             <Button label={text("common.cancel")} variant="ghost" onPress={c.closeRename} />
             <Button
-              label={text("library.rename.confirm")}
+              label={text("common.save")}
               variant="primary"
               onPress={c.submitRename}
               testID="library-rename-confirm"
@@ -44,14 +44,14 @@ export function LibraryDialogs(props: { store: AppStore; controller: LibraryCont
 
       <Modal
         open={c.deleteOpen()}
-        title={text("library.delete.title")}
+        title={text("common.delete")}
         closeLabel={text("common.close")}
         onClose={c.closeDelete}
         footer={
           <>
             <Button label={text("common.cancel")} variant="ghost" onPress={c.closeDelete} />
             <Button
-              label={text("library.delete.confirm")}
+              label={text("common.delete")}
               variant="danger"
               onPress={c.confirmDelete}
               testID="library-delete-confirm"

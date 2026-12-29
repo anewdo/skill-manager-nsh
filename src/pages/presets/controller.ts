@@ -19,11 +19,7 @@ import { presetDrawerRows, type PresetDrawerRow } from "./model";
 export type PresetsController = ReturnType<typeof createPresetsController>;
 
 interface MembershipRequest {
-  presetId: string;
-  presetName: string;
   skillId: string;
-  skillName: string;
-  next: boolean;
 }
 
 function setKeyActive(
@@ -141,34 +137,25 @@ export function createPresetsController(store: AppStore) {
     void store.refreshPresets();
 
     if (snapshot.state === "cancelled") {
-      store.notify("info", text("presets.notice.cancelled"));
+      store.notify("info", text("common.cancelled"));
       return;
     }
     if (snapshot.state === "failed") {
       store.notify(
         "error",
         snapshot.error === null
-          ? text("presets.notice.failed")
-          : `${text("presets.notice.failed")}: ${store.errorText(snapshot.error)}`,
+          ? text("operation.failed")
+          : store.errorText(snapshot.error),
       );
       return;
     }
     const outcome = snapshot.result as PresetSyncOutcome | null;
     if (outcome === null) {
-      store.notify("error", text("presets.notice.failed"));
+      store.notify("error", text("operation.failed"));
       return;
     }
-    const summary = text(
-      request.next ? "presets.notice.added" : "presets.notice.removed",
-      {
-        skill: request.skillName,
-        name: request.presetName,
-      },
-    );
-    if (outcome.failures.length === 0) {
-      store.notify("success", summary);
-    } else {
-      store.notify("warning", `${summary} · ${failureSuffix(outcome.failures)}`);
+    if (outcome.failures.length > 0) {
+      store.notify("warning", failureSuffix(outcome.failures));
     }
   }
 
@@ -179,13 +166,7 @@ export function createPresetsController(store: AppStore) {
     }
     optimistic.set({ ...optimistic(), [skill.id]: next });
     setKeyActive(pending, skill.id, true);
-    const request: MembershipRequest = {
-      presetId: current.id,
-      presetName: current.name,
-      skillId: skill.id,
-      skillName: skill.display_name,
-      next,
-    };
+    const request: MembershipRequest = { skillId: skill.id };
     store.startOperation({
       kind: "preset_sync",
       label: { name: current.name, source: "preset" },

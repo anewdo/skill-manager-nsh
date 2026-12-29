@@ -76,7 +76,7 @@ export function OperationRow(props: OperationRowProps) {
             </If>
             <IconButton
               icon="close"
-              label={text("operation.dismiss")}
+              label={text("common.close")}
               onPress={() => props.store.downloads.dismiss(props.snapshot.id)}
             />
           </View>
@@ -86,7 +86,7 @@ export function OperationRow(props: OperationRowProps) {
         {() => (
           <IconButton
             icon="close"
-            label={text("operation.cancel")}
+            label={text("common.cancel")}
             onPress={() => props.store.cancelOperation(props.snapshot.id)}
             testID="operation-cancel"
           />

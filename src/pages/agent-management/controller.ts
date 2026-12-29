@@ -121,7 +121,7 @@ export function createAgentManagementController(store: AppStore) {
 
     const value = draft();
     if (current.field === "name" && value.trim() === "") {
-      editError.set(text("agents.nameRequired"));
+      editError.set(text("common.nameRequired"));
       return;
     }
     const patch: AgentPatch =
@@ -141,11 +141,7 @@ export function createAgentManagementController(store: AppStore) {
       store.notify("success", text("agents.updated", { name }));
     } catch (error) {
       const failure = describe(error);
-      editError.set(
-        failure.field === "form"
-          ? `${text("agents.saveFailed")}: ${failure.message}`
-          : failure.message,
-      );
+      editError.set(failure.message);
     } finally {
       saving.set(false);
     }
@@ -211,7 +207,7 @@ export function createAgentManagementController(store: AppStore) {
     }
     const name = createName().trim();
     if (name === "") {
-      createError.set({ field: "name", message: text("agents.nameRequired") });
+      createError.set({ field: "name", message: text("common.nameRequired") });
       return;
     }
     const draftValue: AgentDraft = {
@@ -227,12 +223,7 @@ export function createAgentManagementController(store: AppStore) {
       createOpen.set(false);
       store.notify("success", text("agents.created", { name }));
     } catch (error) {
-      const failure = describe(error);
-      createError.set(
-        failure.field === "form"
-          ? { field: "form", message: `${text("agents.createFailed")}: ${failure.message}` }
-          : failure,
-      );
+      createError.set(describe(error));
     } finally {
       creating.set(false);
     }
@@ -274,8 +265,7 @@ export function createAgentManagementController(store: AppStore) {
       store.notify("success", text("agents.deleted", { name: target.display_name }));
     } catch (error) {
       const failure = toAppError(error);
-      const reason = agentDeleteError(failure, text) ?? store.errorText(failure);
-      deleteError.set(`${text("agents.deleteFailed")}: ${reason}`);
+      deleteError.set(agentDeleteError(failure, text) ?? store.errorText(failure));
     } finally {
       deleting.set(false);
     }

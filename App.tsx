@@ -91,7 +91,7 @@ function App() {
               <Notices>
                 <Banner
                   tone="warning"
-                  message={`${store.text("app.stateError")}: ${store.errorText(error())}`}
+                  message={store.errorText(error())}
                 >
                   <Button
                     label={store.text("common.retry")}

@@ -9,7 +9,7 @@ import type { EntryStatus } from "../model";
 
 const statusKeys: Record<EntryStatus, MessageKey> = {
   available: "marketplace.card.install",
-  queued: "marketplace.card.installQueued",
+  queued: "operation.waiting",
   installing: "marketplace.card.installing",
   installed: "marketplace.card.installed",
 };

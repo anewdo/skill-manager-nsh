@@ -54,7 +54,6 @@ interface WorkspaceTarget {
 interface DeploymentRequest {
   targetKey: string;
   skillId: string;
-  name: string;
   next: boolean;
 }
 
@@ -310,7 +309,7 @@ export function createAgentsController(store: AppStore) {
       return {
         ...row,
         presetNote: text("agents.deploy.presetProvided", {
-          names: names.join("、"),
+          names: names.join(" / "),
         }),
       };
     });
@@ -347,15 +346,12 @@ export function createAgentsController(store: AppStore) {
           scans.set({ ...scans(), [key]: result });
         }
       } catch (error) {
-        if (
-          sequences.get(key) === request &&
-          agentByKey(store.agents(), target.agentKey) !== null
-        ) {
-          store.notify(
-            "error",
-            `${text("agents.scanFailed")}: ${store.errorText(toAppError(error))}`,
-          );
-        }
+      if (
+        sequences.get(key) === request &&
+        agentByKey(store.agents(), target.agentKey) !== null
+      ) {
+        store.notify("error", store.errorText(toAppError(error)));
+      }
       } finally {
         if (sequences.get(key) === request) {
           setKeyActive(scanning, key, false);
@@ -406,10 +402,7 @@ export function createAgentsController(store: AppStore) {
         drawerSequences.get(key) === request &&
         agentByKey(store.agents(), target.agentKey) !== null
       ) {
-        store.notify(
-          "error",
-          `${text("agents.deploy.loadFailed")}: ${store.errorText(toAppError(error))}`,
-        );
+        store.notify("error", store.errorText(toAppError(error)));
       }
     } finally {
       if (drawerSequences.get(key) === request) {
@@ -488,7 +481,7 @@ export function createAgentsController(store: AppStore) {
     optimistic.set(clearOptimistic(optimistic(), rowKey));
 
     if (snapshot.state === "cancelled") {
-      store.notify("info", text("agents.deploy.cancelled"));
+      store.notify("info", text("common.cancelled"));
       void loadDrawer(target);
       return;
     }
@@ -513,12 +506,6 @@ export function createAgentsController(store: AppStore) {
       // Retracting keeps the mode it was deployed with as the row's choice.
       modeOverrides.set(setModeOverride(modeOverrides(), rowKey, outcome.mode));
     }
-    store.notify(
-      "success",
-      request.next
-        ? text("agents.deploy.added", { name: request.name })
-        : text("agents.deploy.removed", { name: request.name }),
-    );
     if (outcome.warning !== undefined) {
       if (outcome.warning === "backup_cleanup_failed") {
         store.notify(
@@ -574,7 +561,6 @@ export function createAgentsController(store: AppStore) {
     const request: DeploymentRequest = {
       targetKey: target.key,
       skillId: fresh.skill_id,
-      name: fresh.display_name,
       next,
     };
     store.startOperation({
@@ -625,10 +611,7 @@ export function createAgentsController(store: AppStore) {
   /** Persists the chosen project history through the store's serialized settings queue. */
   function persistProjectHistory(next: string[]): void {
     store.saveSettings({ project_history: next }).catch((error: unknown) => {
-      store.notify(
-        "error",
-        `${text("settings.saveFailed")}: ${store.errorText(toAppError(error))}`,
-      );
+      store.notify("error", store.errorText(toAppError(error)));
     });
   }
 
@@ -648,10 +631,7 @@ export function createAgentsController(store: AppStore) {
       }
       useProject(displayPath(picked));
     } catch (error) {
-      store.notify(
-        "error",
-        `${text("workspace.chooseProject")}: ${store.errorText(toAppError(error))}`,
-      );
+      store.notify("error", store.errorText(toAppError(error)));
     }
   }
 
@@ -682,21 +662,21 @@ export function createAgentsController(store: AppStore) {
     void store.refreshPresets();
 
     if (snapshot.state === "cancelled") {
-      store.notify("info", text("presets.notice.cancelled"));
+      store.notify("info", text("common.cancelled"));
       return;
     }
     if (snapshot.state === "failed") {
       store.notify(
         "error",
         snapshot.error === null
-          ? text("presets.notice.failed")
-          : `${text("presets.notice.failed")}: ${store.errorText(snapshot.error)}`,
+          ? text("operation.failed")
+          : store.errorText(snapshot.error),
       );
       return;
     }
     const outcome = snapshot.result as PresetDeploymentOutcome | null;
     if (outcome === null) {
-      store.notify("error", text("presets.notice.failed"));
+      store.notify("error", text("operation.failed"));
       return;
     }
     const summary = text(

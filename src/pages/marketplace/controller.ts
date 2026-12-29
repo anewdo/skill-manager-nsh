@@ -23,7 +23,6 @@ export type MarketplaceController = ReturnType<typeof createMarketplaceControlle
 
 /** The marketplace page's state: the ranking or search shown, and the preview open. */
 export function createMarketplaceController(store: AppStore) {
-  const text = store.text;
   const kind = signal<LeaderboardKind>("all_time");
   const query = signal("");
   const appliedQuery = signal("");
@@ -154,10 +153,7 @@ export function createMarketplaceController(store: AppStore) {
     try {
       await store.saveSettings({ show_market_avatars: value });
     } catch (error) {
-      store.notify(
-        "error",
-        `${text("settings.saveFailed")}: ${store.errorText(toAppError(error))}`,
-      );
+      store.notify("error", store.errorText(toAppError(error)));
     }
   }
 

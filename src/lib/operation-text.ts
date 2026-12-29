@@ -116,9 +116,7 @@ export function operationDetail(
     }
     if (progress.bytes !== undefined) {
       const total =
-        progress.bytes_total === undefined
-          ? t("operation.unknownTotal")
-          : formatBytes(progress.bytes_total);
+        progress.bytes_total === undefined ? "—" : formatBytes(progress.bytes_total);
       parts.push(`${formatBytes(progress.bytes)} / ${total}`);
     }
     return parts.join(" · ");

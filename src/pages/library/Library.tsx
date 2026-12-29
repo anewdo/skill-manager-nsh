@@ -62,15 +62,12 @@ export function LibraryPage(props: LibraryPageProps) {
 
   return (
     <Page>
-      <PageHeader
-        title={text("library.title")}
-        subtitle={text("library.subtitle", { count: c.skills().length })}
-      >
+      <PageHeader title={text("nav.library")}>
         <TextField
           class="w-[260px]"
           icon="search"
           value={c.query()}
-          placeholder={text("library.searchPlaceholder")}
+          placeholder={text("common.searchSkills")}
           clearLabel={text("common.clear")}
           onChange={(value) => c.query.set(value)}
           testID="library-search"
@@ -104,7 +101,7 @@ export function LibraryPage(props: LibraryPageProps) {
                 checked={c.allFilteredSelected()}
                 indeterminate={c.someFilteredSelected()}
                 disabled={c.busy() || c.filtered().length === 0}
-                label={text("library.selectAll")}
+                label={text("common.selectAll")}
                 onChange={c.toggleAll}
                 testID="library-select-all"
               />
@@ -167,11 +164,7 @@ export function LibraryPage(props: LibraryPageProps) {
 
       <If when={c.skills().length === 0 && props.store.skillsError() === null}>
         {() => (
-          <EmptyState
-            icon="package"
-            title={text("library.empty")}
-            hint={text("library.emptyHint")}
-          >
+          <EmptyState icon="package" title={text("common.noSkills")}>
             <Button
               label={text("library.openMarketplace")}
               icon="store"
@@ -184,14 +177,7 @@ export function LibraryPage(props: LibraryPageProps) {
       </If>
 
       <If when={c.skills().length > 0 && c.filtered().length === 0}>
-        {() => (
-          <EmptyState
-            icon="searchX"
-            title={
-              c.query().trim() !== "" ? text("library.searchEmpty") : text("library.filteredEmpty")
-            }
-          />
-        )}
+        {() => <EmptyState icon="searchX" title={text("common.noMatches")} />}
       </If>
 
       <If when={c.filtered().length > 0 && c.view() === "list"}>

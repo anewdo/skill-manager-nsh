@@ -46,9 +46,12 @@ export function localImportRows(
 }
 
 export function summarizeImport(report: LocalImportReport, text: TextFn): string {
-  const counts = { added: 0, existing: 0, updated: 0, failed: 0, cancelled: 0 };
+  const counts = { added: 0, updated: 0, existing: 0, failed: 0, cancelled: 0 };
   for (const item of report.items) counts[item.status] += 1;
-  return text("import.local.summary", counts);
+  const parts = (Object.keys(counts) as (keyof typeof counts)[])
+    .filter((status) => counts[status] > 0)
+    .map((status) => `${text(`import.local.status.${status}`)} ${counts[status]}`);
+  return parts.length > 0 ? parts.join(" · ") : "0";
 }
 
 /** 按本地来源分组，保留发现顺序。 */
@@ -67,7 +70,7 @@ export function groupCandidates(
         label:
           candidate.origin.kind === "agent"
             ? candidate.origin.label
-            : text("import.origin.custom"),
+            : text("agents.custom"),
         roots: [root],
         candidates: [candidate],
       });

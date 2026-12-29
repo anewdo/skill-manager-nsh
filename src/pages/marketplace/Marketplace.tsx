@@ -56,12 +56,6 @@ const tabIcons: Record<MarketplaceTab, IconName> = {
   url: "github",
 };
 
-const subtitleKeys: Record<MarketplaceTab, MessageKey> = {
-  square: "marketplace.subtitle.square",
-  local: "marketplace.subtitle.local",
-  url: "marketplace.subtitle.url",
-};
-
 export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: string) => void }) {
   const text = props.store.text;
   const c = createMarketplaceController(props.store);
@@ -78,12 +72,6 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
         class="pt-3"
         testID="marketplace-tab"
       />
-
-      <View class="px-6 pt-3">
-        <Label variant="body" tone="muted">
-          {text(subtitleKeys[imp.tab()])}
-        </Label>
-      </View>
 
       <If when={imp.tab() === "square"}>
         {() => (
@@ -117,20 +105,17 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
             </Toolbar>
 
             <Toolbar>
-              <If
-                when={!c.searching()}
-                else={<Label tone="muted">{text("marketplace.searchResults")}</Label>}
-              >
-                {() => (
-                  <Segmented
-                    options={kinds}
-                    value={c.kind()}
-                    label={(option) => text(kindKeys[option])}
-                    onChange={c.selectKind}
-                    testID="marketplace-kind"
-                  />
-                )}
-              </If>
+            <If when={!c.searching()}>
+              {() => (
+                <Segmented
+                  options={kinds}
+                  value={c.kind()}
+                  label={(option) => text(kindKeys[option])}
+                  onChange={c.selectKind}
+                  testID="marketplace-kind"
+                />
+              )}
+            </If>
               <Segmented
                 options={sourceFilters}
                 value={c.sourceFilter()}
@@ -159,7 +144,7 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
                   <Notices>
                     <Banner
                       tone="danger"
-                      message={`${text("marketplace.error.title")}: ${props.store.errorText(error())}`}
+                      message={props.store.errorText(error())}
                       testID="marketplace-error"
                     >
                       <Button
@@ -186,16 +171,16 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
                     <EmptyState
                       icon={c.searching() ? "searchX" : "store"}
                       title={
-                        c.searching() ? text("marketplace.searchEmpty") : text("marketplace.empty")
+                        c.searching() ? text("common.noMatches") : text("common.noSkills")
                       }
                       hint={c.searching() ? undefined : text("marketplace.emptyHint")}
                     />
                   }
                 >
                   {() => (
-                    <EmptyState icon="searchX" title={text("marketplace.filteredEmpty")}>
+                    <EmptyState icon="searchX" title={text("common.noMatches")}>
                       <Button
-                        label={text("marketplace.clearFilter")}
+                        label={text("marketplace.sourceFilter.all")}
                         onPress={() => c.sourceFilter.set("all")}
                       />
                     </EmptyState>

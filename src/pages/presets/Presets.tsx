@@ -63,7 +63,7 @@ export function PresetsPage(props: { store: AppStore }) {
         {() => (
           <EmptyState
             icon="layers"
-            title={text("presets.none")}
+            title={text("presets.empty")}
             hint={text("presets.noneHint")}
           />
         )}
@@ -74,6 +74,7 @@ export function PresetsPage(props: { store: AppStore }) {
           <View class="flex-1">
             <PageHeader
               title={preset().name}
+              subtitle={text("presets.syncHint")}
               leading={<Icon name="layers" size={28} color="primary" />}
             >
               <Badge
@@ -88,35 +89,22 @@ export function PresetsPage(props: { store: AppStore }) {
                 testID="preset-add-skill"
               />
             </PageHeader>
-            <View class="px-6 pb-3">
-              <Label variant="caption" tone="muted">
-                {text("presets.syncHint")}
-              </Label>
-            </View>
 
             <Toolbar>
               <TextField
                 class="w-[260px]"
                 icon="search"
                 value={c.query()}
-                placeholder={text("presets.searchPlaceholder")}
+                placeholder={text("common.searchSkills")}
                 clearLabel={text("common.clear")}
                 onChange={(value) => c.query.set(value)}
                 testID="preset-search"
               />
-              <View class="flex-1" />
-              <Label variant="caption" tone="muted">
-                {text("presets.memberCount", { count: c.memberCount() })}
-              </Label>
             </Toolbar>
 
             <If when={c.members().length === 0}>
               {() => (
-                <EmptyState
-                  icon="package"
-                  title={text("presets.noMembers")}
-                  hint={text("presets.noMembersHint")}
-                >
+                <EmptyState icon="package" title={text("common.noSkills")}>
                   <Button
                     label={text("presets.addSkill")}
                     icon="plus"
@@ -130,7 +118,7 @@ export function PresetsPage(props: { store: AppStore }) {
 
             <If when={c.members().length > 0 && c.filtered().length === 0}>
               {() => (
-                <EmptyState icon="searchX" title={text("presets.searchEmpty")} />
+                <EmptyState icon="searchX" title={text("common.noMatches")} />
               )}
             </If>
 
@@ -164,7 +152,7 @@ export function PresetsPage(props: { store: AppStore }) {
       </If>
       <Drawer
         open={c.drawerOpen()}
-        title={text("presets.drawerTitle", { name: c.preset()?.name ?? "" })}
+        title={text("agents.deploy.title", { name: c.preset()?.name ?? "" })}
         closeLabel={text("common.close")}
         onClose={c.closeDrawer}
       >
@@ -172,7 +160,7 @@ export function PresetsPage(props: { store: AppStore }) {
           <TextField
             icon="search"
             value={c.drawerQuery()}
-            placeholder={text("presets.drawerSearchPlaceholder")}
+            placeholder={text("common.searchSkills")}
             clearLabel={text("common.clear")}
             onChange={(value) => c.drawerQuery.set(value)}
             testID="preset-drawer-search"
@@ -182,8 +170,8 @@ export function PresetsPage(props: { store: AppStore }) {
             {() => (
               <EmptyState
                 icon="package"
-                title={text("presets.drawerEmpty")}
-                hint={text("presets.drawerEmptyHint")}
+                title={text("common.noSkills")}
+                hint={text("agents.deploy.emptyHint")}
               />
             )}
           </If>
@@ -192,7 +180,7 @@ export function PresetsPage(props: { store: AppStore }) {
             when={c.libraryCount() > 0 && c.drawerSkills().length === 0}
           >
             {() => (
-              <EmptyState icon="searchX" title={text("presets.drawerSearchEmpty")} />
+              <EmptyState icon="searchX" title={text("common.noMatches")} />
             )}
           </If>
 

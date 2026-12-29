@@ -110,7 +110,7 @@ function SkillActions(props: SkillItemProps) {
         {() => (
           <IconButton
             icon="refresh"
-            label={props.text("library.checkOne")}
+            label={props.text("library.checkAll")}
             busy={props.checking}
             disabled={props.busy}
             onPress={() => props.onCheck(props.skill)}
@@ -127,14 +127,14 @@ function SkillActions(props: SkillItemProps) {
       />
       <IconButton
         icon="rename"
-        label={props.text("library.rename")}
+        label={props.text("common.rename")}
         disabled={props.busy || deployed()}
         onPress={() => props.onRename(props.skill)}
         testID={`library-rename-${props.skill.display_name}`}
       />
       <IconButton
         icon="trash"
-        label={props.text("library.delete")}
+        label={props.text("common.delete")}
         tone="danger"
         disabled={props.busy}
         onPress={() => props.onDelete(props.skill)}
@@ -191,13 +191,6 @@ export function SkillListRow(props: SkillItemProps) {
             </Label>
           )}
         </If>
-        <If when={props.skill.last_error}>
-          {() => (
-            <Label variant="caption" tone="danger" lines={2}>
-              {props.text("library.lastCheckFailed")}
-            </Label>
-          )}
-        </If>
       </View>
       <DeploymentIcons deployed={props.deployed} size={18} />
       <SkillActions {...props} />
@@ -240,13 +233,6 @@ export function SkillCard(props: SkillItemProps) {
       <Label tone="muted" lines={2} class="min-h-[40px]">
         {props.description ?? "\u00A0"}
       </Label>
-      <If when={props.skill.last_error}>
-        {() => (
-          <Label variant="caption" tone="danger" lines={2}>
-            {props.text("library.lastCheckFailed")}
-          </Label>
-        )}
-      </If>
       <View class="flex-1" />
       <View class="flex-row items-center justify-between gap-2">
         <SkillBadges skill={props.skill} text={props.text} />

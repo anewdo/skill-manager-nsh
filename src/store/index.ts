@@ -162,7 +162,7 @@ export function createAppStore(): AppStore {
         installRetries.delete(snapshot.id);
       }
     },
-    onCancelFailed: (error) => notifyFailure("operation.cancelFailed", error),
+    onCancelFailed: (error) => notifyFailure(error),
     onActiveChange: (active) => autoUpdates?.queueBusyChanged(active !== null),
   });
   downloads = createDownloads(() => queue.operations());
@@ -191,8 +191,8 @@ export function createAppStore(): AppStore {
     return describeError(error, translate(settings()?.language ?? "zh_cn"));
   }
 
-  function notifyFailure(prefix: MessageKey, error: unknown): void {
-    toasts.push("error", `${text(prefix)}: ${errorText(toAppError(error))}`);
+  function notifyFailure(error: unknown): void {
+    toasts.push("error", errorText(toAppError(error)));
   }
 
   function refreshSkills(): Promise<void> {
@@ -365,7 +365,7 @@ export function createAppStore(): AppStore {
     try {
       await request;
     } catch (error) {
-      notifyFailure("agents.visibilityFailed", error);
+      notifyFailure(error);
     } finally {
       const next = new Set(agentVisibilityPending());
       next.delete(key);
@@ -397,7 +397,7 @@ export function createAppStore(): AppStore {
       await saveSettings({ agent_order: order });
       await refreshAgents();
     } catch (error) {
-      notifyFailure("agents.orderFailed", error);
+      notifyFailure(error);
       await refreshAgents();
     }
   }
@@ -538,7 +538,7 @@ export function createAppStore(): AppStore {
     }
     installs.set(installs().filter((item) => item.operationId !== snapshot.id));
     if (snapshot.state === "cancelled") {
-      toasts.push("info", text("install.cancelled"));
+      toasts.push("info", text("common.cancelled"));
       return;
     }
     if (snapshot.state === "failed") {
@@ -549,7 +549,7 @@ export function createAppStore(): AppStore {
       const error = toAppError(snapshot.error);
       const conflictId = conflictSkillId(error);
       if (conflictId === null) {
-        notifyFailure("install.failed", error);
+        notifyFailure(error);
         return;
       }
       const existing = skills().find((item) => item.id === conflictId);

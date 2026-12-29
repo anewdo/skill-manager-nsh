@@ -38,7 +38,7 @@ export function ImportCandidateRow(props: ImportCandidateRowProps) {
             label={
               props.candidate.origin.kind === "agent"
                 ? props.candidate.origin.label
-                : props.text("import.origin.custom")
+                : props.text("agents.custom")
             }
           />
         </View>

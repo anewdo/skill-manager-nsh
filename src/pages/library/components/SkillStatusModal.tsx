@@ -35,10 +35,7 @@ export function SkillStatusModal(props: { store: AppStore; controller: LibraryCo
     >
       <If when={c.detailError()}>
         {(error) => (
-          <Banner
-            tone="danger"
-            message={`${text("library.detail.error")}: ${props.store.errorText(error())}`}
-          >
+          <Banner tone="danger" message={props.store.errorText(error())}>
             <Button
               label={text("common.retry")}
               variant="ghost"
@@ -49,7 +46,7 @@ export function SkillStatusModal(props: { store: AppStore; controller: LibraryCo
         )}
       </If>
       <If when={c.detail() === null && c.detailLoading()}>
-        {() => <LoadingState label={text("library.detail.loading")} />}
+        {() => <LoadingState label={text("common.loading")} />}
       </If>
       <If when={c.detail()}>
         {(value) => (
