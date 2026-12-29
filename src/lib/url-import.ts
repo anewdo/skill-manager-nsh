@@ -4,6 +4,7 @@ import { appError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
 import { cancelledOperationError } from "./queue";
 import { urlSource } from "./url-source";
+import { LIBRARY_WRITE_KEY } from "./write-locks";
 import type {
   AppError,
   InstalledSkill,
@@ -352,6 +353,7 @@ export function createUrlImportSession(): UrlImportSession {
               context.id,
               context.onEvent,
             ),
+            { exclusive: [LIBRARY_WRITE_KEY] },
           );
           bySource.set(candidate.source.source_key, outcome.skill);
           const status = outcome.reused ? "existing" : "added";

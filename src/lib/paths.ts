@@ -46,6 +46,15 @@ export function homeDirectory(): string {
   return displayPath(homedir());
 }
 
+/** The application's fixed data directory from nsh.json (`process.dataDir`). */
+export function appDataDirectory(): string {
+  const dir = process.dataDir;
+  if (dir === null || dir === "") {
+    throw new Error("application data directory is unavailable");
+  }
+  return displayPath(dir);
+}
+
 export function joinHome(home: string, relative: string): string {
   const segments = relative.split("/").filter((segment) => segment.length > 0);
   return displayPath(join(home, ...segments));

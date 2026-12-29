@@ -1,5 +1,11 @@
 import { signal, type Signal } from "nsh";
 import { toAppError } from "./errors";
+import {
+  createKeyedLockManager,
+  GLOBAL_LOCK_KEY,
+  LIBRARY_WRITE_KEY,
+  type WriteLockSet,
+} from "./write-locks";
 import type {
   AppError,
   OperationKind,
@@ -30,6 +36,13 @@ export interface OperationQueueOptions {
 export interface StartOperationInput<T> {
   kind: OperationKind;
   label?: OperationLabel;
+  /**
+   * Write locks held for the whole run. Declaring them schedules the task on the
+   * concurrent lane: it stays `queued` only until conflicting keys are free and
+   * runs alongside unrelated writes (such as symlinks beside a slow copy).
+   * Omitting it uses the legacy serial queue lane for `kind`.
+   */
+  locks?: WriteLockSet;
   run: (context: OperationContext) => Promise<T>;
   /** Called once when the operation reaches a terminal state. */
   onTerminal?(snapshot: OperationSnapshot): void;
@@ -54,8 +67,8 @@ export interface OperationQueue {
   start<T>(input: StartOperationInput<T>): string;
   cancel(id: string): void;
   operation(id: string): OperationSnapshot | null;
-  /** Acquires the write lock and runs a standalone write section. */
-  runWithWriteLock<T>(section: () => Promise<T>): Promise<T>;
+  /** Acquires the given write locks (default: library write lock) and runs a standalone write section. */
+  runWithWriteLock<T>(section: () => Promise<T>, locks?: WriteLockSet): Promise<T>;
   /** Runs a silent task outside the operation queue; any active user operation cancels it. */
   runBackground<T>(
     run: (context: OperationContext) => Promise<T>,
@@ -70,7 +83,11 @@ function isTerminal(snapshot: OperationSnapshot): boolean {
 }
 
 function queueNameFor(kind: OperationKind): OperationQueueName {
-  return kind === "delete" || kind === "rename" || kind === "deploy" || kind === "preset_sync"
+  return kind === "delete" ||
+    kind === "rename" ||
+    kind === "deploy" ||
+    kind === "undeploy" ||
+    kind === "preset_sync"
     ? "maintenance"
     : "transfer";
 }
@@ -127,7 +144,11 @@ function createTaskControl(id: string, options: TaskControlOptions): TaskControl
   };
 }
 
-/** The app's operation queue: snapshots, two serial queues, the write lock, progress and cancellation. */
+/**
+ * The app's operation queue: snapshots, a serial transfer lane for downloads,
+ * a legacy serial maintenance lane for tasks without `locks`, keyed read/write
+ * locks for concurrent folder-level writes, progress and cancellation.
+ */
 export function createOperationQueue(options: OperationQueueOptions): OperationQueue {
   const operations = signal<Record<string, OperationSnapshot>>({});
   const activeOperation = signal<OperationSnapshot | null>(null);
@@ -139,37 +160,14 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
   const draining: Record<OperationQueueName, boolean> = { transfer: false, maintenance: false };
   const taskControls = new Map<string, TaskControl>();
   const backgroundEntries = new Set<{ cancel(): void }>();
+  const lockManager = createKeyedLockManager();
 
-  // Formal writes share one write lock: maintenance-queue operations hold it
-  // for their full run, and transfer-queue tasks take it for their write sections.
-  let writeLockHeld = false;
-  const writeLockWaiters: (() => void)[] = [];
-
-  async function acquireWriteLock(): Promise<void> {
-    if (!writeLockHeld) {
-      writeLockHeld = true;
-      return;
-    }
-    await new Promise<void>((resolve) => {
-      writeLockWaiters.push(resolve);
-    });
-  }
-
-  function releaseWriteLock(): void {
-    const next = writeLockWaiters.shift();
-    if (next !== undefined) {
-      next();
-    } else {
-      writeLockHeld = false;
-    }
-  }
-
-  async function withWriteLock<T>(section: () => Promise<T>): Promise<T> {
-    await acquireWriteLock();
+  async function withLockSet<T>(section: () => Promise<T>, locks?: WriteLockSet): Promise<T> {
+    const release = await lockManager.acquire(locks ?? { exclusive: [LIBRARY_WRITE_KEY] });
     try {
       return await section();
     } finally {
-      releaseWriteLock();
+      release();
     }
   }
 
@@ -287,6 +285,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     run: (context: OperationContext) => Promise<unknown>,
     queueName: OperationQueueName,
     control: TaskControl,
+    holdsRunLocks = false,
   ): Promise<void> {
     try {
       await control.register();
@@ -303,18 +302,18 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
         id,
         onEvent: (event) => handleEvent(id, event),
         isCancelRequested: () => operations()[id]?.cancel_requested ?? false,
-        runWithWriteLock: async <T>(section: () => Promise<T>): Promise<T> => {
-          if (queueName === "maintenance") {
+        runWithWriteLock: async <T>(
+          section: () => Promise<T>,
+          locks?: WriteLockSet,
+        ): Promise<T> => {
+          if (queueName === "maintenance" || holdsRunLocks) {
             ensureTaskActive(id);
             return await section();
           }
-          await acquireWriteLock();
-          try {
+          return await withLockSet(async () => {
             ensureTaskActive(id);
             return await section();
-          } finally {
-            releaseWriteLock();
-          }
+          }, locks);
         },
       };
       const result = await run(context);
@@ -337,6 +336,14 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     }
   }
 
+  function makeTaskControl(id: string): TaskControl {
+    return createTaskControl(id, {
+      ...(options.registerTask !== undefined ? { registerTask: options.registerTask } : {}),
+      ...(options.unregisterTask !== undefined ? { unregisterTask: options.unregisterTask } : {}),
+      requestCancel: (taskId) => requestCancel(taskId, options.onCancelFailed),
+    });
+  }
+
   async function drainQueue(queueName: OperationQueueName): Promise<void> {
     if (draining[queueName]) return;
     draining[queueName] = true;
@@ -347,8 +354,9 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
         queues[queueName].shift();
         const run = pendingRuns.get(id);
         pendingRuns.delete(id);
+        let releaseGlobal: (() => void) | null = null;
         if (queueName === "maintenance") {
-          await acquireWriteLock();
+          releaseGlobal = await lockManager.acquire({ exclusive: [GLOBAL_LOCK_KEY] });
         }
         try {
           const current = operations()[id];
@@ -362,22 +370,12 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
             continue;
           }
           running.set(id, { queueName, since: Date.now() });
-          const control = createTaskControl(id, {
-            ...(options.registerTask !== undefined
-              ? { registerTask: options.registerTask }
-              : {}),
-            ...(options.unregisterTask !== undefined
-              ? { unregisterTask: options.unregisterTask }
-              : {}),
-            requestCancel: (taskId) => requestCancel(taskId, options.onCancelFailed),
-          });
+          const control = makeTaskControl(id);
           taskControls.set(id, control);
           update(id, { ...current, state: "running", updated_at: Date.now() });
           await execute(id, run, queueName, control);
         } finally {
-          if (queueName === "maintenance") {
-            releaseWriteLock();
-          }
+          releaseGlobal?.();
         }
       }
     } finally {
@@ -387,6 +385,36 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
 
   function scheduleQueue(queueName: OperationQueueName): void {
     void Promise.resolve().then(() => drainQueue(queueName));
+  }
+
+  function scheduleConcurrent<T>(
+    id: string,
+    kind: OperationKind,
+    locks: WriteLockSet,
+    run: (context: OperationContext) => Promise<T>,
+  ): void {
+    void Promise.resolve().then(async () => {
+      const release = await lockManager.acquire(locks);
+      try {
+        const current = operations()[id];
+        if (current === undefined || isTerminal(current)) {
+          return;
+        }
+        if (current.cancel_requested) {
+          settle(id, "cancelled", null, cancelledOperationError());
+          return;
+        }
+        removeQueued(id);
+        const queueName = queueNameFor(kind);
+        const control = makeTaskControl(id);
+        taskControls.set(id, control);
+        running.set(id, { queueName, since: Date.now() });
+        update(id, { ...current, state: "running", updated_at: Date.now() });
+        await execute(id, run, queueName, control, true);
+      } finally {
+        release();
+      }
+    });
   }
 
   function start<T>(input: StartOperationInput<T>): string {
@@ -406,6 +434,15 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       updated_at: now,
     };
     queuedOrder.push(id);
+    if (input.locks !== undefined) {
+      // Concurrent lane: pendingRuns and queues stay for serial lanes only.
+      if (input.onTerminal !== undefined) {
+        terminalHandlers.set(id, input.onTerminal);
+      }
+      update(id, snapshot);
+      scheduleConcurrent(id, input.kind, input.locks, input.run);
+      return id;
+    }
     queues[queueName].push(id);
     pendingRuns.set(id, input.run);
     if (input.onTerminal !== undefined) {
@@ -513,15 +550,20 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       id,
       onEvent: (event) => onEvent?.(event),
       isCancelRequested: () => cancelRequested,
-      runWithWriteLock: async <R>(section: () => Promise<R>): Promise<R> => {
-        await acquireWriteLock();
+      runWithWriteLock: async <R>(
+        section: () => Promise<R>,
+        locks?: WriteLockSet,
+      ): Promise<R> => {
+        const release = await lockManager.acquire(
+          locks ?? { exclusive: [LIBRARY_WRITE_KEY] },
+        );
         try {
           if (cancelRequested) {
             throw cancelledOperationError();
           }
           return await section();
         } finally {
-          releaseWriteLock();
+          release();
         }
       },
     };
@@ -562,7 +604,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     start,
     cancel,
     operation,
-    runWithWriteLock: withWriteLock,
+    runWithWriteLock: withLockSet,
     runBackground,
   };
 }

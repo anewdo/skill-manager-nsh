@@ -3,6 +3,11 @@ import { appError, logError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
 import { cancelledOperationError } from "./queue";
 import {
+  LIBRARY_WRITE_KEY,
+  skillSourceLockKey,
+  updateCheckLockKey,
+} from "./write-locks";
+import {
   downloadedGitContent,
   downloadedRemoteContent,
   reusableVerification,
@@ -229,7 +234,7 @@ async function recordCheckSuccess(
       null,
       remote.verification,
     );
-  });
+  }, { exclusive: [updateCheckLockKey(skill.id)] });
 }
 
 async function recordCheckFailure(
@@ -255,7 +260,7 @@ async function recordCheckFailure(
         null,
       );
       return { updated, error: failure };
-    });
+    }, { exclusive: [updateCheckLockKey(skill.id)] });
   } catch (error) {
     const wrapped = toAppError(error);
     if (wrapped.code === "CANCELLED") {
@@ -426,6 +431,7 @@ export async function applyUpdate(
         context.id,
         context.onEvent,
       ),
+      { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey(validated.skill.id)] },
     );
   } finally {
     await releaseDownloadedSourceQuietly(downloaded.id);

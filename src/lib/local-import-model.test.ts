@@ -1,11 +1,13 @@
 import { expect, test } from "nsh/test";
 import { isWindows } from "./paths";
+import { LIBRARY_WRITE_KEY, skillSourceLockKey } from "./write-locks";
 import {
   beginRescan,
   emptyLocalState,
   folderRecordSource,
   forgetCandidates,
   insertSource,
+  localCommitLockKeys,
   localImportItemFromOutcome,
   localSnapshot,
   localSourceId,
@@ -288,4 +290,39 @@ test("local import outcome mapping keeps committed skill with copy failures as n
   });
   expect(clean.status).toBe("existing");
   expect(clean.copy_failures).toEqual([]);
+});
+
+test("local commit lock keys include the installed skill source lock only on source match", () => {
+  const folderSource = folderRecordSource("C://skills//demo");
+  const zipSource = zipRecordSource("C://archives//pack.zip", "skills/demo");
+  const matched = {
+    ...installedSkillFixture(),
+    id: "skill-folder",
+    source: folderSource,
+  };
+  const zipMatched = {
+    ...installedSkillFixture(),
+    id: "skill-zip",
+    source: zipSource,
+  };
+  const unrelated = {
+    ...installedSkillFixture(),
+    id: "skill-other",
+    source: { ...folderSource, source_key: "folder:other" },
+  };
+  const installed = [matched, zipMatched, unrelated, installedSkillFixture()];
+
+  expect(localCommitLockKeys(folderSource, installed)).toEqual([
+    LIBRARY_WRITE_KEY,
+    skillSourceLockKey("skill-folder"),
+  ]);
+  expect(localCommitLockKeys(zipSource, installed)).toEqual([
+    LIBRARY_WRITE_KEY,
+    skillSourceLockKey("skill-zip"),
+  ]);
+  // Takeover and brand-new sources do not refresh an existing Skill's copies.
+  expect(localCommitLockKeys(null, installed)).toEqual([LIBRARY_WRITE_KEY]);
+  expect(localCommitLockKeys(folderRecordSource("C://skills//new"), installed)).toEqual([
+    LIBRARY_WRITE_KEY,
+  ]);
 });

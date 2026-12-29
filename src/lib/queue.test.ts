@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
 import { createOperationQueue } from "./queue";
+import { deploymentLocks, LIBRARY_WRITE_KEY } from "./write-locks";
 import type { AppError, OperationSnapshot, OperationContext } from "./types";
 
 function deferred<T>() {
@@ -538,4 +539,122 @@ test("background tasks requested during a user operation settle cancelled withou
 
   releaseUser();
   await flush();
+});
+
+test("concurrent lane runs symlinks while a slow copy holds another entry on the same target", async () => {
+  const queue = createOperationQueue({ cancelTask: () => {} });
+  const root = "/agents/claude/skills";
+  const copyGate = deferred<void>();
+  const order: string[] = [];
+
+  const copyId = queue.start({
+    kind: "deploy",
+    locks: deploymentLocks(root, "skill-a"),
+    run: async () => {
+      order.push("copy-start");
+      await copyGate.promise;
+      order.push("copy-end");
+    },
+  });
+  await flush();
+  expect(queue.operation(copyId)?.state).toBe("running");
+
+  const linkId = queue.start({
+    kind: "deploy",
+    locks: deploymentLocks(root, "skill-b"),
+    run: async () => {
+      order.push("link");
+    },
+  });
+  await flush();
+  expect(order).toEqual(["copy-start", "link"]);
+  expect(queue.operation(linkId)?.state).toBe("succeeded");
+  expect(queue.operation(copyId)?.state).toBe("running");
+
+  // The same Skill's source folder is shared across different targets too.
+  const otherTargetId = queue.start({
+    kind: "deploy",
+    locks: deploymentLocks("/agents/codex/skills", "skill-a"),
+    run: async () => {
+      order.push("other-target-link");
+    },
+  });
+  await flush();
+  expect(queue.operation(otherTargetId)?.state).toBe("succeeded");
+
+  copyGate.resolve();
+  await flush();
+  expect(order).toEqual(["copy-start", "link", "other-target-link", "copy-end"]);
+  expect(queue.operation(copyId)?.state).toBe("succeeded");
+});
+
+test("concurrent lane serializes the same deployed entry and cancels queued work cleanly", async () => {
+  const queue = createOperationQueue({ cancelTask: () => {} });
+  const root = "/agents/claude/skills";
+  const firstGate = deferred<void>();
+  let secondRan = false;
+
+  const firstId = queue.start({
+    kind: "deploy",
+    locks: deploymentLocks(root, "skill-a"),
+    run: () => firstGate.promise,
+  });
+  const secondId = queue.start({
+    kind: "undeploy",
+    locks: deploymentLocks(root, "skill-a"),
+    run: async () => {
+      secondRan = true;
+    },
+  });
+  await flush(4);
+  expect(queue.operation(firstId)?.state).toBe("running");
+  expect(queue.operation(secondId)?.state).toBe("queued");
+
+  // Another entry queued behind the cancelled one can still proceed after first finishes.
+  queue.cancel(secondId);
+  expect(queue.operation(secondId)?.state).toBe("cancelled");
+
+  let thirdRan = false;
+  const thirdId = queue.start({
+    kind: "deploy",
+    locks: deploymentLocks(root, "skill-a"),
+    run: async () => {
+      thirdRan = true;
+    },
+  });
+  await flush(4);
+  expect(queue.operation(thirdId)?.state).toBe("queued");
+
+  firstGate.resolve();
+  await flush(40);
+  expect(secondRan).toBe(false);
+  expect(thirdRan).toBe(true);
+  expect(queue.operation(thirdId)?.state).toBe("succeeded");
+});
+
+test("concurrent lane runWithWriteLock executes without self-deadlocking under held run locks", async () => {
+  const queue = createOperationQueue({ cancelTask: () => {} });
+  let annotatedDone = false;
+  const concurrentId = queue.start({
+    kind: "deploy",
+    locks: {
+      ...deploymentLocks("/agents/claude/skills", "skill-a"),
+      exclusive: [LIBRARY_WRITE_KEY],
+    },
+    run: async (task) => {
+      await task.runWithWriteLock(async () => {
+        await Promise.resolve();
+      });
+      await task.runWithWriteLock(
+        async () => {
+          await Promise.resolve();
+        },
+        { exclusive: [LIBRARY_WRITE_KEY] },
+      );
+      annotatedDone = true;
+    },
+  });
+  await flush(20);
+  expect(annotatedDone).toBe(true);
+  expect(queue.operation(concurrentId)?.state).toBe("succeeded");
 });

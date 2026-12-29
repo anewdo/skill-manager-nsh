@@ -7,19 +7,14 @@ import type { AppStore } from "../store";
 import { OperationRow } from "./OperationRow";
 
 /**
- * The app-wide view of work in progress, at the foot of the sidebar: the
- * task queue (running, queued and failed installs/imports) and the library
- * operation running now. It shows only while there is something to show.
+ * The app-wide view of work in progress, at the foot of the sidebar: every
+ * running, queued and undismissed failed operation, including deployment and
+ * Preset writes running concurrently under fine-grained folder locks. It shows
+ * only while there is something to show.
  */
 export function OperationsIndicator(props: { store: AppStore }) {
   const text = props.store.text;
-  const rows = computed<OperationSnapshot[]>(() => {
-    const queue = props.store.downloads.queue();
-    const active = props.store.activeOperation();
-    return active !== null && !queue.some((row) => row.id === active.id)
-      ? [active, ...queue]
-      : queue;
-  });
+  const rows = computed<OperationSnapshot[]>(() => props.store.downloads.queue());
   const running = computed(() => rows().some((row) => row.state !== "failed"));
   const hasFailed = computed(() => rows().some((row) => row.state === "failed"));
   const hasRows = computed(() => rows().length > 0);

@@ -81,8 +81,27 @@ export function logError(error: AppError, context?: string): void {
   console.warn(`[error]${context === undefined ? "" : ` ${context}`} ${detail}`);
 }
 
+const invalidSkillReasonKeys: Record<string, MessageKey> = {
+  path_budget: "error.invalid_skill.path_budget",
+  too_many_files: "error.invalid_skill.too_many_files",
+  skill_md_too_large: "error.invalid_skill.skill_md_too_large",
+  skill_too_large: "error.invalid_skill.skill_too_large",
+  file_too_large: "error.invalid_skill.file_too_large",
+  not_utf8: "error.invalid_skill.not_utf8",
+};
+
 export function describeError(error: AppError, t: Translate, context?: string): string {
   logError(error, context);
+  if (
+    error.code === "INVALID_SKILL" &&
+    typeof error.details === "object" &&
+    error.details !== null
+  ) {
+    const reason = (error.details as Record<string, unknown>).reason;
+    if (typeof reason === "string" && reason in invalidSkillReasonKeys) {
+      return t(invalidSkillReasonKeys[reason]);
+    }
+  }
   const key = `error.${error.code.toLowerCase()}` as MessageKey;
   return t(key);
 }

@@ -55,43 +55,73 @@ pub(super) fn git_command(proxy: &ProxySettings) -> Result<Command> {
 }
 
 /// Runs git and returns what it printed; a non-zero exit becomes an error.
+/// `initial_step` labels the progress event emitted before Git writes its first
+/// stderr progress line (for example while connecting or resolving refs).
+/// Passing `Some` also enables streaming stderr progress lines; local plumbing
+/// commands pass `None` so they never reset or report progress.
 pub(super) fn run_git(
     args: impl IntoIterator<Item = OsString>,
     proxy: &ProxySettings,
     retryable: bool,
-    report_progress: bool,
+    initial_step: Option<&str>,
     observer: &dyn DownloadObserver,
 ) -> Result<Output> {
-    run_git_with_input(args, proxy, retryable, report_progress, None, observer)
+    run_git_with_input(args, proxy, retryable, initial_step, None, observer)
 }
 
 pub(super) fn run_git_with_input(
     args: impl IntoIterator<Item = OsString>,
     proxy: &ProxySettings,
     retryable: bool,
-    report_progress: bool,
+    initial_step: Option<&str>,
     input: Option<Vec<u8>>,
     observer: &dyn DownloadObserver,
 ) -> Result<Output> {
+    run_git_inner(args, proxy, retryable, initial_step, input, &[], observer)
+}
+
+pub(super) fn run_git_with_env(
+    args: impl IntoIterator<Item = OsString>,
+    proxy: &ProxySettings,
+    retryable: bool,
+    initial_step: Option<&str>,
+    envs: &[(&str, &std::ffi::OsStr)],
+    observer: &dyn DownloadObserver,
+) -> Result<Output> {
+    run_git_inner(args, proxy, retryable, initial_step, None, envs, observer)
+}
+
+fn run_git_inner(
+    args: impl IntoIterator<Item = OsString>,
+    proxy: &ProxySettings,
+    retryable: bool,
+    initial_step: Option<&str>,
+    input: Option<Vec<u8>>,
+    envs: &[(&str, &std::ffi::OsStr)],
+    observer: &dyn DownloadObserver,
+) -> Result<Output> {
     observer.check_cancelled()?;
-    if report_progress {
+    if let Some(step) = initial_step {
         observer.report(DownloadProgress {
             current: 0,
             total: None,
-            bytes: None,
+            bytes: Some(0),
             bytes_total: None,
-            detail: Some("starting git".to_string()),
+            detail: Some(step.to_string()),
         })?;
     }
-    let mut child = git_command(proxy)?
+    let mut command = git_command(proxy)?;
+    command
         .args(args)
+        .envs(envs.iter().copied())
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
         .spawn()
         .map_err(|error| git_error(format!("failed to run git: {error}"), false))?;
     let writer = input.map(|input| {
@@ -100,7 +130,7 @@ pub(super) fn run_git_with_input(
             let _ = stdin.write_all(&input);
         })
     });
-    let output = wait_git_child(&mut child, report_progress, observer);
+    let output = wait_git_child(&mut child, initial_step.is_some(), observer);
     if let Some(writer) = writer {
         let _ = writer.join();
     }
@@ -205,10 +235,11 @@ fn report_git_progress(
     if !report_progress {
         return Ok(());
     }
+    let is_transfer = update.kind == GitProgressKind::Transfer;
     observer.report(DownloadProgress {
-        current: bytes.unwrap_or(0),
-        total: None,
-        bytes,
+        current: update.current,
+        total: Some(update.total),
+        bytes: if is_transfer { bytes } else { None },
         bytes_total: None,
         detail: Some(format!(
             "{} ({}/{})",

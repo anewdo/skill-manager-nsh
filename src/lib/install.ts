@@ -1,5 +1,6 @@
 import * as api from "./api";
 import { emitProgress } from "./operation";
+import { LIBRARY_WRITE_KEY } from "./write-locks";
 import type { InstallResult, OperationContext, SkillSource } from "./types";
 
 /** Downloads, stages and atomically installs one remote Skill source. */
@@ -32,6 +33,7 @@ export async function installFromSource(
         context.id,
         context.onEvent,
       ),
+      { exclusive: [LIBRARY_WRITE_KEY] },
     );
     return {
       ...outcome.skill,

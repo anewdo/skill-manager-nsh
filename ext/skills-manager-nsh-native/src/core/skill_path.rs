@@ -4,8 +4,8 @@ use super::error::{AppError, ErrorCode, Result};
 
 pub(super) const MAX_PATH_BYTES: usize = 512;
 pub(super) const MAX_PATH_DEPTH: usize = 16;
-const MAX_TOTAL_PATH_BYTES: usize = 64 * 1024;
-const MAX_TOTAL_COMPONENTS: usize = 16 * 1024;
+const MAX_TOTAL_PATH_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TOTAL_COMPONENTS: usize = 256 * 1024;
 
 pub(crate) fn safe_relative_path(path: &str) -> Result<&Path> {
     if path.is_empty()
@@ -59,10 +59,10 @@ impl PathBudget {
         self.bytes += path.len();
         self.components += path.split('/').count();
         if self.bytes > MAX_TOTAL_PATH_BYTES || self.components > MAX_TOTAL_COMPONENTS {
-            return Err(AppError::new(
-                ErrorCode::InvalidSkill,
-                "skill exceeds total path budget",
-            ));
+            return Err(
+                AppError::new(ErrorCode::InvalidSkill, "skill exceeds total path budget")
+                    .with_details(serde_json::json!({ "reason": "path_budget" })),
+            );
         }
         Ok(())
     }
@@ -92,5 +92,26 @@ mod tests {
             safe_relative_path("参考/é.md").unwrap(),
             Path::new("参考/é.md")
         );
+    }
+
+    #[test]
+    fn path_budget_admits_asset_heavy_skills_and_rejects_extremes() {
+        let mut budget = PathBudget::default();
+        // Shaped like asset-heavy repositories (e.g. ~13k files, ~600 KiB of paths, ~52k segments).
+        for index in 0..13_300 {
+            let path = format!(
+                "templates/layouts/category-{}/layout_variant_{index:05}.svg",
+                index % 120
+            );
+            budget.add(&path).unwrap();
+        }
+
+        let mut tight = PathBudget::default();
+        for _ in 0..(MAX_TOTAL_COMPONENTS / 16) {
+            tight.add("a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/file.svg").unwrap();
+        }
+        let error = tight.add("a/b/file.svg").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidSkill);
+        assert_eq!(error.details.unwrap()["reason"], "path_budget");
     }
 }

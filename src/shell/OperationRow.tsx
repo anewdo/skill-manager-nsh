@@ -54,7 +54,7 @@ export function OperationRow(props: OperationRowProps) {
             )}
           </If>
         </View>
-        <Label variant="caption" tone={failed() ? "danger" : "muted"} lines={failed() ? 1 : 2}>
+        <Label variant="caption" tone={failed() ? "danger" : "muted"} lines={1}>
           {detail()}
         </Label>
         <If when={props.snapshot.state === "running"}>

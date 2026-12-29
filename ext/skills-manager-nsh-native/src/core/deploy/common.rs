@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
 use serde::Serialize;
 
 use crate::core::model::DeployMode;
@@ -37,4 +40,39 @@ pub struct DeploymentOutcome {
 pub struct PendingInspection {
     pub paused: bool,
     pub notes: Vec<String>,
+}
+
+static LIVE_PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn live_pending_set() -> &'static Mutex<HashSet<String>> {
+    LIVE_PENDING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn lock_live_pending() -> MutexGuard<'static, HashSet<String>> {
+    live_pending_set()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Tracks a pending marker owned by an in-flight worker in this process.
+///
+/// Dropping the guard removes the id, so any marker row still present afterwards
+/// (crash, early return or leftover) is inspected as an interrupted write again.
+pub struct LivePendingGuard {
+    id: String,
+}
+
+impl Drop for LivePendingGuard {
+    fn drop(&mut self) {
+        lock_live_pending().remove(&self.id);
+    }
+}
+
+pub fn track_live_pending(id: &str) -> LivePendingGuard {
+    lock_live_pending().insert(id.to_owned());
+    LivePendingGuard { id: id.to_owned() }
+}
+
+pub fn is_live_pending(id: &str) -> bool {
+    lock_live_pending().contains(id)
 }

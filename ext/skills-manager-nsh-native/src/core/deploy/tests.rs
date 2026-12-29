@@ -876,6 +876,66 @@ fn an_interrupted_copy_replacement_pauses_and_names_its_backup() {
 }
 
 #[test]
+fn a_live_in_process_copy_marker_does_not_pause_other_deployments() {
+    use super::common::track_live_pending;
+
+    let env = env(DeployMode::Copy);
+    add_skill(&env, "one", "demo");
+    add_skill(&env, "two", "other");
+    let target = env
+        .store
+        .ensure_target(&env.agent, &env.root, DeployScope::Global, None)
+        .unwrap();
+    fs::create_dir_all(&env.root).unwrap();
+    // Mid-publish state: the final directory exists, but commit_deployment_add has not run yet.
+    let deployed = env.root.join("demo");
+    fs::create_dir_all(&deployed).unwrap();
+    fs::write(deployed.join("SKILL.md"), b"in-flight").unwrap();
+    env.store
+        .insert_pending(&PendingDeployment {
+            id: "pending-live".to_owned(),
+            operation: PendingOperation::Add,
+            agent_key: env.agent.clone(),
+            target_id: target.id.clone(),
+            skill_id: "one".to_owned(),
+            dir_name: "demo".to_owned(),
+            mode: DeployMode::Copy,
+            final_path: paths::display(&deployed),
+            staging_path: None,
+            backup_path: None,
+            recovery_failed: false,
+            created_at: 1,
+        })
+        .unwrap();
+
+    // Untracked, this state looks like an interrupted leftover and pauses the Agent.
+    assert!(
+        service::inspect_pending(&env.store, &env.repo, &env.agent)
+            .unwrap()
+            .paused
+    );
+
+    let guard = track_live_pending("pending-live");
+    let live_inspection = service::inspect_pending(&env.store, &env.repo, &env.agent).unwrap();
+    assert!(!live_inspection.paused);
+    assert!(live_inspection.notes.is_empty());
+
+    // A symlink deployment for a different Skill on the same target proceeds.
+    let outcome = deploy_with_mode(&env, "two", true, Some(DeployMode::Link)).unwrap();
+    assert!(outcome.changed);
+    assert!(env.root.join("other").exists());
+
+    drop(guard);
+    // Once the worker guard is gone and the row remains, leftover handling applies again.
+    assert!(
+        service::inspect_pending(&env.store, &env.repo, &env.agent)
+            .unwrap()
+            .paused
+    );
+    env.store.delete_pending("pending-live").unwrap();
+}
+
+#[test]
 fn a_link_failure_reports_why_and_leaves_no_marker_or_record() {
     let env = env(DeployMode::Link);
     add_skill(&env, "one", "demo");

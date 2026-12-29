@@ -12,14 +12,36 @@ use crate::core::deploy::baseline;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::metadata::{SkillCandidate, SkillMetadata, relative_path};
 use crate::core::skill_path::safe_relative_path;
-use crate::core::sources::common::DownloadObserver;
-use crate::core::sources::common::DownloadedSkill;
+use crate::core::sources::common::{DownloadObserver, DownloadProgress, DownloadedSkill};
 
 pub(crate) fn stage_skill(
     staging_dir: &Path,
     source_root: &Path,
     expected: &SkillMetadata,
     context: &dyn DownloadObserver,
+) -> Result<DownloadedSkill> {
+    stage_tree(staging_dir, source_root, expected, context, true, false)
+}
+
+/// Stages a Git snapshot checkout: the tree already came from Git objects and
+/// `source_baseline` is only consumed by local takeover, so skip the two full
+/// source directory hashes and report copy progress instead.
+pub(crate) fn stage_git_checkout(
+    staging_dir: &Path,
+    source_root: &Path,
+    expected: &SkillMetadata,
+    context: &dyn DownloadObserver,
+) -> Result<DownloadedSkill> {
+    stage_tree(staging_dir, source_root, expected, context, false, true)
+}
+
+fn stage_tree(
+    staging_dir: &Path,
+    source_root: &Path,
+    expected: &SkillMetadata,
+    context: &dyn DownloadObserver,
+    verify_source_baseline: bool,
+    report_progress: bool,
 ) -> Result<DownloadedSkill> {
     check_ancestors(source_root)?;
     if !fs::symlink_metadata(source_root)?.is_dir() {
@@ -35,7 +57,22 @@ pub(crate) fn stage_skill(
             "candidate contains the application's staging directory",
         ));
     }
-    let source_baseline = baseline::compute(source_root)?;
+    let source_baseline = if verify_source_baseline {
+        Some(baseline::compute(source_root)?)
+    } else {
+        None
+    };
+    let total_entries = if report_progress {
+        Some(
+            WalkDir::new(source_root)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(include_entry)
+                .count() as u64,
+        )
+    } else {
+        None
+    };
     let temp = tempfile::Builder::new()
         .prefix("local-import-")
         .tempdir_in(staging_dir)?;
@@ -48,6 +85,15 @@ pub(crate) fn stage_skill(
     let mut remaining = MAX_SKILL_BYTES;
     for (count, entry) in walker.enumerate() {
         context.check_cancelled()?;
+        if report_progress && (count % 128 == 0 || total_entries == Some(count as u64 + 1)) {
+            context.report(DownloadProgress {
+                current: count as u64,
+                total: total_entries,
+                bytes: None,
+                bytes_total: None,
+                detail: Some("staging files".to_string()),
+            })?;
+        }
         if count > MAX_ENTRIES {
             return Err(AppError::invalid_input(format!(
                 "skill contains more than {MAX_ENTRIES} entries"
@@ -78,9 +124,14 @@ pub(crate) fn stage_skill(
                     break;
                 }
                 if read as u64 > remaining {
-                    return Err(AppError::invalid_input(
+                    return Err(AppError::new(
+                        ErrorCode::InvalidSkill,
                         "skill exceeds the 100 MiB size limit",
-                    ));
+                    )
+                    .with_details(serde_json::json!({
+                        "reason": "skill_too_large",
+                        "limit": MAX_SKILL_BYTES,
+                    })));
                 }
                 output.write_all(&buffer[..read])?;
                 remaining -= read as u64;
@@ -95,12 +146,23 @@ pub(crate) fn stage_skill(
         )
         .with_details(serde_json::json!({ "path": source_root.display().to_string(), "rescanRequired": true })));
     }
-    if baseline::compute(source_root)? != source_baseline {
+    if let Some(expected_baseline) = &source_baseline
+        && baseline::compute(source_root)? != expected_baseline.as_str()
+    {
         return Err(AppError::new(
             ErrorCode::Conflict,
             "candidate files changed while staging; rescan and select again",
         )
         .with_details(serde_json::json!({ "path": source_root.display().to_string(), "rescanRequired": true })));
+    }
+    if report_progress {
+        context.report(DownloadProgress {
+            current: total_entries.unwrap_or(0),
+            total: total_entries,
+            bytes: None,
+            bytes_total: None,
+            detail: Some("staging files".to_string()),
+        })?;
     }
     let base = temp.path().to_path_buf();
     let mut downloaded = DownloadedSkill::from_candidate(
@@ -114,6 +176,66 @@ pub(crate) fn stage_skill(
         None,
         None,
     )?;
-    downloaded.source_baseline = Some(source_baseline);
+    downloaded.source_baseline = source_baseline;
     Ok(downloaded)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::core::sources::common::DownloadProgress;
+
+    #[derive(Default)]
+    struct RecordingObserver {
+        reports: Mutex<Vec<DownloadProgress>>,
+    }
+
+    impl DownloadObserver for RecordingObserver {
+        fn check_cancelled(&self) -> crate::core::error::Result<()> {
+            Ok(())
+        }
+
+        fn report(&self, progress: DownloadProgress) -> crate::core::error::Result<()> {
+            self.reports.lock().unwrap().push(progress);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn git_checkout_staging_skips_source_baseline_and_reports_progress() {
+        let source = crate::core::test_support::TempDir::new();
+        let staging = crate::core::test_support::TempDir::new();
+        fs::create_dir_all(source.path().join("assets")).unwrap();
+        fs::write(
+            source.path().join("SKILL.md"),
+            "---\nname: demo\ndescription: demo skill\n---\nbody\n",
+        )
+        .unwrap();
+        for index in 0..300 {
+            fs::write(
+                source.path().join(format!("assets/a{index}.svg")),
+                format!("<svg>{index}</svg>"),
+            )
+            .unwrap();
+        }
+        let expected = crate::core::metadata::parse_skill_md(source.path()).unwrap();
+        let observer = RecordingObserver::default();
+
+        let staged =
+            stage_git_checkout(staging.path(), source.path(), &expected, &observer).unwrap();
+
+        assert!(staged.source_baseline.is_none());
+        assert!(staged.skill_root.join("assets/a299.svg").is_file());
+        assert!(source.path().join("assets/a299.svg").is_file());
+        let reports = observer.reports.lock().unwrap();
+        assert!(reports.len() >= 3);
+        assert!(
+            reports
+                .iter()
+                .all(|r| r.detail.as_deref() == Some("staging files"))
+        );
+        assert!(reports.iter().any(|r| r.total == Some(303)));
+    }
 }

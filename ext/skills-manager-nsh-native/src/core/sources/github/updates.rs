@@ -36,7 +36,7 @@ pub fn resolve_target(
         .map(OsString::from),
         &network.proxy,
         true,
-        false,
+        Some("starting git"),
         observer,
     )?;
     let output = String::from_utf8(output.stdout)

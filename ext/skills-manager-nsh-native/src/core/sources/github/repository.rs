@@ -49,7 +49,61 @@ pub fn download(
             observer,
         )?,
     };
-    prepare_download(&snapshot, &root, staging_dir, &network.proxy, observer)
+    let downloaded =
+        download_into_staging(&snapshot, &root, staging_dir, &network.proxy, observer)?;
+    observer.report(DownloadProgress {
+        current: 0,
+        total: None,
+        bytes: None,
+        bytes_total: None,
+        detail: Some("cleaning up".to_string()),
+    })?;
+    drop(snapshot);
+    Ok(downloaded)
+}
+
+/// Stages a freshly fetched, single-use snapshot by checking Git's files
+/// straight into the staged skill directory: checkout is the only file write,
+/// and committing later just renames `skill_root` into the central repository.
+fn download_into_staging(
+    snapshot: &super::snapshot::RepositorySnapshot,
+    root: &str,
+    staging_dir: &Path,
+    proxy: &ProxySettings,
+    observer: &dyn DownloadObserver,
+) -> Result<DownloadedSkill> {
+    let identity = snapshot.identity(root, proxy, observer)?;
+    let temp = tempfile::Builder::new()
+        .prefix("git-skill-")
+        .tempdir_in(staging_dir)?;
+    let base = temp.path().to_path_buf();
+    let work_tree = base.join("worktree");
+    std::fs::create_dir(&work_tree)?;
+    snapshot.checkout_into_staging(root, &work_tree, proxy, observer)?;
+    let skill_root = if root.is_empty() {
+        work_tree
+    } else {
+        work_tree.join(root)
+    };
+    let metadata = crate::core::metadata::parse_skill_md(&skill_root)?;
+    let mut downloaded = DownloadedSkill::from_candidate(
+        temp,
+        &base,
+        crate::core::metadata::SkillCandidate {
+            root: skill_root,
+            relative_root: root.to_string(),
+            metadata,
+        },
+        Some(snapshot.revision.clone()),
+        None,
+    )?;
+    downloaded.relative_root = if root.is_empty() {
+        ".".to_string()
+    } else {
+        root.to_string()
+    };
+    downloaded.git_identity = Some(identity);
+    Ok(downloaded)
 }
 
 pub(crate) fn prepare_download(
@@ -62,8 +116,12 @@ pub(crate) fn prepare_download(
     snapshot.materialize(&[root.to_string()], proxy, observer)?;
     let target = snapshot.checkout.join(root);
     let metadata = crate::core::metadata::parse_skill_md(&target)?;
-    let mut downloaded =
-        crate::core::local_import::staging::stage_skill(staging_dir, &target, &metadata, observer)?;
+    let mut downloaded = crate::core::local_import::staging::stage_git_checkout(
+        staging_dir,
+        &target,
+        &metadata,
+        observer,
+    )?;
     downloaded.revision = Some(snapshot.revision.clone());
     downloaded.git_identity = Some(snapshot.identity(root, proxy, observer)?);
     downloaded.relative_root = if root.is_empty() {
@@ -85,7 +143,10 @@ fn download_repository(
     let snapshot =
         super::snapshot::RepositorySnapshot::fetch(staging_dir, url, "HEAD", network, observer)?;
     let root = resolve_skill_root(&snapshot.checkout, subpath, &network.proxy, observer)?;
-    prepare_download(&snapshot, &root, staging_dir, &network.proxy, observer)
+    let downloaded =
+        download_into_staging(&snapshot, &root, staging_dir, &network.proxy, observer)?;
+    drop(snapshot);
+    Ok(downloaded)
 }
 
 /// Finds the skill a marketplace entry names: skills.sh identifies a GitHub skill
@@ -200,7 +261,7 @@ pub(super) fn list_skill_candidates(
     if let Some(scope) = scope {
         args.extend([OsString::from("--"), OsString::from(scope)]);
     }
-    let output = run_git(args, proxy, false, false, observer)?;
+    let output = run_git(args, proxy, false, None, observer)?;
 
     let mut entries = Vec::new();
     for record in output.stdout.split(|byte| *byte == 0) {
@@ -330,7 +391,7 @@ fn read_objects(
         ],
         proxy,
         true,
-        false,
+        None,
         Some(input),
         observer,
     )?;
@@ -539,5 +600,94 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(error.code, ErrorCode::InvalidSkill);
+    }
+
+    #[test]
+    fn direct_download_stages_only_the_selected_subtree_without_git_metadata() {
+        let repository = TempDir::new();
+        let staging = TempDir::new();
+        init_repository(repository.path());
+        write_skill(repository.path(), "skills/one", "one");
+        write_skill(repository.path(), "skills/two", "two");
+        fs::create_dir_all(repository.path().join("skills/one/assets")).unwrap();
+        fs::write(
+            repository.path().join("skills/one/assets/icon.svg"),
+            "<svg/>",
+        )
+        .unwrap();
+        fs::write(repository.path().join("README.md"), "root readme").unwrap();
+        commit(repository.path());
+
+        let url = repository_url(repository.path());
+        let source = SkillSource {
+            source_type: crate::core::model::SourceType::GitHub,
+            source_key: format!("{url}#skills/one"),
+            marketplace_skill_id: None,
+            repository: None,
+            git_ref: None,
+            subpath: Some("skills/one".to_string()),
+            url: Some(url),
+            path: None,
+            digest: None,
+        };
+        let downloaded = download(
+            &source,
+            &NetworkSettings::default(),
+            staging.path(),
+            &SilentObserver,
+        )
+        .unwrap();
+
+        assert_eq!(downloaded.relative_root, "skills/one");
+        assert_eq!(downloaded.metadata.name, "one");
+        assert!(downloaded.source_baseline.is_none());
+        assert!(downloaded.skill_root.join("assets/icon.svg").is_file());
+        assert!(!downloaded.skill_root.join(".git").exists());
+        let skill_parent = downloaded.skill_root.parent().unwrap();
+        assert_eq!(
+            fs::read_dir(skill_parent).unwrap().count(),
+            1,
+            "sibling skills must not be checked out alongside the staged skill"
+        );
+        for ancestor in downloaded.skill_root.ancestors() {
+            assert!(!ancestor.join(".git").exists());
+        }
+        assert!(downloaded.git_identity.is_some());
+
+        // The snapshot's git dir and temporary index are gone once download returns;
+        // staging only holds the staged skill tree itself.
+        let staged_entries: Vec<_> = fs::read_dir(staging.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(staged_entries.len(), 1);
+        assert!(staged_entries[0].starts_with("git-skill-"));
+    }
+
+    #[test]
+    fn direct_download_stages_a_root_level_skill_without_a_git_dir() {
+        let repository = TempDir::new();
+        let staging = TempDir::new();
+        init_repository(repository.path());
+        write_skill(repository.path(), "", "root-skill");
+        fs::write(repository.path().join("reference.md"), "docs").unwrap();
+        commit(repository.path());
+
+        let downloaded = download_repository(
+            &repository_url(repository.path()),
+            "",
+            &NetworkSettings::default(),
+            staging.path(),
+            &SilentObserver,
+        )
+        .unwrap();
+
+        assert_eq!(downloaded.relative_root, ".");
+        assert_eq!(downloaded.metadata.name, "root-skill");
+        assert!(downloaded.skill_root.join("reference.md").is_file());
+        assert!(!downloaded.skill_root.join(".git").exists());
+        for ancestor in downloaded.skill_root.ancestors() {
+            assert!(!ancestor.join(".git").exists());
+        }
     }
 }

@@ -60,6 +60,18 @@ test("titles an install with its skill and other operations with what they do", 
     t("operation.kind.check_updates"),
   );
   expect(operationTitle(t, snapshot({ kind: "deploy" }))).toBe(t("operation.kind.deploy"));
+  expect(
+    operationTitle(
+      t,
+      snapshot({ kind: "deploy", label: { name: "alpha", source: "Claude Code" } }),
+    ),
+  ).toBe(`${t("operation.kind.deploy")} · alpha`);
+  expect(
+    operationTitle(
+      t,
+      snapshot({ kind: "undeploy", label: { name: "alpha", source: "Claude Code" } }),
+    ),
+  ).toBe(`${t("operation.kind.undeploy")} · alpha`);
 });
 
 test("describes where an operation is", () => {
@@ -94,11 +106,29 @@ test("describes where an operation is", () => {
   ).toBe(
     [
       t("operation.phase.downloading"),
-      "25%",
       t("operation.git.receiving", { current: "1", total: "4" }),
-      "1.0 KB/s",
       "2.0 KB / 4.0 KB",
+      "1.0 KB/s",
     ].join(" · "),
+  );
+  // Without a step label, downloading falls back to the numeric percentage.
+  expect(
+    operationDetail(
+      t,
+      snapshot({
+        progress: {
+          phase: "downloading",
+          cancellable: true,
+          current: 1,
+          total: 4,
+          bytes: 2048,
+          bytes_total: 4096,
+        },
+      }),
+      1024,
+    ),
+  ).toBe(
+    [t("operation.phase.downloading"), "25%", "2.0 KB / 4.0 KB", "1.0 KB/s"].join(" · "),
   );
   expect(
     operationDetail(

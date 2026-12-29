@@ -11,6 +11,7 @@ const kindKeys: Record<Exclude<OperationKind, "install">, MessageKey> = {
   delete: "operation.kind.delete",
   rename: "operation.kind.rename",
   deploy: "operation.kind.deploy",
+  undeploy: "operation.kind.undeploy",
   preset_sync: "operation.kind.preset_sync",
 };
 
@@ -27,6 +28,10 @@ const phaseKeys: Record<string, MessageKey> = {
 
 const gitStepKeys: Record<string, MessageKey> = {
   "starting git": "operation.git.starting",
+  "fetching repository": "operation.git.fetching",
+  "downloading skill files": "operation.git.downloading_files",
+  "staging files": "operation.git.staging",
+  "cleaning up": "operation.git.cleaning",
   "repository metadata": "operation.git.metadata",
   "selecting skill": "operation.git.selecting",
   "preparing files": "operation.git.preparing",
@@ -38,7 +43,12 @@ export function operationTitle(t: Translate, snapshot: OperationSnapshot): strin
   if (snapshot.kind === "install") {
     return snapshot.label?.name ?? t("operation.unnamed");
   }
-  if (snapshot.kind === "preset_sync" && snapshot.label?.name) {
+  if (
+    (snapshot.kind === "preset_sync" ||
+      snapshot.kind === "deploy" ||
+      snapshot.kind === "undeploy") &&
+    snapshot.label?.name
+  ) {
     return `${t(kindKeys[snapshot.kind])} · ${snapshot.label.name}`;
   }
   return t(kindKeys[snapshot.kind]);
@@ -104,20 +114,19 @@ export function operationDetail(
   }
   const parts = [phaseLabel(t, progress.phase)];
   if (progress.phase === "downloading") {
-    const percent = progressPercent(progress);
-    if (percent !== undefined) {
-      parts.push(`${Math.round(percent)}%`);
-    }
     if (progress.detail !== undefined) {
       parts.push(stepLabel(t, progress.detail));
+    } else {
+      const percent = progressPercent(progress);
+      if (percent !== undefined) {
+        parts.push(`${Math.round(percent)}%`);
+      }
+    }
+    if (progress.bytes !== undefined && progress.bytes_total !== undefined) {
+      parts.push(`${formatBytes(progress.bytes)} / ${formatBytes(progress.bytes_total)}`);
     }
     if (speed !== undefined && speed > 0) {
       parts.push(`${formatBytes(speed)}/s`);
-    }
-    if (progress.bytes !== undefined) {
-      const total =
-        progress.bytes_total === undefined ? "—" : formatBytes(progress.bytes_total);
-      parts.push(`${formatBytes(progress.bytes)} / ${total}`);
     }
     return parts.join(" · ");
   }

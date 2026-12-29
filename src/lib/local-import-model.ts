@@ -1,11 +1,13 @@
 import { createHash } from "crypto";
 import { join } from "path";
 import { displayPath, isWindows, pathKey } from "./paths";
+import { LIBRARY_WRITE_KEY, skillSourceLockKey } from "./write-locks";
 import type {
   AppError,
   ImportCandidate,
   ImportCandidateOrigin,
   CommitOutcome,
+  InstalledSkill,
   LocalDiscovery,
   LocalImportItem,
   LocalImportSource,
@@ -251,6 +253,27 @@ export function forgetCandidates(
   }
   state.sources = nextSources;
   return removed;
+}
+
+/**
+ * Exclusive lock keys for committing one local candidate: the library write
+ * lock plus the source folder lock of an already installed Skill with the same
+ * `source_key`, since its commit may refresh that Skill's deployed copies.
+ * Mirrors `commit_prepared`'s first-match lookup in `existing`.
+ */
+export function localCommitLockKeys(
+  recordSource: SkillSource | null,
+  installed: readonly InstalledSkill[],
+): string[] {
+  if (recordSource === null) {
+    return [LIBRARY_WRITE_KEY];
+  }
+  const existing = installed.find(
+    (skill) => skill.source?.source_key === recordSource.source_key,
+  );
+  return existing === undefined
+    ? [LIBRARY_WRITE_KEY]
+    : [LIBRARY_WRITE_KEY, skillSourceLockKey(existing.id)];
 }
 
 /**

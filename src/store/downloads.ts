@@ -8,7 +8,7 @@ const SPEED_STALE_MS = 3000;
 const SPEED_TICK_MS = 500;
 
 export interface Downloads {
-  /** 安装与本地导入任务，依次显示运行中、排队中和失败项。 */
+  /** 全部用户任务（含部署/撤回与预设同步），依次显示运行中、排队中和失败项。 */
   readonly queue: () => OperationSnapshot[];
   /** Transferred bytes per second of the operations a sample pair covers. */
   readonly speeds: Signal<Record<string, number>>;
@@ -40,9 +40,9 @@ export function createDownloads(
 
   const queue = computed<OperationSnapshot[]>(() => {
     const hidden = dismissed();
-    const tasks = Object.values(operations()).filter(
-      (snapshot) => snapshot.kind === "install" || snapshot.kind === "import_local" || snapshot.kind === "import_url",
-    );
+    // `operations` only holds foreground operations; silent background runs
+    // (such as scheduled update checks) never register snapshots here.
+    const tasks = Object.values(operations());
     const active = tasks
       .filter((snapshot) => snapshot.state === "queued" || snapshot.state === "running")
       .sort((left, right) => {
@@ -63,7 +63,13 @@ export function createDownloads(
       return;
     }
     const now = Date.now();
-    const list = samples.get(snapshot.id) ?? [];
+    const previous = samples.get(snapshot.id);
+    if (previous !== undefined && previous.length > 0 && bytes < previous[previous.length - 1].bytes) {
+      // A new transfer stage restarted byte counting; start a fresh window.
+      samples.set(snapshot.id, [{ at: now, bytes }]);
+      return;
+    }
+    const list = previous ?? [];
     list.push({ at: now, bytes });
     const cutoff = now - SPEED_WINDOW_MS * 2;
     while (list.length > 0 && list[0].at < cutoff) {

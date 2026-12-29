@@ -1,15 +1,17 @@
 import { cleanup, computed, effect, linkedSignal, signal, type Signal, untracked } from "nsh";
+import { FileDialog } from "nsh/desktop";
 import * as api from "../../lib/api";
 import { previewAgentSkill, projectSkillsRoot, scanAgentDirectory } from "../../lib/agents";
 import { deployFailureText, loadDeploymentDrawer } from "../../lib/deploy";
 import { appError, toAppError } from "../../lib/errors";
-import { displayPath, pathBaseName, pathKey } from "../../lib/paths";
+import { appDataDirectory, displayPath, pathBaseName, pathKey } from "../../lib/paths";
 import {
   isPresetEnabledForTarget,
   presetIsEmpty,
   type PresetTargetRef,
 } from "../../lib/presets";
 import { normalizeProjectHistory } from "../../lib/settings";
+import { deploymentLocks, presetTargetLocks } from "../../lib/write-locks";
 import type {
   AgentDirectoryEntry,
   AgentDirectorySnapshot,
@@ -118,13 +120,8 @@ export function createAgentsController(store: AppStore) {
   const previewLoading = signal(false);
   const previewError = signal<AppError | null>(null);
   let previewSequence = 0;
-  let dataDir: string | null = null;
-
-  async function resolveDataDir(): Promise<string> {
-    if (dataDir === null) {
-      dataDir = await api.dataDirectory();
-    }
-    return dataDir;
+  function resolveDataDir(): string {
+    return appDataDirectory();
   }
 
   const drawerKey = signal<string | null>(null);
@@ -436,6 +433,11 @@ export function createAgentsController(store: AppStore) {
   }
 
   function applyDrawerOutcome(key: string, outcome: DeploymentOutcome): void {
+    // A settled write is newer than any drawer read still in flight: bump the
+    // sequence so those reads discard their stale snapshot instead of rolling
+    // this row's switch back to its pre-write value.
+    drawerSequences.set(key, (drawerSequences.get(key) ?? 0) + 1);
+    setKeyActive(drawerLoading, key, false);
     const current = drawers()[key];
     if (current === undefined) {
       return;
@@ -564,7 +566,13 @@ export function createAgentsController(store: AppStore) {
       next,
     };
     store.startOperation({
-      kind: "deploy",
+      kind: next ? "deploy" : "undeploy",
+      label: {
+        name: fresh.display_name,
+        source:
+          agentByKey(store.agents(), target.agentKey)?.display_name ?? target.agentKey,
+      },
+      locks: deploymentLocks(target.root, fresh.skill_id),
       run: (task) =>
         api.setSkillDeployment(
           target.agentKey,
@@ -625,7 +633,7 @@ export function createAgentsController(store: AppStore) {
   /** Opens the platform folder picker to choose a project root. */
   async function chooseProject(): Promise<void> {
     try {
-      const picked = await api.chooseDirectory();
+      const picked = await FileDialog.openFolder();
       if (picked === null) {
         return;
       }
@@ -724,6 +732,7 @@ export function createAgentsController(store: AppStore) {
     store.startOperation({
       kind: "preset_sync",
       label: { name: preset.name, source: "preset" },
+      locks: presetTargetLocks(target.root, preset.id, preset.skill_ids),
       run: (task) =>
         api.setPresetDeployment(
           target.agentKey,

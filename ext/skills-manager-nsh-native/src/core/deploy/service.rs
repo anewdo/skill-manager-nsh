@@ -10,7 +10,8 @@ use uuid::Uuid;
 use super::authorize::{self, EntryState};
 use super::baseline;
 use super::common::{
-    BACKUP_PREFIX, DeploymentOutcome, PendingInspection, STAGING_PREFIX, library_dir_name,
+    BACKUP_PREFIX, DeploymentOutcome, LivePendingGuard, PendingInspection, STAGING_PREFIX,
+    is_live_pending, library_dir_name, track_live_pending,
 };
 use super::copy;
 use super::link;
@@ -411,7 +412,7 @@ fn add_link(request: &AddRequest<'_>) -> Result<DeploymentOutcome> {
         staging_path: None,
         backup_path: None,
     });
-    store.insert_pending(&pending)?;
+    let _live = insert_tracked_pending(store, &pending)?;
 
     if let Err(error) = link::create(source, final_path) {
         let _ = store.delete_pending(&pending.id);
@@ -478,7 +479,7 @@ fn add_copy(request: &AddRequest<'_>) -> Result<DeploymentOutcome> {
         staging_path: Some(&staging_root),
         backup_path: None,
     });
-    store.insert_pending(&pending)?;
+    let _live = insert_tracked_pending(store, &pending)?;
 
     if let Err(error) = copy::publish(&staging_root, final_path) {
         let _ = store.delete_pending(&pending.id);
@@ -731,7 +732,7 @@ fn remove_link(
         staging_path: None,
         backup_path: None,
     });
-    store.insert_pending(&pending)?;
+    let _live = insert_tracked_pending(store, &pending)?;
 
     if let Err(error) = link::remove(final_path) {
         let _ = store.delete_pending(&pending.id);
@@ -837,7 +838,7 @@ fn remove_copy(
         staging_path: None,
         backup_path: Some(&backup_path),
     });
-    store.insert_pending(&pending)?;
+    let _live = insert_tracked_pending(store, &pending)?;
 
     if let Err(error) = copy::move_to_backup(final_path, &backup_path) {
         let _ = store.delete_pending(&pending.id);
@@ -1072,7 +1073,7 @@ fn refresh_copy(
         staging_path: Some(&staging_root),
         backup_path: Some(&backup_path),
     });
-    store.insert_pending(&pending).map_err(|error| {
+    let _live = insert_tracked_pending(store, &pending).map_err(|error| {
         sync_failure(&final_path, format!("writing the marker failed: {error}"))
     })?;
 
@@ -1296,6 +1297,11 @@ fn inspect_pending_markers(
             inspection.notes.push(marker.final_path.clone());
             continue;
         }
+        if is_live_pending(&marker.id) {
+            // An in-flight worker owns this marker; its filesystem and DB state
+            // can transiently disagree until its atomic commit or rollback ends.
+            continue;
+        }
         let record = store.deployment_record(&marker.target_id, &marker.skill_id)?;
         let final_path = Path::new(&marker.final_path);
         let source = store
@@ -1448,6 +1454,14 @@ pub(crate) struct PendingSpec<'a> {
     pub(crate) final_path: &'a Path,
     pub(crate) staging_path: Option<&'a Path>,
     pub(crate) backup_path: Option<&'a Path>,
+}
+
+fn insert_tracked_pending(store: &Store, pending: &PendingDeployment) -> Result<LivePendingGuard> {
+    // Track before inserting the DB row so a concurrent inspect_pending can
+    // never observe a marker from this process before it is marked live.
+    let live = track_live_pending(&pending.id);
+    store.insert_pending(pending)?;
+    Ok(live)
 }
 
 pub(crate) fn new_pending(spec: PendingSpec<'_>) -> PendingDeployment {

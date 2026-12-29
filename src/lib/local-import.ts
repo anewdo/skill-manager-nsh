@@ -14,6 +14,7 @@ import {
   folderRecordSource,
   forgetCandidates,
   insertSource,
+  localCommitLockKeys,
   joinRelative,
   localCandidateId,
   localImportItemFromOutcome,
@@ -519,22 +520,28 @@ export function createLocalImportSession(): LocalImportSession {
             detail: candidate.name,
             cancellable: false,
           };
-          const outcome = await context.runWithWriteLock(() =>
-            record.takeover !== null && record.recordSource === null
-              ? api.commitTakeover(
-                  handleId,
-                  record.takeover,
-                  installing,
-                  context.id,
-                  context.onEvent,
-                )
-              : api.commitPrepared(
-                  handleId,
-                  record.recordSource,
-                  installing,
-                  context.id,
-                  context.onEvent,
-                ),
+          // Look up any existing library Skill before taking the locks so a
+          // local re-import serializes with concurrent deploys of that Skill.
+          const installed =
+            record.recordSource !== null ? await api.storeSkills() : [];
+          const outcome = await context.runWithWriteLock(
+            () =>
+              record.takeover !== null && record.recordSource === null
+                ? api.commitTakeover(
+                    handleId,
+                    record.takeover,
+                    installing,
+                    context.id,
+                    context.onEvent,
+                  )
+                : api.commitPrepared(
+                    handleId,
+                    record.recordSource,
+                    installing,
+                    context.id,
+                    context.onEvent,
+                  ),
+            { exclusive: localCommitLockKeys(record.recordSource, installed) },
           );
           const item = localImportItemFromOutcome(candidate, outcome);
           report.items.push(item);

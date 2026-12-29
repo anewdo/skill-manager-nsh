@@ -3,6 +3,7 @@ import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import { deleteSkills, loadSkillDetail } from "../../lib/library";
 import { applyUpdate, checkUpdates } from "../../lib/update";
+import { LIBRARY_WRITE_KEY, skillSourceLockKey } from "../../lib/write-locks";
 import type {
   AppError,
   CheckUpdatesReport,
@@ -250,6 +251,7 @@ export function createLibraryController(store: AppStore) {
     }
     store.startOperation({
       kind: "rename",
+      locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey(target.id)] },
       run: (task) => api.renameSkill(target.id, name, task.id, task.onEvent),
       onTerminal: report,
     });
@@ -280,6 +282,12 @@ export function createLibraryController(store: AppStore) {
     const ids = items.map((skill) => skill.id);
     store.startOperation({
       kind: "delete",
+      locks: {
+        exclusive: [
+          LIBRARY_WRITE_KEY,
+          ...ids.map((skillId) => skillSourceLockKey(skillId)),
+        ],
+      },
       run: (task) => deleteSkills(ids, confirmModified, task),
       onTerminal: report,
     });

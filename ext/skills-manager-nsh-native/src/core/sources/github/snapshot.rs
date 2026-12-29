@@ -1,10 +1,11 @@
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
 use super::input::{self, RepositoryInput};
-use super::process::{run_git, run_git_with_input};
+use super::process::{run_git, run_git_with_env, run_git_with_input};
 use super::repository::{list_skill_candidates, read_candidate_metadata};
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::metadata::SkillMetadata;
@@ -84,7 +85,7 @@ impl RepositorySnapshot {
             ["ls-remote", "--symref", "--", remote_url.as_str()].map(OsString::from),
             &network.proxy,
             true,
-            false,
+            None,
             observer,
         )?;
         let remote = String::from_utf8(remote.stdout)
@@ -187,7 +188,7 @@ impl RepositorySnapshot {
             [OsString::from("init"), checkout.as_os_str().to_owned()],
             &network.proxy,
             false,
-            false,
+            None,
             observer,
         )?;
         let mut snapshot = Self {
@@ -214,7 +215,7 @@ impl RepositorySnapshot {
             &network.proxy,
             observer,
         )?;
-        snapshot.git(
+        snapshot.git_with_step(
             &[
                 "fetch",
                 "--depth=1",
@@ -225,6 +226,7 @@ impl RepositorySnapshot {
                 reference,
             ],
             &network.proxy,
+            Some("fetching repository"),
             observer,
         )?;
         snapshot.revision = snapshot
@@ -271,6 +273,7 @@ impl RepositorySnapshot {
             OsString::from("--literal-pathspecs"),
             OsString::from("ls-tree"),
             OsString::from("-r"),
+            OsString::from("-l"),
             OsString::from("-z"),
             OsString::from("HEAD"),
         ];
@@ -278,7 +281,7 @@ impl RepositorySnapshot {
             args.push(OsString::from("--"));
             args.extend(roots.iter().map(OsString::from));
         }
-        Ok(run_git(args, proxy, false, false, observer)?.stdout)
+        Ok(run_git(args, proxy, false, None, observer)?.stdout)
     }
 
     pub fn materialize(
@@ -291,13 +294,110 @@ impl RepositorySnapshot {
         for root in roots {
             validate_tree(&tree, root)?;
         }
-        let tree = std::str::from_utf8(&tree)
+        self.prefetch_missing_blobs(&tree, proxy, observer)?;
+        if roots.iter().any(String::is_empty) {
+            self.git(&["sparse-checkout", "disable"], proxy, observer)?;
+        } else {
+            let patterns: Vec<_> = roots.iter().map(|root| sparse_pattern(root)).collect();
+            let mut args = vec!["sparse-checkout", "set", "--no-cone", "--"];
+            args.extend(patterns.iter().map(String::as_str));
+            self.git(&args, proxy, observer)?;
+        }
+        self.git_with_step(
+            &[
+                "checkout",
+                "--detach",
+                "--force",
+                "--progress",
+                &self.revision,
+            ],
+            proxy,
+            Some("preparing files"),
+            observer,
+        )?;
+        Ok(())
+    }
+
+    /// Checks out a single validated skill directly into a fresh staging
+    /// `work_tree`, using Git objects fetched into this snapshot's git dir while
+    /// keeping `.git` and the index outside `work_tree`. No second file copy is
+    /// needed before committing the staged skill.
+    pub(crate) fn checkout_into_staging(
+        &self,
+        root: &str,
+        work_tree: &Path,
+        proxy: &ProxySettings,
+        observer: &dyn DownloadObserver,
+    ) -> Result<()> {
+        let roots = [root.to_string()];
+        let tree = self.tree(&roots, proxy, observer)?;
+        validate_tree(&tree, root)?;
+        self.prefetch_missing_blobs(&tree, proxy, observer)?;
+
+        let git_dir = self.checkout.join(".git");
+        let index_file = git_dir.join("staging-index");
+        fs::create_dir_all(work_tree)?;
+        let mut sparse_args: Vec<&str> = Vec::new();
+        if root.is_empty() {
+            sparse_args.push("core.sparseCheckout=false");
+        } else {
+            let info_dir = git_dir.join("info");
+            fs::create_dir_all(&info_dir)?;
+            fs::write(
+                info_dir.join("sparse-checkout"),
+                format!("{}\n", sparse_pattern(root)),
+            )?;
+            sparse_args.push("core.sparseCheckout=true");
+        }
+        sparse_args.push("core.sparseCheckoutCone=false");
+
+        let mut args = vec![
+            OsString::from("--git-dir"),
+            git_dir.into_os_string(),
+            OsString::from("--work-tree"),
+            work_tree.as_os_str().to_owned(),
+        ];
+        for config in sparse_args {
+            args.push(OsString::from("-c"));
+            args.push(OsString::from(config));
+        }
+        args.extend(
+            [
+                "checkout",
+                "--detach",
+                "--force",
+                "--progress",
+                self.revision.as_str(),
+            ]
+            .map(OsString::from),
+        );
+        run_git_with_env(
+            args,
+            proxy,
+            true,
+            Some("staging files"),
+            &[("GIT_INDEX_FILE", index_file.as_os_str())],
+            observer,
+        )?;
+        Ok(())
+    }
+
+    fn prefetch_missing_blobs(
+        &self,
+        tree_bytes: &[u8],
+        proxy: &ProxySettings,
+        observer: &dyn DownloadObserver,
+    ) -> Result<()> {
+        let tree = std::str::from_utf8(tree_bytes)
             .map_err(|_| AppError::unsafe_path("repository paths must be UTF-8"))?;
         let selected: std::collections::BTreeSet<_> = tree
             .split('\0')
             .filter_map(|record| record.split_once('\t'))
             .filter_map(|(header, _)| header.split_whitespace().nth(2))
             .collect();
+        if selected.is_empty() {
+            return Ok(());
+        }
         let objects = self.git(
             &["rev-list", "--objects", "--missing=print", "HEAD"],
             proxy,
@@ -329,59 +429,57 @@ impl RepositorySnapshot {
                     ),
                 proxy,
                 true,
-                true,
+                Some("downloading skill files"),
                 Some(format!("{}\n", missing.join("\n")).into_bytes()),
                 observer,
             )?;
         }
-        if roots.iter().any(String::is_empty) {
-            self.git(&["sparse-checkout", "disable"], proxy, observer)?;
-        } else {
-            let patterns: Vec<_> = roots
-                .iter()
-                .map(|root| {
-                    let mut pattern = String::from("/");
-                    for character in root.chars() {
-                        if matches!(character, '*' | '?' | '[' | ']' | '!' | '#') {
-                            pattern.push('\\');
-                        }
-                        pattern.push(character);
-                    }
-                    pattern.push('/');
-                    pattern
-                })
-                .collect();
-            let mut args = vec!["sparse-checkout", "set", "--no-cone", "--"];
-            args.extend(patterns.iter().map(String::as_str));
-            self.git(&args, proxy, observer)?;
-        }
-        self.git(
-            &["checkout", "--detach", "--force", &self.revision],
-            proxy,
-            observer,
-        )?;
         Ok(())
     }
 
+    /// Runs a local plumbing or worktree command without emitting progress.
     fn git(
         &self,
         args: &[&str],
         proxy: &ProxySettings,
         observer: &dyn DownloadObserver,
     ) -> Result<String> {
+        self.git_with_step(args, proxy, None, observer)
+    }
+
+    fn git_with_step(
+        &self,
+        args: &[&str],
+        proxy: &ProxySettings,
+        step: Option<&str>,
+        observer: &dyn DownloadObserver,
+    ) -> Result<String> {
         let args = [OsString::from("-C"), self.checkout.as_os_str().to_owned()]
             .into_iter()
             .chain(args.iter().map(OsString::from));
-        let output = run_git(args, proxy, true, true, observer)?;
+        let output = run_git(args, proxy, true, step, observer)?;
         String::from_utf8(output.stdout)
             .map_err(|_| AppError::new(ErrorCode::Git, "Git output is not UTF-8"))
     }
+}
+
+fn sparse_pattern(root: &str) -> String {
+    let mut pattern = String::from("/");
+    for character in root.chars() {
+        if matches!(character, '*' | '?' | '[' | ']' | '!' | '#') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push('/');
+    pattern
 }
 
 fn validate_tree(tree: &[u8], root: &str) -> Result<()> {
     let mut seen = std::collections::BTreeMap::new();
     let mut budget = crate::core::skill_path::PathBudget::default();
     let mut count = 0;
+    let mut total_bytes = 0_u64;
     let mut has_metadata = false;
     for record in tree
         .split(|byte| *byte == 0)
@@ -410,15 +508,40 @@ fn validate_tree(tree: &[u8], root: &str) -> Result<()> {
                 "links, submodules and special files are not allowed",
             ));
         }
+        // `ls-tree -l` appends the uncompressed blob size as the fourth header
+        // field, letting us enforce the total byte budget before any checkout.
+        let size: u64 = std::str::from_utf8(header)
+            .ok()
+            .and_then(|header| header.split_whitespace().nth(3))
+            .and_then(|size| size.parse().ok())
+            .ok_or_else(|| AppError::unsafe_path("invalid Git tree entry size"))?;
+        total_bytes = total_bytes.saturating_add(size);
+        if total_bytes > crate::core::local_import::common::MAX_SKILL_BYTES {
+            return Err(AppError::new(
+                ErrorCode::InvalidSkill,
+                "skill exceeds the 100 MiB size limit",
+            )
+            .with_details(serde_json::json!({
+                "reason": "skill_too_large",
+                "limit": crate::core::local_import::common::MAX_SKILL_BYTES,
+            })));
+        }
         if relative == "SKILL.md" {
             has_metadata = true;
         }
         count += 1;
-        if count > 4096 {
+        if count > crate::core::local_import::common::MAX_ENTRIES {
             return Err(AppError::new(
                 ErrorCode::InvalidSkill,
-                "skill exceeds the 4096 file count limit",
-            ));
+                format!(
+                    "skill exceeds the {} file count limit",
+                    crate::core::local_import::common::MAX_ENTRIES
+                ),
+            )
+            .with_details(serde_json::json!({
+                "reason": "too_many_files",
+                "limit": crate::core::local_import::common::MAX_ENTRIES,
+            })));
         }
         let mut prefix = String::new();
         let parts: Vec<_> = relative.split('/').collect();
@@ -456,10 +579,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn validate_tree_accepts_asset_heavy_skill_over_4096_files() {
+        let mut tree = Vec::new();
+        tree.extend_from_slice(b"100644 blob oid 1\tSKILL.md\0");
+        for index in 0..13_266 {
+            tree.extend_from_slice(
+                format!(
+                    "100644 blob oid 1\ttemplates/cat-{}/file_{index:05}.svg\0",
+                    index % 120
+                )
+                .as_bytes(),
+            );
+        }
+        validate_tree(&tree, "").unwrap();
+    }
+
+    #[test]
+    fn validate_tree_rejects_skills_over_the_total_byte_budget() {
+        let limit = crate::core::local_import::common::MAX_SKILL_BYTES;
+        assert_eq!(
+            validate_tree(b"100644 blob oid\tSKILL.md\0", "")
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsafePath,
+            "header without a blob size must be rejected"
+        );
+        let mut tree = Vec::new();
+        tree.extend_from_slice(format!("100644 blob oid {}\tSKILL.md\0", limit / 2 + 1).as_bytes());
+        tree.extend_from_slice(
+            format!("100644 blob oid {}\tassets/blob.bin\0", limit / 2 + 1).as_bytes(),
+        );
+        tree.extend_from_slice(
+            format!("100644 blob oid {}\tother-root/big.bin\0", limit).as_bytes(),
+        );
+        let error = validate_tree(&tree, "").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidSkill);
+        assert_eq!(error.details.as_ref().unwrap()["reason"], "skill_too_large");
+
+        let mut scoped = Vec::new();
+        scoped.extend_from_slice(
+            format!("100644 blob oid {}\tskills/demo/SKILL.md\0", limit / 2).as_bytes(),
+        );
+        scoped.extend_from_slice(format!("100644 blob oid {}\tother/big.bin\0", limit).as_bytes());
+        assert!(validate_tree(&scoped, "skills/demo").is_ok());
+    }
+
+    #[test]
     fn invalid_utf8_paths_only_reject_the_affected_candidate() {
-        let tree = b"100644 blob oid\tskills/one/SKILL.md\0\
-            100644 blob oid\tskills/one/\xff\0\
-            100644 blob oid\tskills/two/SKILL.md\0";
+        let tree = b"100644 blob oid 1\tskills/one/SKILL.md\0\
+            100644 blob oid 1\tskills/one/\xff\0\
+            100644 blob oid 1\tskills/two/SKILL.md\0";
         assert_eq!(
             validate_tree(tree, "skills/one").unwrap_err().code,
             ErrorCode::UnsafePath

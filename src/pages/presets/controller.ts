@@ -4,6 +4,7 @@ import { deployFailureText } from "../../lib/deploy";
 import { toAppError } from "../../lib/errors";
 import { loadSkillDetail } from "../../lib/library";
 import { filterPresetSkills, presetMemberSkills } from "../../lib/presets";
+import { presetMembershipLocks } from "../../lib/write-locks";
 import type {
   AppError,
   InstalledSkill,
@@ -170,6 +171,11 @@ export function createPresetsController(store: AppStore) {
     store.startOperation({
       kind: "preset_sync",
       label: { name: current.name, source: "preset" },
+      locks: presetMembershipLocks(
+        current.enabled_targets.map((item) => item.root_path),
+        current.id,
+        skill.id,
+      ),
       run: (task) =>
         api.setPresetSkill(current.id, skill.id, next, task.id, task.onEvent),
       onTerminal: (snapshot) => settleMembership(request, snapshot),

@@ -1,3 +1,5 @@
+import type { WriteLockSet } from "./write-locks";
+
 export type SourceType = "github" | "well_known" | "folder" | "zip";
 export type LocalState = "unknown" | "clean" | "modified" | "missing";
 export type UpdateState = "unknown" | "up_to_date" | "available" | "check_failed";
@@ -12,6 +14,7 @@ export type OperationKind =
   | "delete"
   | "rename"
   | "deploy"
+  | "undeploy"
   | "preset_sync";
 export type Language = "zh_cn" | "en";
 export type Theme = "light" | "dark" | "system";
@@ -85,8 +88,8 @@ export interface OperationContext {
   id: string;
   onEvent: (event: OperationEvent) => void;
   isCancelRequested(): boolean;
-  /** Runs a section while holding the write lock. */
-  runWithWriteLock<T>(section: () => Promise<T>): Promise<T>;
+  /** Runs a section while holding the requested write locks (defaults to the library write lock). */
+  runWithWriteLock<T>(section: () => Promise<T>, locks?: WriteLockSet): Promise<T>;
 }
 
 export interface SkillSource {
