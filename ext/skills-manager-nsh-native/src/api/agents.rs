@@ -5,6 +5,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::api::native::{app_state, js_error, run_blocking, to_json};
+use crate::api::store::AgentRecordView;
 use crate::core::agents::{config, paths, registry};
 use crate::core::deploy;
 use crate::core::error::AppError;
@@ -85,6 +86,7 @@ impl AgentsNative {
             let state = app_state()?;
             let home = paths::home_directory()?;
             config::create(&state.store, &state.repo, &home, draft)
+                .map(|record| AgentRecordView::new(record, &home))
         })
         .await
         .and_then(to_json)
@@ -105,7 +107,10 @@ impl AgentsNative {
             let home = paths::home_directory()?;
             let (agent, release) =
                 config::update(&state.store, &state.repo, &home, &agent_key, patch)?;
-            Ok(json!({ "agent": agent, "warnings": release.failures }))
+            Ok(json!({
+                "agent": AgentRecordView::new(agent, &home),
+                "warnings": release.failures,
+            }))
         })
         .await
         .and_then(to_json)

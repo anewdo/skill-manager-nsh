@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -14,24 +14,43 @@ use super::common::{
 };
 use super::copy;
 use super::link;
+use crate::core::agents::common::ResolvedAgent;
 use crate::core::agents::{paths, service as agent_service};
 use crate::core::central_repo::CentralRepo;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{
-    DeployMode, DeployTargetRecord, DeploymentRecord, InstalledSkill, PendingDeployment,
-    PendingOperation,
+    DeployMode, DeployScope, DeployTargetRecord, DeploymentRecord, InstalledSkill,
+    PendingDeployment, PendingOperation,
 };
 use crate::core::operations::OperationContext;
 use crate::core::store::Store;
 
 /// What one deployment write asks for: which Skill, on or off, and optionally
 /// the mode for this Skill instead of the saved default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeploymentRequest<'a> {
     pub agent_key: &'a str,
     pub skill_id: &'a str,
     pub enabled: bool,
     pub mode: Option<DeployMode>,
+    pub scope: DeploymentScope,
+}
+
+/// The scope of a deployment or Preset write; a project scope carries its root.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+pub enum DeploymentScope {
+    Global,
+    Project { project_root: String },
+}
+
+impl DeploymentScope {
+    pub fn deploy_scope(&self) -> DeployScope {
+        match self {
+            Self::Global => DeployScope::Global,
+            Self::Project { .. } => DeployScope::Project,
+        }
+    }
 }
 
 /// Deploys or retracts one Skill for one Agent.
@@ -60,15 +79,17 @@ pub fn set(
     }
 
     let agent = agent_service::resolve(store, request.agent_key, home)?;
-    let root = agent.skills_path;
+    let resolved = scope_root(&agent, home, &request.scope, request.enabled)?;
     let skill = store
         .skill(request.skill_id)?
         .ok_or_else(|| AppError::new(ErrorCode::NotFound, "skill was not found"))?;
 
     let placement = Placement {
         agent_key: request.agent_key,
-        root: &root,
+        root: &resolved.skills_dir,
         target: None,
+        scope: request.scope.deploy_scope(),
+        project_root: resolved.project_root.as_deref(),
     };
     if request.enabled {
         let mode = request.mode.unwrap_or(store.settings()?.deploy_mode);
@@ -78,12 +99,86 @@ pub fn set(
     }
 }
 
+/// The Skills root one deployment scope resolves to, and the project root it belongs to.
+pub(crate) struct ScopeRoot {
+    pub(crate) skills_dir: PathBuf,
+    pub(crate) project_root: Option<String>,
+}
+
+/// Resolves the Skills root for one Agent in the requested scope.
+///
+/// A project root is checked against the disk only when `require_exists` is set,
+/// so disabling an item whose project folder was removed still clears its records.
+pub(crate) fn scope_root(
+    agent: &ResolvedAgent,
+    home: &Path,
+    scope: &DeploymentScope,
+    require_exists: bool,
+) -> Result<ScopeRoot> {
+    match scope {
+        DeploymentScope::Global => Ok(ScopeRoot {
+            skills_dir: agent.skills_path.clone(),
+            project_root: None,
+        }),
+        DeploymentScope::Project {
+            project_root: input,
+        } => {
+            let project_root = if require_exists {
+                paths::require_project_root(input)?
+            } else {
+                paths::parse_project_root(input)?
+            };
+            let relative = paths::project_skills_relative(
+                &agent.skills_path,
+                agent.project_skills_path.as_deref(),
+                home,
+            )?;
+            let skills_dir = paths::project_skills_root(&project_root, &relative);
+            if require_exists && paths::same_path(&skills_dir, &agent.skills_path) {
+                return Err(AppError::invalid_path(format!(
+                    "the project Skills directory matches the global one: {}",
+                    paths::display(&skills_dir)
+                ))
+                .with_details(json!({ "field": "project_root", "reason": "overlaps_global" })));
+            }
+            Ok(ScopeRoot {
+                skills_dir,
+                project_root: Some(paths::display(&project_root)),
+            })
+        }
+    }
+}
+
+/// The Target an Agent already deploys into for this root and scope, if any.
+pub(crate) fn find_target(
+    store: &Store,
+    agent_key: &str,
+    root: &Path,
+    scope: DeployScope,
+) -> Result<Option<DeployTargetRecord>> {
+    match target_for_root(store, root)? {
+        Some(target)
+            if target.scope == scope
+                && store
+                    .target_agents(&target.id)?
+                    .iter()
+                    .any(|key| key == agent_key) =>
+        {
+            Ok(Some(target))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Where one deployment write lands: an Agent's resolved root, and the Target
 /// when the caller already holds it.
+#[derive(Clone, Copy)]
 struct Placement<'a> {
     agent_key: &'a str,
     root: &'a Path,
     target: Option<&'a DeployTargetRecord>,
+    scope: DeployScope,
+    project_root: Option<&'a str>,
 }
 
 /// Sets or retracts one Skill on a known Deploy Target, without resolving an Agent's path.
@@ -121,6 +216,8 @@ pub fn set_on_target(
         agent_key: &agent_key,
         root: Path::new(&target.root_path),
         target: Some(target),
+        scope: target.scope,
+        project_root: target.project_root.as_deref(),
     };
     if enabled {
         let mode = mode.unwrap_or(store.settings()?.deploy_mode);
@@ -160,9 +257,7 @@ fn add(
     };
     let new_deployment = NewDeployment {
         store,
-        agent_key,
-        root: placement.root,
-        target: placement.target,
+        placement: *placement,
         skill_id: &skill.id,
         source: &source,
         dir_name: &dir_name,
@@ -197,9 +292,7 @@ fn add(
 
 struct NewDeployment<'a> {
     store: &'a Store,
-    agent_key: &'a str,
-    root: &'a Path,
-    target: Option<&'a DeployTargetRecord>,
+    placement: Placement<'a>,
     skill_id: &'a str,
     source: &'a Path,
     dir_name: &'a str,
@@ -207,12 +300,15 @@ struct NewDeployment<'a> {
 }
 
 fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOutcome> {
+    let placement = spec.placement;
+    let agent_key = placement.agent_key;
+    let root = placement.root;
     let dir_key = paths::name_key(spec.dir_name);
-    let final_path = spec.root.join(spec.dir_name);
+    let final_path = root.join(spec.dir_name);
 
-    let existing_target = match spec.target {
+    let existing_target = match placement.target {
         Some(target) => Some(target.clone()),
-        None => target_for_root(spec.store, spec.root)?,
+        None => target_for_root(spec.store, root)?,
     };
     if let Some(target) = existing_target
         && let Some(other) = spec
@@ -224,7 +320,7 @@ fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOu
         return Err(refusal(
             "name_taken",
             Some(&final_path),
-            spec.agent_key,
+            agent_key,
             spec.skill_id,
             mode,
             None,
@@ -242,7 +338,7 @@ fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOu
             return Err(refusal(
                 reason,
                 Some(&final_path),
-                spec.agent_key,
+                agent_key,
                 spec.skill_id,
                 mode,
                 None,
@@ -258,17 +354,20 @@ fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOu
         }
     }
 
-    ensure_root(spec.root)?;
-    let target = match spec.target {
+    ensure_root(root)?;
+    let target = match placement.target {
         Some(target) => target.clone(),
-        None => spec.store.ensure_global_target(spec.agent_key, spec.root)?,
+        None => {
+            spec.store
+                .ensure_target(agent_key, root, placement.scope, placement.project_root)?
+        }
     };
     let request = AddRequest {
         store: spec.store,
-        agent_key: spec.agent_key,
+        agent_key,
         skill_id: spec.skill_id,
         source: spec.source,
-        root: spec.root,
+        root,
         final_path: &final_path,
         dir_name: spec.dir_name,
         target: &target,
@@ -441,7 +540,7 @@ fn remove(
     let agent_key = placement.agent_key;
     let target = match placement.target {
         Some(target) => Some(target.clone()),
-        None => target_for_root(store, placement.root)?,
+        None => find_target(store, agent_key, placement.root, placement.scope)?,
     };
     let Some(target) = target else {
         return Ok(unchanged(agent_key, &skill.id, None));
@@ -1071,7 +1170,8 @@ pub struct ReleaseReport {
 /// through it. A link that still points at its Skill and a copy that still
 /// matches its baseline are removed; anything the app cannot vouch for stays on
 /// disk as unmanaged content. Records go either way, and a cleanup that failed
-/// is reported so the user can remove the rest by hand.
+/// is reported so the user can remove the rest by hand. A root another Agent
+/// still uses is only unlinked, leaving its files and records alone.
 pub fn release_root(
     store: &Store,
     repo: &CentralRepo,
@@ -1080,14 +1180,23 @@ pub fn release_root(
 ) -> Result<ReleaseReport> {
     let mut report = ReleaseReport::default();
     if let Some(target) = target_for_root(store, root)? {
-        let records = store.deployment_records_for_target(&target.id)?;
-        report.changed = !records.is_empty();
-        for record in records {
-            if let Some(failure) = remove_released(store, repo, root, &record) {
-                report.failures.push(failure);
+        // Another Agent sharing the directory still depends on what is there;
+        // leaving only drops this Agent's link.
+        let shared = store
+            .target_agents(&target.id)?
+            .iter()
+            .any(|key| key != agent_key);
+        store.unlink_target_agent(agent_key, &target.id)?;
+        if !shared {
+            let records = store.deployment_records_for_target(&target.id)?;
+            report.changed = !records.is_empty();
+            for record in records {
+                if let Some(failure) = remove_released(store, repo, root, &record) {
+                    report.failures.push(failure);
+                }
             }
+            store.forget_target(&target.id)?;
         }
-        store.forget_target(&target.id)?;
     }
     for marker in store.pending_deployments(Some(agent_key))? {
         if let Err(error) = store.delete_pending(&marker.id) {

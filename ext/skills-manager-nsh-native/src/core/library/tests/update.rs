@@ -383,6 +383,7 @@ fn updating_a_deployed_skill_refreshes_its_copy() {
             skill_id: "one",
             enabled: true,
             mode: None,
+            scope: crate::core::deploy::service::DeploymentScope::Global,
         },
         &context,
     )

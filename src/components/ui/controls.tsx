@@ -12,6 +12,11 @@ import { cx } from "./cx";
 import { IconButton } from "./button";
 import { Label } from "./text";
 
+/** Shared box and interaction classes for input and dropdown triggers. */
+export const controlTriggerClass =
+  "h-(--control-h) min-w-0 flex-row items-center gap-2 rounded-(--radius-md) border border-input bg-card " +
+  "transition-colors duration-150 ease-snappy hover:border-muted-foreground/40";
+
 export interface TextFieldProps {
   value: string;
   onChange: (value: string) => void;
@@ -31,8 +36,8 @@ export function TextField(props: TextFieldProps) {
   return (
     <View
       class={cx(
-        "h-(--control-h) flex-row items-center gap-2 rounded-(--radius-md) border border-input bg-card pl-2.5 pr-1",
-        "transition-colors duration-150 ease-snappy hover:border-muted-foreground/40",
+        controlTriggerClass,
+        "pl-2.5 pr-1",
         "focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20",
         props.class,
       )}
@@ -92,11 +97,7 @@ export function SelectField<T extends string>(props: SelectFieldProps<T>) {
       itemClass="rounded-(--radius-sm) px-2 py-1.5 text-sm text-foreground focus:bg-accent focus:text-accent-foreground"
       trigger={
         <View
-          class={cx(
-            "h-(--control-h) flex-row items-center justify-between gap-2 rounded-(--radius-md) border border-input bg-card px-2.5",
-            "transition-colors duration-150 ease-snappy hover:border-muted-foreground/40",
-            props.class,
-          )}
+          class={cx(controlTriggerClass, "justify-between px-2.5", props.class)}
         >
           <Label variant="body" lines={1} class="flex-1">
             {selected()?.label ?? ""}
@@ -109,6 +110,8 @@ export function SelectField<T extends string>(props: SelectFieldProps<T>) {
   );
 }
 
+export type SegmentedSize = "sm" | "md";
+
 export interface SegmentedProps<T extends string> {
   options: readonly T[];
   value: T;
@@ -116,10 +119,17 @@ export interface SegmentedProps<T extends string> {
   label: (option: T) => string;
   /** The user picked another option than `value`. */
   onChange: (option: T) => void;
+  /** Its size, default `sm`; `md` matches the height of toolbar controls. */
+  size?: SegmentedSize;
   disabled?: boolean;
   /** Each option's test id is this, a dash and the option. */
   testID?: string;
 }
+
+const segmentedTabSizeClass: Record<SegmentedSize, string> = {
+  sm: "px-2.5 py-1",
+  md: "h-(--control-h) px-3.5",
+};
 
 /**
  * A row of exclusive options, one of them selected. The raised segment is
@@ -127,6 +137,7 @@ export interface SegmentedProps<T extends string> {
  * picked, so the selection travels instead of blinking on.
  */
 export function Segmented<T extends string>(props: SegmentedProps<T>) {
+  const size = () => props.size ?? "sm";
   return (
     <Tabs
       class={cx(
@@ -147,11 +158,14 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
                 props.onChange(option());
               }
             }}
-            class="group rounded-(--radius-sm) px-2.5 py-1 transition-colors duration-150 ease-snappy hover:bg-accent/60"
+            class={cx(
+              "group flex-row items-center justify-center rounded-(--radius-sm) transition-colors duration-150 ease-snappy hover:bg-accent/60",
+              segmentedTabSizeClass[size()],
+            )}
             testID={props.testID === undefined ? undefined : `${props.testID}-${option()}`}
           >
             <Label
-              variant="caption"
+              variant={size() === "md" ? "body" : "caption"}
               tone="muted"
               class="transition-colors duration-150 group-selected:font-medium group-selected:text-foreground"
             >

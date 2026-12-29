@@ -8,7 +8,7 @@ use super::common::{
 };
 use crate::core::agents::service as agent_service;
 use crate::core::central_repo::CentralRepo;
-use crate::core::deploy::service as deploy_service;
+use crate::core::deploy::service::{self as deploy_service, DeploymentScope};
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{DeployTargetRecord, OperationProgress, PresetRecord};
 use crate::core::operations::OperationContext;
@@ -97,24 +97,44 @@ pub fn set_preset_membership(
     })
 }
 
-/// Switches one Preset on or off for one Agent's global Target. Members already
+/// One Preset on/off write for an Agent in a resolved deployment scope.
+pub struct PresetDeploymentRequest<'a> {
+    pub agent_key: &'a str,
+    pub preset_id: &'a str,
+    pub scope: DeploymentScope,
+    pub enabled: bool,
+}
+
+/// Switches one Preset on or off for one Agent in one scope. Members already
 /// in the requested state are skipped.
 pub fn set_preset_enabled(
     store: &Store,
     repo: &CentralRepo,
     home: &Path,
-    agent_key: &str,
-    preset_id: &str,
-    enabled: bool,
+    request: PresetDeploymentRequest<'_>,
     context: &OperationContext,
 ) -> Result<PresetDeploymentOutcome> {
+    let agent_key = request.agent_key;
+    let preset_id = request.preset_id;
+    let enabled = request.enabled;
     let preset = store.preset(preset_id)?.ok_or_else(preset_not_found)?;
     let agent = agent_service::resolve(store, agent_key, home)?;
     let skill_ids = store.preset_skill_ids(preset_id)?;
+    let resolved = deploy_service::scope_root(&agent, home, &request.scope, enabled)?;
     let target = if enabled {
-        Some(store.ensure_global_target(agent_key, &agent.skills_path)?)
+        Some(store.ensure_target(
+            agent_key,
+            &resolved.skills_dir,
+            request.scope.deploy_scope(),
+            resolved.project_root.as_deref(),
+        )?)
     } else {
-        store.target_for_agent(agent_key)?
+        deploy_service::find_target(
+            store,
+            agent_key,
+            &resolved.skills_dir,
+            request.scope.deploy_scope(),
+        )?
     };
     let Some(target) = target else {
         return Ok(PresetDeploymentOutcome {
@@ -261,7 +281,7 @@ fn preset_view(store: &Store, preset: &PresetRecord) -> Result<PresetView> {
             id: target.id.clone(),
             scope: target.scope.as_str().to_owned(),
             root_path: target.root_path,
-            project_path: target.project_path,
+            project_root: target.project_root,
             agent_keys: store.target_agents(&target_id)?,
         });
     }

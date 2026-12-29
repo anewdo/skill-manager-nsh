@@ -80,7 +80,8 @@ export function createAgentManagementController(store: AppStore) {
         ? agent.display_name
         : field === "global"
           ? pathLabel(agent.skills_path)
-          : agent.project_skills_path ?? "",
+          : store.agentRecords().find((record) => record.key === agent.key)
+              ?.project_skills_path ?? "",
     );
   }
 
@@ -153,7 +154,7 @@ export function createAgentManagementController(store: AppStore) {
   /** Opens the platform picker; cancelling leaves the field as it was. */
   async function chooseDirectory(target: "edit" | "create"): Promise<void> {
     try {
-      const picked = await api.chooseAgentDirectory();
+      const picked = await api.chooseDirectory();
       if (picked === null) {
         return;
       }

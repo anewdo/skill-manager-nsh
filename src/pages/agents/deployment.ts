@@ -12,8 +12,8 @@ export interface SwitchState {
   reason: DeploymentReason | null;
 }
 
-export function candidateKey(agentKey: string, skillId: string): string {
-  return `${agentKey}::${skillId}`;
+export function candidateKey(targetKey: string, skillId: string): string {
+  return `${targetKey}::${skillId}`;
 }
 
 export function filterCandidates(
@@ -78,13 +78,13 @@ export interface DeploymentRowView {
   switch: SwitchState;
   mode: DeployMode;
   modeDisabled: boolean;
-  /** The enabled Presets covering this Skill for the Agent, when any. */
+  /** The enabled Presets covering this Skill for the target, when any. */
   presetNote?: string | null;
 }
 
 export function rowsFor(
   candidates: readonly DeploymentCandidate[],
-  agentKey: string,
+  targetKey: string,
   optimistic: Readonly<Record<string, boolean>>,
   modeOverrides: Readonly<Record<string, DeployMode>>,
   pending: ReadonlySet<string>,
@@ -92,7 +92,7 @@ export function rowsFor(
   defaultMode: DeployMode,
 ): DeploymentRowView[] {
   return candidates.map((candidate) => {
-    const key = candidateKey(agentKey, candidate.skill_id);
+    const key = candidateKey(targetKey, candidate.skill_id);
     return {
       key,
       candidate,
@@ -126,15 +126,15 @@ export function clearOptimistic(
   return next;
 }
 
-/** Drops an Agent's settled values; a row still writing keeps its own. */
-export function clearAgentOptimistic(
+/** Drops a target's settled values; a row still writing keeps its own. */
+export function clearTargetOptimistic(
   values: Readonly<Record<string, boolean>>,
-  agentKey: string,
+  targetKey: string,
   pending: ReadonlySet<string>,
 ): Record<string, boolean> {
   const next: Record<string, boolean> = {};
   for (const [key, value] of Object.entries(values)) {
-    if (!key.startsWith(`${agentKey}::`) || pending.has(key)) {
+    if (!key.startsWith(`${targetKey}::`) || pending.has(key)) {
       next[key] = value;
     }
   }

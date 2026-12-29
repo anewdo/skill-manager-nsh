@@ -1,4 +1,5 @@
-import type { InstalledSkill, Preset } from "./types";
+import { pathKey } from "./paths";
+import type { DeployScope, InstalledSkill, Preset, PresetTarget } from "./types";
 
 /** Resolves a Preset's members in its own order, leaving out Skills gone from the library. */
 export function presetMemberSkills(
@@ -40,30 +41,40 @@ export function filterPresetSkills(
   });
 }
 
-export function presetEnabledForAgent(preset: Preset, agentKey: string): boolean {
-  return preset.enabled_targets.some((target) =>
-    target.agent_keys.includes(agentKey),
+/** One Agent's Skills directory to compare Preset Targets against. */
+export interface PresetTargetRef {
+  agentKey: string;
+  scope: DeployScope;
+  /** The comparison key of the target's Skills directory, already normalized. */
+  rootKey: string;
+}
+
+function matchesTarget(target: PresetTarget, ref: PresetTargetRef): boolean {
+  return (
+    target.scope === ref.scope &&
+    target.agent_keys.includes(ref.agentKey) &&
+    pathKey(target.root_path) === ref.rootKey
   );
+}
+
+export function isPresetEnabledForTarget(preset: Preset, target: PresetTargetRef): boolean {
+  return preset.enabled_targets.some((enabled) => matchesTarget(enabled, target));
 }
 
 export function presetIsEmpty(preset: Preset): boolean {
   return preset.skill_ids.length === 0;
 }
 
-/** Which Presets switched on for an Agent contain one Skill. */
+/** Which Presets switched on for one Target contain one Skill. */
 export function presetCoverage(
   presets: readonly Preset[],
-  agentKey: string,
+  target: PresetTargetRef,
   skillId: string,
 ): string[] {
-  const names: string[] = [];
-  for (const preset of presets) {
-    if (!presetEnabledForAgent(preset, agentKey)) {
-      continue;
-    }
-    if (preset.skill_ids.includes(skillId)) {
-      names.push(preset.name);
-    }
-  }
-  return names;
+  return presets
+    .filter(
+      (preset) =>
+        isPresetEnabledForTarget(preset, target) && preset.skill_ids.includes(skillId),
+    )
+    .map((preset) => preset.name);
 }

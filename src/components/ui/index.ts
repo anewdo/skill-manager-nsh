@@ -4,8 +4,10 @@ export {
   Button,
   FloatingButton,
   IconButton,
+  Pressable,
   type ButtonSize,
   type ButtonVariant,
+  type PressableProps,
 } from "./button";
 export {
   Badge,
@@ -22,6 +24,7 @@ export {
 } from "./feedback";
 export {
   Checkbox,
+  controlTriggerClass,
   PageTabs,
   Segmented,
   SelectField,
@@ -29,6 +32,10 @@ export {
   TextField,
   type SelectOption,
 } from "./controls";
+export { NavList, type NavListProps } from "./nav-list";
+export { NavRow } from "./nav-row";
+export { Popover, type PopoverProps } from "./popover";
+export { Tooltip, type TooltipProps } from "./tooltip";
 export {
   Card,
   Field,

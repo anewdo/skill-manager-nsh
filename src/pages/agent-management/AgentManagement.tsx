@@ -216,7 +216,7 @@ function AgentCardBody(props: {
           else={
             <View class="h-8 flex-row items-center gap-2">
               <Label variant="caption" tone="muted" class="w-8">
-                {text("agents.globalPath")}
+                {text("scope.global")}
               </Label>
               <Label lines={1} class="flex-1">
                 {c.pathLabel(agent().skills_path)}
@@ -230,7 +230,7 @@ function AgentCardBody(props: {
               store={props.store}
               controller={c}
               field="global"
-              label={text("agents.globalPath")}
+              label={text("scope.global")}
               placeholder="~/.my-agent/skills"
             />
           )}
@@ -241,15 +241,14 @@ function AgentCardBody(props: {
           else={
             <View class="h-8 flex-row items-center gap-2">
               <Label variant="caption" tone="muted" class="w-8">
-                {text("agents.projectPath")}
+                {text("scope.project")}
               </Label>
               <Label
-                tone={agent().project_skills_path === null ? "muted" : "default"}
+                tone={agent().project_skills_relative === null ? "muted" : "default"}
                 lines={1}
                 class="flex-1"
               >
-                {agent().project_skills_path ??
-                  (agent().is_custom ? "" : text("agents.projectNone"))}
+                {agent().project_skills_relative ?? text("agents.projectNone")}
               </Label>
               <If when={agent().is_custom}>{() => editButton("project")}</If>
             </View>
@@ -260,7 +259,7 @@ function AgentCardBody(props: {
               store={props.store}
               controller={c}
               field="project"
-              label={text("agents.projectPath")}
+              label={text("scope.project")}
             />
           )}
         </If>
@@ -429,7 +428,6 @@ export function AgentManagementPage(props: { store: AppStore }) {
         (rank.get(right.key) ?? Number.MAX_SAFE_INTEGER),
     );
   });
-
   return (
     <Page>
       <PageHeader title={text("agents.managementTitle")} />

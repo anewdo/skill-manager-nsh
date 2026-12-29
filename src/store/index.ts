@@ -16,6 +16,7 @@ import { reconcilePresetSelection } from "./presets";
 import type {
   AgentDraft,
   AgentPatch,
+  AgentRecord,
   AgentSummary,
   AppError,
   DeploymentAgent,
@@ -52,6 +53,8 @@ export interface AppStore {
   readonly descriptions: Signal<Readonly<Record<string, string>>>;
   /** Every built-in and custom Agent, in navigation order. */
   readonly agents: Signal<AgentSummary[]>;
+  /** Stored custom Agent records, including their unconfigured project paths. */
+  readonly agentRecords: Signal<AgentRecord[]>;
   readonly agentsError: Signal<AppError | null>;
   /** Which Agents each Skill is recorded as deployed to, by Skill id. */
   readonly deployments: Signal<Readonly<Record<string, DeploymentAgent[]>>>;
@@ -62,7 +65,6 @@ export interface AppStore {
   readonly presetsCollapsed: Signal<boolean>;
   /** The Agent shown by the Agents page; null when every Agent is hidden. */
   readonly selectedAgentKey: Signal<string | null>;
-  readonly agentsCollapsed: Signal<boolean>;
   readonly agentVisibilityPending: Signal<ReadonlySet<string>>;
   /** The operation shown as active: a running one first (transfer before maintenance, then the earliest started), otherwise the earliest queued one. */
   readonly activeOperation: Signal<OperationSnapshot | null>;
@@ -84,8 +86,6 @@ export interface AppStore {
   deletePreset(id: string): Promise<void>;
   selectPreset(id: string): void;
   setPresetsCollapsed(collapsed: boolean): void;
-  /** Keeps the heights the user dragged the sidebar's Workspace and Presets sections to. */
-  setSidebarSectionHeights(workspaceHeight: number, presetsHeight: number): Promise<void>;
   setAgentVisible(key: string, visible: boolean): Promise<void>;
   /** Saves the order the Agents were dragged into; the sidebar follows it. */
   setAgentOrder(keys: string[]): Promise<void>;
@@ -96,7 +96,6 @@ export interface AppStore {
   updateAgent(key: string, patch: AgentPatch): Promise<void>;
   deleteAgent(key: string): Promise<void>;
   selectAgent(key: string): void;
-  setAgentsCollapsed(collapsed: boolean): void;
   saveSettings(patch: SettingsPatch): Promise<Settings>;
   /** The latest snapshot of an operation the app has seen. */
   operation(id: string): OperationSnapshot | null;
@@ -122,13 +121,13 @@ export function createAppStore(): AppStore {
   const skillsError = signal<AppError | null>(null);
   const descriptions = signal<Readonly<Record<string, string>>>({});
   const agents = signal<AgentSummary[]>([]);
+  const agentRecords = signal<AgentRecord[]>([]);
   const agentsError = signal<AppError | null>(null);
   const deployments = signal<Readonly<Record<string, DeploymentAgent[]>>>({});
   const presets = signal<Preset[]>([]);
   const selectedPresetId = signal<string | null>(null);
   const presetsCollapsed = signal(false);
   const selectedAgentKey = signal<string | null>(null);
-  const agentsCollapsed = signal(false);
   const agentVisibilityPending = signal<ReadonlySet<string>>(new Set());
   const installs = signal<InstallTracker[]>([]);
   const toasts = createToasts();
@@ -278,20 +277,6 @@ export function createAppStore(): AppStore {
     presetsCollapsed.set(collapsed);
   }
 
-  async function setSidebarSectionHeights(
-    workspaceHeight: number,
-    presetsHeight: number,
-  ): Promise<void> {
-    try {
-      await saveSettings({
-        sidebar_workspace_height: workspaceHeight,
-        sidebar_presets_height: presetsHeight,
-      });
-    } catch (error) {
-      notifyFailure("settings.saveFailed", error);
-    }
-  }
-
   async function refreshDeployments(): Promise<void> {
     try {
       const list = await loadDeploymentSummary();
@@ -334,6 +319,7 @@ export function createAppStore(): AppStore {
       if (request !== agentsRequest) {
         return;
       }
+      agentRecords.set(records);
       agents.set(list);
       agentsError.set(null);
       reconcileAgentSelection(list);
@@ -459,10 +445,6 @@ export function createAppStore(): AppStore {
     if (agent?.visible) {
       selectedAgentKey.set(key);
     }
-  }
-
-  function setAgentsCollapsed(collapsed: boolean): void {
-    agentsCollapsed.set(collapsed);
   }
 
   async function loadSettings(): Promise<void> {
@@ -628,13 +610,13 @@ export function createAppStore(): AppStore {
     skillsError,
     descriptions,
     agents,
+    agentRecords,
     agentsError,
     deployments,
     presets,
     selectedPresetId,
     presetsCollapsed,
     selectedAgentKey,
-    agentsCollapsed,
     agentVisibilityPending,
     activeOperation: queue.activeOperation,
     installs,
@@ -653,7 +635,6 @@ export function createAppStore(): AppStore {
     deletePreset,
     selectPreset,
     setPresetsCollapsed,
-    setSidebarSectionHeights,
     setAgentVisible,
     setAgentOrder,
     setAllAgentsVisible,
@@ -661,7 +642,6 @@ export function createAppStore(): AppStore {
     updateAgent,
     deleteAgent,
     selectAgent,
-    setAgentsCollapsed,
     saveSettings,
     operation,
     startOperation,

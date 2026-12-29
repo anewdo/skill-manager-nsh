@@ -1,12 +1,14 @@
 import { join } from "path";
 import { expect, test } from "nsh/test";
-import { buildDeploymentDrawer, groupDeploymentSummary } from "./deploy";
+import { translate } from "../i18n";
+import { buildDeploymentDrawer, deployFailureText, groupDeploymentSummary } from "./deploy";
 import { displayPath } from "./paths";
 import type {
   AgentAdapter,
   AgentDeploymentRecord,
   AgentRecord,
   AgentSummary,
+  AppError,
   InstalledSkill,
   PathInfo,
 } from "./types";
@@ -81,7 +83,7 @@ function agent(skillsPath = ROOT): AgentSummary {
     visible: true,
     main_path: pathOf("/home/user/.agent"),
     skills_path: skillsPath,
-    project_skills_path: null,
+    project_skills_relative: ".claude/skills",
     path_exists: true,
     deploy_paused: false,
     deploy_notes: [],
@@ -328,6 +330,7 @@ test("groups deployment pairs with Agent display names", () => {
       display_name: "My Agent",
       global_skills_path: "/custom/skills",
       project_skills_path: null,
+      project_skills_relative: null,
     },
   ];
   const summary = groupDeploymentSummary(
@@ -350,4 +353,23 @@ test("groups deployment pairs with Agent display names", () => {
     },
     { skill_id: "two", agents: [{ key: "missing", display_name: "missing" }] },
   ]);
+});
+
+test("explains global overlap and cross-scope conflicts separately", () => {
+  const errorFor = (reason: string): AppError => ({
+    code: "CONFLICT",
+    message: reason,
+    retryable: false,
+    details: { reason },
+  });
+  const fallback = (error: AppError) => error.message;
+
+  for (const language of ["zh_cn", "en"] as const) {
+    const t = translate(language);
+    const overlap = deployFailureText(t, fallback, errorFor("overlaps_global"));
+    const mismatch = deployFailureText(t, fallback, errorFor("scope_mismatch"));
+    expect(overlap).toBe(t("agents.deploy.projectOverlap"));
+    expect(mismatch).toBe(t("agents.deploy.scopeMismatch"));
+    expect(overlap).not.toBe(mismatch);
+  }
 });

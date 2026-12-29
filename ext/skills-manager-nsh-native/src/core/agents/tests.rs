@@ -7,8 +7,7 @@ use super::{config, paths};
 use crate::core::central_repo::CentralRepo;
 use crate::core::error::{ErrorCode, Result};
 use crate::core::model::{
-    AgentRecord, DeployScope, DeployTargetRecord, InstalledSkill, LocalState, SkillSource,
-    SourceType, UpdateState,
+    AgentRecord, DeployScope, InstalledSkill, LocalState, SkillSource, SourceType, UpdateState,
 };
 use crate::core::store::Store;
 use crate::core::test_support::TempDir;
@@ -169,6 +168,22 @@ fn unc_paths_keep_both_leading_backslashes() {
     assert_eq!(paths::path_key(&parsed), paths::path_key(&upper));
 }
 
+#[cfg(windows)]
+#[test]
+fn drive_root_keeps_its_separator_and_is_accepted_as_absolute() {
+    let temp = TempDir::new();
+    for input in [r"C:\", "C:/", r"C:\\"] {
+        let root = paths::parse_project_root(input).unwrap();
+        assert!(paths::same_path(&root, Path::new(r"C:\")), "{input}");
+        assert_eq!(paths::display(&root), r"C:\", "{input}");
+        let global = paths::parse_global_path(input, temp.path()).unwrap();
+        assert!(paths::same_path(&global, Path::new(r"C:\")), "{input}");
+    }
+    let error = paths::parse_project_root("C:").unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidPath);
+    assert_eq!(details(&error)["reason"], "format");
+}
+
 #[test]
 fn project_path_input_is_relative_and_normalized() {
     assert_eq!(paths::parse_project_path("").unwrap(), None);
@@ -233,7 +248,7 @@ fn create_saves_a_custom_agent_with_its_global_target() {
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].scope, DeployScope::Global);
     assert_eq!(targets[0].root_path, display(&directory));
-    assert_eq!(targets[0].project_path, None);
+    assert_eq!(targets[0].project_root, None);
     assert_eq!(
         store.target_agents(&targets[0].id).unwrap(),
         std::slice::from_ref(&record.key)
@@ -517,49 +532,83 @@ fn deleting_a_custom_agent_releases_its_deployments() {
 }
 
 #[test]
-fn targets_keep_global_and_project_scopes_and_many_agent_links() {
-    let (_temp, _repo, store, _home) = context();
-    let global = DeployTargetRecord {
-        id: "target-global".to_owned(),
-        scope: DeployScope::Global,
-        root_path: "/home/me/.claude/skills".to_owned(),
-        root_key: "/home/me/.claude/skills".to_owned(),
-        project_path: None,
-    };
-    let project = DeployTargetRecord {
-        id: "target-project".to_owned(),
-        scope: DeployScope::Project,
-        root_path: "/work/app/.claude/skills".to_owned(),
-        root_key: "/work/app/.claude/skills".to_owned(),
-        project_path: Some("/work/app".to_owned()),
-    };
-    store.insert_deploy_target(&global).unwrap();
-    store.insert_deploy_target(&project).unwrap();
+fn project_skills_path_prefers_configured_then_derives_from_global() {
+    let temp = TempDir::new();
+    let home = temp.path().join("home");
+    let global = home.join(".pi").join("agent").join("skills");
 
     assert_eq!(
-        store.deploy_targets().unwrap(),
-        [global.clone(), project.clone()]
+        paths::project_skills_relative(&global, Some(".pi/skills"), &home).unwrap(),
+        ".pi/skills"
     );
     assert_eq!(
-        store.deploy_target("target-project").unwrap(),
+        paths::project_skills_relative(&global, None, &home).unwrap(),
+        ".pi/agent/skills"
+    );
+    assert_eq!(
+        paths::project_skills_relative(&global, Some("   "), &home).unwrap(),
+        ".pi/agent/skills"
+    );
+
+    let outside = temp.path().join("outside").join("skills");
+    let error = paths::project_skills_relative(&outside, None, &home).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidPath);
+    assert_eq!(details(&error)["reason"], "not_derivable");
+}
+
+#[test]
+fn targets_keep_global_and_project_scopes_and_many_agent_links() {
+    let (temp, _repo, store, _home) = context();
+    let shared_root = temp.path().join("shared").join("skills");
+    let custom_root = temp.path().join("custom").join("skills");
+    let project_root_path = temp.path().join("work").join("app");
+    let project_skills = project_root_path.join(".claude").join("skills");
+
+    store
+        .insert_agent(&AgentRecord {
+            key: "claude_code".to_owned(),
+            display_name: "Claude Code".to_owned(),
+            global_skills_path: display(&shared_root),
+            project_skills_path: None,
+        })
+        .unwrap();
+    store
+        .insert_agent(&AgentRecord {
+            key: "custom_a".to_owned(),
+            display_name: "Custom A".to_owned(),
+            global_skills_path: display(&custom_root),
+            project_skills_path: None,
+        })
+        .unwrap();
+
+    let global = store
+        .ensure_target("claude_code", &shared_root, DeployScope::Global, None)
+        .unwrap();
+    let shared_again = store
+        .ensure_target("custom_a", &shared_root, DeployScope::Global, None)
+        .unwrap();
+    assert_eq!(shared_again, global);
+    let project_root = display(&project_root_path);
+    let project = store
+        .ensure_target(
+            "claude_code",
+            &project_skills,
+            DeployScope::Project,
+            Some(&project_root),
+        )
+        .unwrap();
+
+    // insert_agent creates each Agent's own Global Target; custom_a also joins shared_root.
+    let targets = store.deploy_targets().unwrap();
+    assert_eq!(targets.len(), 3);
+    assert!(targets.contains(&global) && targets.contains(&project));
+    assert_eq!(
+        store.deploy_target(&project.id).unwrap(),
         Some(project.clone())
     );
-
-    store
-        .link_target_agent("target-global", "claude_code")
-        .unwrap();
-    store
-        .link_target_agent("target-global", "custom_a")
-        .unwrap();
-    store
-        .link_target_agent("target-project", "claude_code")
-        .unwrap();
     assert_eq!(
-        store.target_agents("target-global").unwrap(),
+        store.target_agents(&global.id).unwrap(),
         ["claude_code", "custom_a"]
     );
-    assert_eq!(
-        store.target_agents("target-project").unwrap(),
-        ["claude_code"]
-    );
+    assert_eq!(store.target_agents(&project.id).unwrap(), ["claude_code"]);
 }

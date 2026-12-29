@@ -1,6 +1,6 @@
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::json;
@@ -63,8 +63,9 @@ pub fn create(
 
 /// Applies a patch to one custom Agent.
 ///
-/// The record moves first and the old directory is released afterwards: a
-/// failed release leaves the Agent usable and reports what to tidy up.
+/// The old global and project directories stop being used by this Agent: their
+/// deployments are released and what cannot be cleaned is reported as
+/// warnings. A directory another Agent still uses is only unlinked.
 pub fn update(
     store: &Store,
     repo: &CentralRepo,
@@ -72,10 +73,12 @@ pub fn update(
     key: &str,
     patch: AgentPatch,
 ) -> Result<(AgentRecord, deploy::service::ReleaseReport)> {
-    let mut record = store
+    let previous = store
         .agent_record(key)?
         .ok_or_else(|| AppError::new(ErrorCode::NotFound, format!("unknown agent: {key}")))?;
-    let previous_global_path = record.global_skills_path.clone();
+    let mut record = previous.clone();
+    let previous_global_path = previous.global_skills_path.clone();
+    let mut moved_global: Option<PathBuf> = None;
 
     if let Some(name) = patch.display_name {
         record.display_name = validated_name(&name)?;
@@ -84,8 +87,8 @@ pub fn update(
         let global = paths::parse_global_path(&input, home)?;
         let records = store.agent_records()?;
         validate_occupancy(repo, home, &global, &records, Some(key))?;
-        ensure_directory(&global)?;
         record.global_skills_path = paths::display(&global);
+        moved_global = Some(global);
     }
     if let Some(project) = patch.project_skills_path {
         record.project_skills_path = match project {
@@ -94,22 +97,46 @@ pub fn update(
         };
     }
 
-    // The old directory stops being this Agent's Target here; what the app put
-    // there is released, so nothing is left unaccounted. The new record is
-    // already saved: a cleanup that fails is reported, not rolled back.
+    let resolved_project_key = |global: &str, project: Option<&str>| {
+        paths::project_skills_relative(Path::new(global), project, home)
+            .ok()
+            .map(|relative| paths::path_key(Path::new(&relative)))
+    };
+    let project_changed = resolved_project_key(
+        &previous_global_path,
+        previous.project_skills_path.as_deref(),
+    ) != resolved_project_key(
+        &record.global_skills_path,
+        record.project_skills_path.as_deref(),
+    );
+
+    if let Some(global) = &moved_global {
+        ensure_directory(global)?;
+    }
+
+    let mut release = deploy::service::ReleaseReport::default();
+    if project_changed {
+        for target in store.project_targets_for_agent(key)? {
+            merge_release(
+                &mut release,
+                deploy::service::release_root(store, repo, Path::new(&target.root_path), key)?,
+            );
+        }
+    }
     store.update_agent(&record, &previous_global_path)?;
-    let release = if paths::same_path(
+    if !paths::same_path(
         Path::new(&previous_global_path),
         Path::new(&record.global_skills_path),
     ) {
-        deploy::service::ReleaseReport::default()
-    } else {
-        deploy::service::release_root(store, repo, Path::new(&previous_global_path), key)?
-    };
+        merge_release(
+            &mut release,
+            deploy::service::release_root(store, repo, Path::new(&previous_global_path), key)?,
+        );
+    }
     Ok((record, release))
 }
 
-/// Removes a custom Agent, giving up what it deployed in its old directory.
+/// Removes a custom Agent, giving up what it deployed in its global and project directories.
 pub fn delete(
     store: &Store,
     repo: &CentralRepo,
@@ -124,8 +151,24 @@ pub fn delete(
     let record = store
         .agent_record(key)?
         .ok_or_else(|| AppError::new(ErrorCode::NotFound, "agent was not found"))?;
+    let mut release = deploy::service::ReleaseReport::default();
+    for target in store.project_targets_for_agent(key)? {
+        merge_release(
+            &mut release,
+            deploy::service::release_root(store, repo, Path::new(&target.root_path), key)?,
+        );
+    }
     store.delete_agent(key)?;
-    deploy::service::release_root(store, repo, Path::new(&record.global_skills_path), key)
+    merge_release(
+        &mut release,
+        deploy::service::release_root(store, repo, Path::new(&record.global_skills_path), key)?,
+    );
+    Ok(release)
+}
+
+fn merge_release(into: &mut deploy::service::ReleaseReport, from: deploy::service::ReleaseReport) {
+    into.changed |= from.changed;
+    into.failures.extend(from.failures);
 }
 
 fn validated_name(name: &str) -> Result<String> {

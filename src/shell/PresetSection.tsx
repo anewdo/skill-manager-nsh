@@ -1,7 +1,7 @@
 import { Scroll, View } from "nsh";
-import { Button as BaseButton, Collapsible, Tab, Tabs } from "nsh/base";
+import { Button as BaseButton, Collapsible, Tab } from "nsh/base";
 import { Icon } from "../components/icon";
-import { Button, cx, IconButton, Label, Modal, TextField } from "../components/ui";
+import { Button, cx, IconButton, Label, Modal, NavList, TextField } from "../components/ui";
 import type { AppStore } from "../store";
 import { createPresetSidebarController } from "./preset-sidebar";
 import type { PageId } from "./Sidebar";
@@ -25,7 +25,7 @@ export function PresetSection(props: PresetSectionProps) {
   const presets = () => props.store.presets();
 
   return (
-    <View class="min-h-0 flex-1 pt-2" testID="presets-section">
+    <View class="min-h-0 flex-1" testID="presets-section">
       <Collapsible
         open={!collapsed()}
         class="min-h-0 flex-1"
@@ -35,7 +35,7 @@ export function PresetSection(props: PresetSectionProps) {
               <View class="gap-1">
                 <If when={presets().length > 0}>
                   {() => (
-                    <Tabs class="flex-col gap-0.5">
+                    <NavList>
                       <Each of={presets()} key={(preset) => preset.id}>
                         {(preset) => {
                           const selected = () =>
@@ -86,7 +86,7 @@ export function PresetSection(props: PresetSectionProps) {
                           );
                         }}
                       </Each>
-                    </Tabs>
+                    </NavList>
                   )}
                 </If>
 

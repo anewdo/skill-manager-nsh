@@ -41,6 +41,7 @@ import type {
   Preset,
   PresetDeploymentOutcome,
   PresetSyncOutcome,
+  DeploymentScope,
   ResolvedLocalPath,
   Settings,
   SkillDeploymentPair,
@@ -487,7 +488,7 @@ export async function inspectPending(
 }
 
 /** Opens the platform directory picker; null means the user cancelled. */
-export async function chooseAgentDirectory(): Promise<string | null> {
+export async function chooseDirectory(): Promise<string | null> {
   return await AgentsNative.chooseDirectory() as string | null;
 }
 
@@ -516,6 +517,7 @@ export async function setSkillDeployment(
   skillId: string,
   enabled: boolean,
   mode: DeployMode,
+  scope: DeploymentScope,
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<DeploymentOutcome> {
@@ -524,6 +526,7 @@ export async function setSkillDeployment(
     skillId,
     enabled,
     mode,
+    scope,
     taskId,
     nativeEventCallback(onEvent),
   ) as DeploymentOutcome;
@@ -573,6 +576,7 @@ export async function setPresetDeployment(
   agentKey: string,
   presetId: string,
   enabled: boolean,
+  scope: DeploymentScope,
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<PresetDeploymentOutcome> {
@@ -580,6 +584,7 @@ export async function setPresetDeployment(
     agentKey,
     presetId,
     enabled,
+    scope,
     taskId,
     nativeEventCallback(onEvent),
   ) as PresetDeploymentOutcome;

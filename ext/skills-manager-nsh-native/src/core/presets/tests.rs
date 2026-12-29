@@ -7,10 +7,11 @@ use super::service;
 use crate::core::agents::paths;
 use crate::core::central_repo::CentralRepo;
 use crate::core::content_identity::content_hash;
-use crate::core::deploy::service::{self as deploy_service, DeploymentRequest};
+use crate::core::deploy::service::{self as deploy_service, DeploymentRequest, DeploymentScope};
 use crate::core::error::{ErrorCode, Result};
 use crate::core::model::{AgentRecord, DeployMode, InstalledSkill, LocalState, UpdateState};
 use crate::core::operations;
+use crate::core::presets::service::PresetDeploymentRequest;
 use crate::core::store::Store;
 use crate::core::test_support::TempDir;
 
@@ -87,7 +88,7 @@ fn add_skill(env: &Env, id: &str, name: &str) -> InstalledSkill {
 
 fn deployed(env: &Env, skill_id: &str) -> bool {
     env.store
-        .target_for_agent(&env.agent)
+        .global_target_for_agent(&env.agent)
         .unwrap()
         .and_then(|target| env.store.deployment_record(&target.id, skill_id).unwrap())
         .is_some()
@@ -98,9 +99,12 @@ fn enable(env: &Env, preset_id: &str, enabled: bool) -> PresetDeploymentOutcome 
         &env.store,
         &env.repo,
         &env.home,
-        &env.agent,
-        preset_id,
-        enabled,
+        PresetDeploymentRequest {
+            agent_key: &env.agent,
+            preset_id,
+            scope: DeploymentScope::Global,
+            enabled,
+        },
         &operations::test_context(false),
     )
     .unwrap()
@@ -128,6 +132,7 @@ fn set_skill(env: &Env, skill_id: &str, enabled: bool) -> Result<()> {
             skill_id,
             enabled,
             mode: None,
+            scope: DeploymentScope::Global,
         },
         &operations::test_context(false),
     )
@@ -259,6 +264,79 @@ fn deleting_a_preset_keeps_deployments_as_they_are() {
     assert!(deployed(&env, "one"));
     assert!(!deployed(&env, "two"));
     assert!(service::list_presets(&env.store).unwrap().is_empty());
+    assert!(env.store.preset_targets(&preset.id).unwrap().is_empty());
+}
+
+#[test]
+fn preset_supports_project_scope_and_disabling_clears_records_when_folder_is_gone() {
+    let env = env();
+    let agent = "project_agent".to_owned();
+    let global = env.home.join(".test-agent").join("skills");
+    env.store
+        .insert_agent(&AgentRecord {
+            key: agent.clone(),
+            display_name: "Project Agent".to_owned(),
+            global_skills_path: paths::display(&global),
+            project_skills_path: None,
+        })
+        .unwrap();
+    let project = env._temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project_root = paths::display(&project);
+    add_skill(&env, "one", "one");
+    let preset = service::create_preset(&env.store, "Project").unwrap();
+    set_member(&env, &preset.id, "one", true);
+
+    let context = operations::test_context(false);
+    let enabled = service::set_preset_enabled(
+        &env.store,
+        &env.repo,
+        &env.home,
+        PresetDeploymentRequest {
+            agent_key: &agent,
+            preset_id: &preset.id,
+            scope: DeploymentScope::Project {
+                project_root: project_root.clone(),
+            },
+            enabled: true,
+        },
+        &context,
+    )
+    .unwrap();
+    assert_eq!(enabled.changed, 1);
+    let targets = env.store.project_targets_for_agent(&agent).unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(
+        targets[0].project_root.as_deref(),
+        Some(project_root.as_str())
+    );
+    let deployed = project.join(".test-agent").join("skills").join("one");
+    assert!(fs::symlink_metadata(&deployed).is_ok());
+    assert!(!env.store.preset_targets(&preset.id).unwrap().is_empty());
+
+    fs::remove_dir_all(&project).unwrap();
+    let disabled = service::set_preset_enabled(
+        &env.store,
+        &env.repo,
+        &env.home,
+        PresetDeploymentRequest {
+            agent_key: &agent,
+            preset_id: &preset.id,
+            scope: DeploymentScope::Project {
+                project_root: project_root.clone(),
+            },
+            enabled: false,
+        },
+        &context,
+    )
+    .unwrap();
+    assert_eq!(disabled.changed, 1);
+    assert!(
+        env.store
+            .deployment_records_for_target(&targets[0].id)
+            .unwrap()
+            .is_empty()
+    );
     assert!(env.store.preset_targets(&preset.id).unwrap().is_empty());
 }
 

@@ -4,8 +4,9 @@ use nsh_core::{JsonValue, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::api::native::{app_state, js_error, run_blocking, to_json};
+use crate::core::agents::paths;
 use crate::core::error::{AppError, ErrorCode};
-use crate::core::model::{LocalState, Settings, UpdateState};
+use crate::core::model::{AgentRecord, LocalState, Settings, UpdateState};
 use crate::core::sources::github::common::GitVerification;
 use crate::core::store::UpdateCheckRecord;
 
@@ -14,6 +15,29 @@ use crate::core::store::UpdateCheckRecord;
 pub struct SkillDeploymentPair {
     pub skill_id: String,
     pub agent_key: String,
+}
+
+/// A custom Agent record with the project Skills path its deployments resolve to.
+#[derive(Serialize)]
+pub(crate) struct AgentRecordView {
+    #[serde(flatten)]
+    record: AgentRecord,
+    project_skills_relative: Option<String>,
+}
+
+impl AgentRecordView {
+    pub(crate) fn new(record: AgentRecord, home: &Path) -> Self {
+        let project_skills_relative = paths::project_skills_relative(
+            Path::new(&record.global_skills_path),
+            record.project_skills_path.as_deref(),
+            home,
+        )
+        .ok();
+        Self {
+            record,
+            project_skills_relative,
+        }
+    }
 }
 
 /// The Skill lineage an update check result is allowed to overwrite.
@@ -129,9 +153,17 @@ impl StoreNative {
 
     /// Returns every custom Agent record.
     pub async fn agent_records() -> std::result::Result<JsonValue, JsError> {
-        run_blocking(|| app_state()?.store.agent_records())
-            .await
-            .and_then(to_json)
+        run_blocking(|| {
+            let state = app_state()?;
+            let home = paths::home_directory()?;
+            let records = state.store.agent_records()?;
+            Ok(records
+                .into_iter()
+                .map(|record| AgentRecordView::new(record, &home))
+                .collect::<Vec<_>>())
+        })
+        .await
+        .and_then(to_json)
     }
 
     /// Returns the deployment records rooted at one Skills directory.

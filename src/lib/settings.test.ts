@@ -14,8 +14,7 @@ function settings(overrides: Partial<Settings> = {}): Settings {
     deploy_mode: "link",
     auto_check_updates: true,
     update_check_interval_hours: 3,
-    sidebar_workspace_height: 168,
-    sidebar_presets_height: 184,
+    project_history: [],
     ...overrides,
   };
 }
@@ -56,6 +55,18 @@ test("merges patches and normalizes proxies, mirrors and agent preferences", () 
   expect(kept.github_mirror).toEqual({ enabled: true, url: "https://gh-proxy.com" });
   expect(kept.hidden_agents).toEqual(["codex"]);
   expect(kept.agent_order).toEqual(["cursor"]);
+});
+
+test("normalizes the remembered project history", () => {
+  const patched = normalizeSettingsPatch(settings(), {
+    project_history: [" /work/b ", "/work/a", "/work/b", "   "],
+  });
+  expect(patched.project_history).toEqual(["/work/b", "/work/a"]);
+
+  const kept = normalizeSettingsPatch(settings({ project_history: ["/work/app"] }), {
+    language: "en",
+  });
+  expect(kept.project_history).toEqual(["/work/app"]);
 });
 
 test("rejects missing or invalid custom proxies and unknown mirrors", () => {

@@ -59,9 +59,8 @@ pub fn parse_project_path(input: &str) -> Result<Option<String>> {
     }
 
     let mut segments: Vec<&str> = Vec::new();
-    for segment in text.split(['/', '\\']) {
+    for segment in split_segments(text) {
         match segment {
-            "" => continue,
             "." if segments.is_empty() => continue,
             "." | ".." => {
                 return Err(project_format_error("the path contains a . or .. segment"));
@@ -74,6 +73,90 @@ pub fn parse_project_path(input: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     Ok(Some(segments.join("/")))
+}
+
+/// The Skills directory an Agent uses inside a project, relative to the project root.
+///
+/// A configured project path wins; otherwise the portion of the global Skills
+/// directory below home is used, swapping the home root for the project root.
+pub fn project_skills_relative(
+    global_skills_path: &Path,
+    project_skills_path: Option<&str>,
+    home: &Path,
+) -> Result<String> {
+    if let Some(relative) = project_skills_path
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        return Ok(relative.replace('\\', "/"));
+    }
+    relative_under_home(global_skills_path, home).ok_or_else(|| {
+        AppError::invalid_path("the project skills path cannot be derived from the global path")
+            .with_details(json!({ "field": "project", "reason": "not_derivable" }))
+    })
+}
+
+fn relative_under_home(global: &Path, home: &Path) -> Option<String> {
+    let global_display = display(global);
+    let home_display = display(home);
+    let global_parts = split_segments(&global_display).collect::<Vec<_>>();
+    let home_parts = split_segments(&home_display).collect::<Vec<_>>();
+    if home_parts.is_empty() || global_parts.len() <= home_parts.len() {
+        return None;
+    }
+    for (global_part, home_part) in global_parts.iter().zip(home_parts.iter()) {
+        if name_key(global_part) != name_key(home_part) {
+            return None;
+        }
+    }
+    Some(global_parts[home_parts.len()..].join("/"))
+}
+
+fn split_segments(text: &str) -> impl Iterator<Item = &str> {
+    text.split(['/', '\\'])
+        .filter(|segment| !segment.is_empty())
+}
+
+/// Joins a project root and a relative Skills path into the project's Skills directory.
+pub fn project_skills_root(root: &Path, relative: &str) -> PathBuf {
+    join_segments(root, relative)
+}
+
+/// Reads a project root from user input: already absolute and normalized, without touching disk.
+pub fn parse_project_root(input: &str) -> Result<PathBuf> {
+    let text = trim_trailing_separators(input);
+    if text.is_empty() || has_dot_segment(text) || !Path::new(text).is_absolute() {
+        return Err(project_root_error(
+            "format",
+            "the project root is not an absolute path",
+        ));
+    }
+    Ok(normalize(Path::new(text)))
+}
+
+/// Reads a project root from user input and requires it to exist as a directory.
+pub fn require_project_root(input: &str) -> Result<PathBuf> {
+    let path = parse_project_root(input)?;
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_dir() => Ok(path),
+        Ok(_) => Err(project_root_error(
+            "not_directory",
+            "the project root is not a directory",
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(project_root_error(
+            "missing",
+            "the project root does not exist",
+        )),
+        Err(error) => Err(project_root_error(
+            "unverifiable",
+            &format!("cannot inspect the project root: {error}"),
+        )),
+    }
+}
+
+fn project_root_error(reason: &str, detail: &str) -> AppError {
+    AppError::invalid_path(format!("invalid project root: {detail}"))
+        .with_details(json!({ "field": "project_root", "reason": reason }))
 }
 
 pub fn global_format_error(detail: &str) -> AppError {
@@ -95,6 +178,15 @@ fn trim_trailing_separators(input: &str) -> &str {
             _ => break,
         }
     }
+    // A drive root keeps its separator: `C:` alone names the drive, not a directory on it.
+    #[cfg(windows)]
+    if end == 2
+        && trimmed.len() >= 3
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+    {
+        return &trimmed[..3];
+    }
     &trimmed[..end]
 }
 
@@ -109,10 +201,7 @@ fn has_drive_prefix(text: &str) -> bool {
 }
 
 fn join_segments(base: &Path, relative: &str) -> PathBuf {
-    relative
-        .split(['/', '\\'])
-        .filter(|segment| !segment.is_empty())
-        .fold(base.to_path_buf(), |path, segment| path.join(segment))
+    split_segments(relative).fold(base.to_path_buf(), |path, segment| path.join(segment))
 }
 
 /// Lexically normalizes separators, verbatim prefixes and `.`/`..` components.

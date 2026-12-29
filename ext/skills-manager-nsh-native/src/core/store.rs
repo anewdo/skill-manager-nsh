@@ -395,10 +395,12 @@ impl Store {
                 now_millis(),
             ],
         )?;
-        attach_global_target(
+        attach_target(
             &transaction,
             &record.key,
             Path::new(&record.global_skills_path),
+            DeployScope::Global,
+            None,
         )?;
         transaction.commit()?;
         Ok(())
@@ -425,18 +427,23 @@ impl Store {
         if affected == 0 {
             return Err(agent_not_found());
         }
-        if !crate::core::agents::paths::same_path(
-            Path::new(previous_global_path),
-            Path::new(&record.global_skills_path),
-        ) {
+        let previous_key = crate::core::agents::paths::path_key(Path::new(previous_global_path));
+        if previous_key
+            != crate::core::agents::paths::path_key(Path::new(&record.global_skills_path))
+        {
             transaction.execute(
-                "DELETE FROM target_agents WHERE agent_key = ?1",
-                [&record.key],
+                "DELETE FROM target_agents
+                 WHERE agent_key = ?1 AND target_id IN (
+                    SELECT id FROM deploy_targets WHERE scope = 'global' AND root_key = ?2
+                 )",
+                params![record.key, previous_key],
             )?;
-            attach_global_target(
+            attach_target(
                 &transaction,
                 &record.key,
                 Path::new(&record.global_skills_path),
+                DeployScope::Global,
+                None,
             )?;
             delete_orphan_targets(&transaction)?;
         }
@@ -622,15 +629,15 @@ impl Store {
         Ok(())
     }
 
-    pub fn target_for_agent(&self, agent_key: &str) -> Result<Option<DeployTargetRecord>> {
+    pub fn global_target_for_agent(&self, agent_key: &str) -> Result<Option<DeployTargetRecord>> {
         let conn = self.conn()?;
         let target = conn
             .query_row(
                 "SELECT t.id, t.scope, t.root_path, t.root_key, t.project_path
                  FROM deploy_targets t
                  JOIN target_agents ta ON ta.target_id = t.id
-                 WHERE ta.agent_key = ?1
-                 ORDER BY CASE t.scope WHEN 'global' THEN 0 ELSE 1 END, t.id
+                 WHERE ta.agent_key = ?1 AND t.scope = 'global'
+                 ORDER BY t.id
                  LIMIT 1",
                 [agent_key],
                 map_target,
@@ -663,22 +670,6 @@ impl Store {
         Ok(target)
     }
 
-    pub fn insert_deploy_target(&self, target: &DeployTargetRecord) -> Result<()> {
-        self.conn()?.execute(
-            "INSERT INTO deploy_targets (id, scope, root_path, root_key, project_path, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                target.id,
-                target.scope.as_str(),
-                target.root_path,
-                target.root_key,
-                target.project_path,
-                now_millis(),
-            ],
-        )?;
-        Ok(())
-    }
-
     pub fn target_agents(&self, target_id: &str) -> Result<Vec<String>> {
         let conn = self.conn()?;
         let mut statement = conn.prepare(
@@ -688,14 +679,6 @@ impl Store {
             .query_map([target_id], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(agents)
-    }
-
-    pub fn link_target_agent(&self, target_id: &str, agent_key: &str) -> Result<()> {
-        self.conn()?.execute(
-            "INSERT OR IGNORE INTO target_agents (target_id, agent_key) VALUES (?1, ?2)",
-            params![target_id, agent_key],
-        )?;
-        Ok(())
     }
 
     /// Deployment directory keys grouped by their target root's normalized path key.
@@ -759,16 +742,43 @@ impl Store {
     /// Creating the row is the first deployment's responsibility; detection and scanning
     /// never reach this. It runs in the deployment's own transaction so a
     /// failure leaves neither the Target nor its association behind.
-    pub fn ensure_global_target(
+    pub fn ensure_target(
         &self,
         agent_key: &str,
         root_path: &Path,
+        scope: DeployScope,
+        project_root: Option<&str>,
     ) -> Result<DeployTargetRecord> {
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
-        let target = attach_global_target(&transaction, agent_key, root_path)?;
+        let target = attach_target(&transaction, agent_key, root_path, scope, project_root)?;
         transaction.commit()?;
         Ok(target)
+    }
+
+    /// Every project Target an Agent is associated with, in id order.
+    pub fn project_targets_for_agent(&self, agent_key: &str) -> Result<Vec<DeployTargetRecord>> {
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT t.id, t.scope, t.root_path, t.root_key, t.project_path
+             FROM deploy_targets t
+             JOIN target_agents ta ON ta.target_id = t.id
+             WHERE ta.agent_key = ?1 AND t.scope = 'project'
+             ORDER BY t.id",
+        )?;
+        let targets = statement
+            .query_map([agent_key], map_target)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(targets)
+    }
+
+    /// Stops associating one Agent with a Target.
+    pub fn unlink_target_agent(&self, agent_key: &str, target_id: &str) -> Result<()> {
+        self.conn()?.execute(
+            "DELETE FROM target_agents WHERE target_id = ?1 AND agent_key = ?2",
+            params![target_id, agent_key],
+        )?;
+        Ok(())
     }
 
     pub fn deployment_records_for_target(&self, target_id: &str) -> Result<Vec<DeploymentRecord>> {
@@ -944,17 +954,23 @@ impl Store {
         Ok(())
     }
 
-    /// Drops every deployment and switched-on Preset for a Target an Agent leaves.
-    ///
-    /// A Target no Agent uses any more is removed with its Preset state;
-    /// one another Agent shares stays.
+    /// Drops a Target no Agent is linked to, along with its deployments and Presets.
     pub fn forget_target(&self, target_id: &str) -> Result<()> {
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
-        delete_deployment_rows(&transaction, target_id)?;
         transaction.execute(
-            "DELETE FROM deploy_targets
-             WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM target_agents WHERE target_id = ?1)",
+            "DELETE FROM target_presets WHERE target_id = ?1
+             AND NOT EXISTS (SELECT 1 FROM target_agents WHERE target_id = ?1)",
+            [target_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM deployments WHERE target_id = ?1
+             AND NOT EXISTS (SELECT 1 FROM target_agents WHERE target_id = ?1)",
+            [target_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM deploy_targets WHERE id = ?1
+             AND NOT EXISTS (SELECT 1 FROM target_agents WHERE target_id = ?1)",
             [target_id],
         )?;
         transaction.commit()?;
@@ -1161,15 +1177,17 @@ fn map_target(row: &Row<'_>) -> rusqlite::Result<DeployTargetRecord> {
         scope: DeployScope::parse(&scope).map_err(|error| invalid_text_column(1, error))?,
         root_path: row.get(2)?,
         root_key: row.get(3)?,
-        project_path: row.get(4)?,
+        project_root: row.get(4)?,
     })
 }
 
-/// Finds or creates a global Target and links it to the Agent.
-fn attach_global_target(
+/// Finds or creates a Target and links it to the Agent.
+fn attach_target(
     conn: &Connection,
     agent_key: &str,
     root_path: &Path,
+    scope: DeployScope,
+    project_root: Option<&str>,
 ) -> Result<DeployTargetRecord> {
     let root_path = super::agents::paths::display(root_path);
     let root_key = super::agents::paths::path_key(Path::new(&root_path));
@@ -1182,14 +1200,27 @@ fn attach_global_target(
         )
         .optional()?;
     let target = match target {
-        Some(target) => target,
+        Some(target) => {
+            if target.scope != scope {
+                return Err(AppError::new(
+                    ErrorCode::Conflict,
+                    "the directory is already used by a target in another scope",
+                )
+                .with_details(serde_json::json!({
+                    "field": if scope == DeployScope::Project { "project_root" } else { "global" },
+                    "reason": "scope_mismatch",
+                    "scope": target.scope.as_str(),
+                })));
+            }
+            target
+        }
         None => {
             let target = DeployTargetRecord {
                 id: uuid::Uuid::new_v4().to_string(),
-                scope: DeployScope::Global,
+                scope,
                 root_path,
                 root_key,
-                project_path: None,
+                project_root: project_root.map(str::to_owned),
             };
             conn.execute(
                 "INSERT INTO deploy_targets (id, scope, root_path, root_key, project_path, created_at)
@@ -1199,7 +1230,7 @@ fn attach_global_target(
                     target.scope.as_str(),
                     target.root_path,
                     target.root_key,
-                    target.project_path,
+                    target.project_root,
                     now_millis(),
                 ],
             )?;
@@ -1221,15 +1252,6 @@ fn delete_orphan_targets(conn: &Connection) -> Result<()> {
            AND id NOT IN (SELECT target_id FROM deployments)",
         [],
     )?;
-    Ok(())
-}
-
-fn delete_deployment_rows(conn: &Connection, target_id: &str) -> Result<()> {
-    conn.execute(
-        "DELETE FROM target_presets WHERE target_id = ?1",
-        [target_id],
-    )?;
-    conn.execute("DELETE FROM deployments WHERE target_id = ?1", [target_id])?;
     Ok(())
 }
 

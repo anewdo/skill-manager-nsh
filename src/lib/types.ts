@@ -271,10 +271,8 @@ export interface Settings {
   auto_check_updates: boolean;
   /** How often each remote Skill is checked, in hours. */
   update_check_interval_hours: number;
-  /** The height the sidebar's Workspace section asks for, in points. */
-  sidebar_workspace_height: number;
-  /** The height the sidebar's Presets section asks for, in points. */
-  sidebar_presets_height: number;
+  /** Project roots the user has chosen in the Workspace page; most recent first. */
+  project_history: string[];
 }
 
 export interface SettingsPatch {
@@ -288,8 +286,7 @@ export interface SettingsPatch {
   deploy_mode?: DeployMode;
   auto_check_updates?: boolean;
   update_check_interval_hours?: number;
-  sidebar_workspace_height?: number;
-  sidebar_presets_height?: number;
+  project_history?: string[];
 }
 
 /** A remote Skill download held by the native layer until released. */
@@ -466,6 +463,14 @@ export interface TakeoverOrigin {
 
 export type DeployMode = "link" | "copy";
 
+/** Which workspace a deployment targets: the user's home or one project directory. */
+export type DeployScope = "global" | "project";
+
+/** The scope of a deployment or Preset write; a project scope carries its root. */
+export type DeploymentScope =
+  | { scope: "global" }
+  | { scope: "project"; project_root: string };
+
 /** A built-in Agent adapter from the native registry. */
 export interface AgentAdapter {
   key: string;
@@ -551,8 +556,8 @@ export interface AgentSummary {
   main_path: string;
   /** The user-level Skills directory this app scans and deploys to. */
   skills_path: string;
-  /** The Skills directory relative to a project root; null: global only. */
-  project_skills_path: string | null;
+  /** The project Skills directory its deployments resolve to; null when none can be derived. */
+  project_skills_relative: string | null;
   path_exists: boolean;
   /** An unfinished deployment left a site the app cannot judge. */
   deploy_paused: boolean;
@@ -567,12 +572,15 @@ export interface ReleaseFailure {
   message: string;
 }
 
-/** A stored custom Agent. */
+/** A stored custom Agent with the project Skills path its deployments use. */
 export interface AgentRecord {
   key: string;
   display_name: string;
   global_skills_path: string;
+  /** The configured project Skills path, before derivation from the global path. */
   project_skills_path: string | null;
+  /** The effective project Skills relative path. */
+  project_skills_relative: string | null;
 }
 
 /** An updated custom Agent, plus cleanups left for the user. */
@@ -711,9 +719,9 @@ export interface SkillDeploymentSummary {
 /** One Deploy Target a Preset is switched on for. */
 export interface PresetTarget {
   id: string;
-  scope: "global" | "project";
+  scope: DeployScope;
   root_path: string;
-  project_path: string | null;
+  project_root: string | null;
   agent_keys: string[];
 }
 

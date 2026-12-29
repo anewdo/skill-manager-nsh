@@ -3,8 +3,8 @@ import type { DeploymentCandidate } from "../../lib/types";
 import {
   applyOutcome,
   candidateKey,
-  clearAgentOptimistic,
   clearOptimistic,
+  clearTargetOptimistic,
   filterCandidates,
   rowsFor,
   setOptimistic,
@@ -79,9 +79,9 @@ test("a failed write drops only its own optimistic value", () => {
 });
 
 test("a fresh snapshot clears settled values but keeps a row still writing", () => {
-  const agentKey = "claude";
-  const settled = candidateKey(agentKey, "one");
-  const writing = candidateKey(agentKey, "two");
+  const targetKey = "claude";
+  const settled = candidateKey(targetKey, "one");
+  const writing = candidateKey(targetKey, "two");
   const elsewhere = candidateKey("codex", "one");
   const values = {
     [settled]: true,
@@ -89,7 +89,7 @@ test("a fresh snapshot clears settled values but keeps a row still writing", () 
     [elsewhere]: true,
   };
 
-  const cleared = clearAgentOptimistic(values, agentKey, new Set([writing]));
+  const cleared = clearTargetOptimistic(values, targetKey, new Set([writing]));
   expect(cleared[settled]).toBeUndefined();
   expect(cleared[writing]).toBe(false);
   expect(cleared[elsewhere]).toBe(true);

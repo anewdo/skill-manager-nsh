@@ -2,7 +2,8 @@ use nsh_core::{JsonValue, prelude::*};
 
 use crate::api::native::{app_state, js_error, run_blocking, run_on_worker_thread, to_json};
 use crate::core::agents::paths;
-use crate::core::presets::service as preset_service;
+use crate::core::error::AppError;
+use crate::core::presets::service::{self as preset_service, PresetDeploymentRequest};
 
 /// Preset CRUD, membership and deployment primitives.
 #[module]
@@ -73,14 +74,20 @@ impl PresetsNative {
         .await
     }
 
-    /// Enables or disables one Preset for one Agent and syncs its members.
+    /// Enables or disables one Preset for one Agent in one scope and syncs its members.
     pub async fn set_preset_deployment(
         agent_key: String,
         preset_id: String,
         enabled: bool,
+        scope: JsonValue,
         task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
+        let scope = serde_json::from_value(scope).map_err(|error| {
+            js_error(AppError::invalid_input(format!(
+                "invalid deployment scope: {error}"
+            )))
+        })?;
         let state = app_state().map_err(js_error)?;
         run_on_worker_thread(task_id, on_event, move |context| {
             let home = paths::home_directory()?;
@@ -88,9 +95,12 @@ impl PresetsNative {
                 &state.store,
                 &state.repo,
                 &home,
-                &agent_key,
-                &preset_id,
-                enabled,
+                PresetDeploymentRequest {
+                    agent_key: &agent_key,
+                    preset_id: &preset_id,
+                    scope,
+                    enabled,
+                },
                 &context,
             )
         })

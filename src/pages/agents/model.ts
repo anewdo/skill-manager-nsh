@@ -1,11 +1,7 @@
 import type {
   AgentDirectoryEntry,
-  AgentDirectorySnapshot,
   AgentSummary,
 } from "../../lib/types";
-
-/** The latest snapshot found under each Agent's stable key. */
-export type AgentScans = Readonly<Record<string, AgentDirectorySnapshot>>;
 
 export function agentByKey(
   agents: readonly AgentSummary[],
@@ -15,11 +11,6 @@ export function agentByKey(
     return null;
   }
   return agents.find((agent) => agent.key === key) ?? null;
-}
-
-/** Replaces one Agent's snapshot, leaving every other Agent's object untouched. */
-export function applySnapshot(scans: AgentScans, snapshot: AgentDirectorySnapshot): AgentScans {
-  return { ...scans, [snapshot.agent_key]: snapshot };
 }
 
 function matchesQuery(entry: AgentDirectoryEntry, term: string): boolean {

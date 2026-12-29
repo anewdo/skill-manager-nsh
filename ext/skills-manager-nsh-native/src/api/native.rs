@@ -38,12 +38,18 @@ impl AppNative {
         skill_id: String,
         enabled: bool,
         mode: String,
+        scope: JsonValue,
         task_id: String,
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
         let mode = DeployMode::parse(&mode)
             .map_err(|_| js_error(AppError::invalid_input("invalid deployment mode")))?;
+        let scope = serde_json::from_value(scope).map_err(|error| {
+            js_error(AppError::invalid_input(format!(
+                "invalid deployment scope: {error}"
+            )))
+        })?;
         run_on_worker_thread(task_id, on_event, move |context| {
             let home = paths::home_directory()?;
             deploy_service::set(
@@ -55,6 +61,7 @@ impl AppNative {
                     skill_id: &skill_id,
                     enabled,
                     mode: Some(mode),
+                    scope,
                 },
                 &context,
             )

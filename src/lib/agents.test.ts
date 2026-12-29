@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { computeAgentSummaries } from "./agents";
+import { computeAgentSummaries, projectSkillsRoot } from "./agents";
 import { directChildName, pathKey } from "./paths";
 import type { AgentAdapter, AgentRecord, Settings } from "./types";
 
@@ -15,8 +15,7 @@ function settings(overrides: Partial<Settings> = {}): Settings {
     deploy_mode: "link",
     auto_check_updates: true,
     update_check_interval_hours: 3,
-    sidebar_workspace_height: 168,
-    sidebar_presets_height: 184,
+    project_history: [],
     ...overrides,
   };
 }
@@ -37,8 +36,17 @@ function record(key: string, displayName: string): AgentRecord {
     display_name: displayName,
     global_skills_path: `/tmp/${key}`,
     project_skills_path: null,
+    project_skills_relative: `.${key}/skills`,
   };
 }
+
+test("places the Agent's project Skills directory under a project root", () => {
+  const root = projectSkillsRoot({ project_skills_relative: ".claude/skills" }, "/work/app");
+  expect(root !== null && pathKey(root) === pathKey("/work/app/.claude/skills")).toBe(true);
+  expect(
+    projectSkillsRoot({ project_skills_relative: null }, "/work/app"),
+  ).toBeNull();
+});
 
 test("computes Agent summaries and recognizes only direct child paths", async () => {
   const summaries = await computeAgentSummaries({
@@ -66,7 +74,8 @@ test("computes Agent summaries and recognizes only direct child paths", async ()
   expect(alpha.is_custom).toBe(true);
   expect(alpha.detected).toBe(true);
   expect(alpha.visible).toBe(false);
-  expect(alpha.project_skills_path).toBeNull();
+  expect(alpha.project_skills_relative).toBe(".alpha/skills");
+  expect(codex.project_skills_relative).toBe(".codex/skills");
 
   expect(directChildName("/home/user/skills", "/home/user/skills/demo")).toBe("demo");
   expect(directChildName("/home/user/skills", "/home/user/skills/nested/demo")).toBeNull();

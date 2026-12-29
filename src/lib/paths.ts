@@ -51,6 +51,12 @@ export function joinHome(home: string, relative: string): string {
   return displayPath(join(home, ...segments));
 }
 
+/** The last non-empty segment of a slash- or backslash-separated path. */
+export function pathBaseName(path: string): string {
+  const segments = path.split(/[\\/]/).filter((segment) => segment.length > 0);
+  return segments[segments.length - 1] ?? path;
+}
+
 /** Returns the direct child name when `candidate` is a direct child of `root`. */
 export function directChildName(root: string, candidate: string): string | null {
   const normalizedRoot = normalizePath(root);

@@ -21,9 +21,10 @@ src/store/                 # index.ts（应用状态与操作跟踪）、downloa
 src/shell/                 # 侧边栏导航与全局任务指示
 src/lib/                   # api.ts（原生 API 封装）、types.ts（前端 DTO）、errors.ts、format.ts、operation-text.ts
 src/i18n/                  # zh_CN.ts / en.ts 文案表与 index.ts（translate、MessageKey）
-src/components/ui/         # 基础组件（按钮、输入、分段筛选、对话框、列表行、卡片、空状态、徽标、Toast）
+src/components/ui/         # shadcn 式通用 UI 层：包装 nsh/base 无样式原语，提供带主题令牌、variant/size/slot 的通用控件
+src/components/            # 跨页面业务组件：组合 ui 组件与领域类型/store（如 agent-brand.tsx、skill-detail-modal.tsx）
 src/components/icon.tsx    # 图标集，规范见 docs/icon-usage.md
-src/pages/<page>/          # 技能库、市场、设置：<Page>.tsx（视图）、controller.ts（状态与动作）、model.ts（纯函数）、components/
+src/pages/<page>/          # 技能库、市场、设置等：<Page>.tsx（视图）、controller.ts（状态与动作）、model.ts（纯函数）、components/（本页组件）
 ext/skills-manager-nsh-native/              # 应用自己的 Rust nshm crate
 ext/skills-manager-nsh-native/Cargo.toml    # Rust crate 配置
 ext/skills-manager-nsh-native/src/lib.rs    # native_module 注册；无 src/main.rs
@@ -54,10 +55,23 @@ ext/skills-manager-nsh-native/src/core/sources/ # common.rs：来源共用类型
 
 ## UI 约定
 
-- 颜色、圆角只来自 `theme.json` 的令牌。页面和外壳不写具体色值，也不写 `text-*` 字号与颜色类：文字用 `Label` 的 `variant` / `tone`，其余用 `src/components/ui` 的组件；页面里的 class 只负责布局（`flex-*`、`gap-*`、宽度、内边距）。
-- 新的视觉样式先加到 `src/components/ui`，再在页面使用。直接使用 `nsh/base` 的无样式组件只应出现在 `src/components/ui` 和 `src/shell/`。
+### 组件分层与目录归属
+
+- 三层职责：`nsh/base` 提供无样式行为原语（焦点、键盘导航、浮层定位、Esc 关闭、无障碍语义，类似 Radix）；`src/components/ui/` 封装这些原语并定义产品视觉语言（shadcn/ui 模式）；页面、`shell` 与业务组件组合 `ui` 控件完成领域流程。
+- `src/components/ui/` 只放领域无关的通用控件（按钮、输入、选择器、Tabs、对话框、Popover、Tooltip、列表行、卡片、空状态、徽标等）。自检标准：props 由通用值、回调、文案和插槽组成，不 import `store`、页面 `controller`、领域 DTO（如 `SkillDetail`、`Agent`）或具体业务 i18n key。
+- 带领域含义或组合了领域操作的组件归业务组件：只服务当前页面的放 `src/pages/<page>/components/`（如 `MarketCard`、`ProjectSelect`）；被多个页面引用的放 `src/components/`（如 `AgentBrand`、`SkillDetailModal`）。新组件默认写在所属页面 `components/`，出现第二个页面的真实引用后再提升到 `src/components/`。组件目录由抽象层级决定，引用次数只驱动业务组件跨页上移。
+
+### `ui` 封装与 `nsh/base` 边界
+
+- 交互控件和浮层在 `src/components/ui/` 内优先包装对应的 `nsh/base` 组件（`Button`、`Input`、`Select`、`Tabs`、`Dialog`、`Popover`、`Tooltip`、`Switch`、`Sheet` 等），保留其行为与无障碍契约，并完整覆盖 hover / active / focus-visible / selected / checked / disabled 状态和过渡动效。
+- `src/components/ui/index.ts` 统一导出 `ui` 组件与公开类型；页面、`src/components/` 和 `src/shell/` 从该入口导入控件。`ui` 缺少通用原语（如 `Popover`、`Tooltip`、垂直导航 `NavList`）时，先在 `ui` 补好封装并导出，再供页面和外壳使用；纯逻辑管理器（如 `store` 中的 `ToastManager`）可直接调用 `nsh/base`。
+- 需要新外观或新交互时，优先给 `ui` 组件扩展 `variant` / `size` / `tone` 或具名插槽（`children`、`trigger`、`footer` 等）；`ui` 组件的 `class` 参数只接收布局类（宽度、`flex-*`、外边距等）。多个控件共用的视觉片段（如输入框与下拉触发器的边框、背景、hover 样式）提取为 `ui` 内部共享的 class 常量。
+- 颜色、圆角只来自 `theme.json` 的令牌。页面、外壳和业务组件不写具体色值，也不写 `text-*` 字号与颜色类：文字用 `Label` 的 `variant` / `tone`，其余用 `src/components/ui` 的组件；页面里的 class 只负责布局（`flex-*`、`gap-*`、宽度、内边距）。
+
+### 页面与反馈
+
 - 页面首次打开后保持挂载（`App.tsx` 的 `PageSlot`），切页只切换显示。页面状态放在各自的 `controller.ts`，共享状态放在 `src/store/`。
-- 长列表用 `nsh` 的 `List`（虚拟化、回收行）。
+- 长列表用 `nsh` 的 `List`（虚拟化、回收行）；小规模固定内容用 `Scroll` + `Each`。
 - 对话框统一用 `Modal`，操作结果统一用 `store.notify` 的 Toast，进行中的操作统一显示在侧边栏底部的任务指示里。
 - `nsh test` 的无界面运行会读写真实的 `~/.skills-manager-nsh`。常驻测试只做不改变已保存设置和技能库的操作；会安装、删除或改设置的实机验收脚本放在 `temp/`，用完删除。
 

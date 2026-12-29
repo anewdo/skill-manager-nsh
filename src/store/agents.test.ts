@@ -11,7 +11,7 @@ function agent(key: string, visible = true): AgentSummary {
     visible,
     main_path: `/home/${key}`,
     skills_path: `/home/${key}/skills`,
-    project_skills_path: `.${key}/skills`,
+    project_skills_relative: `.${key}/skills`,
     path_exists: true,
     deploy_paused: false,
     deploy_notes: [],

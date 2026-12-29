@@ -49,7 +49,7 @@ export interface ResolvedAgentView {
   is_custom: boolean;
   main_path: string;
   skills_path: string;
-  project_skills_path: string | null;
+  project_skills_relative: string | null;
 }
 
 /** Combines the adapter table, custom records and settings into ordered Agents. */
@@ -69,7 +69,7 @@ export function resolveAgents(input: {
       is_custom: false,
       main_path: joinHome(input.home, adapter.detection_dir),
       skills_path: joinHome(input.home, adapter.skills_dir),
-      project_skills_path: adapter.project_skills_dir || null,
+      project_skills_relative: adapter.project_skills_dir || null,
     });
   }
 
@@ -87,7 +87,7 @@ export function resolveAgents(input: {
       is_custom: true,
       main_path: record.global_skills_path,
       skills_path: record.global_skills_path,
-      project_skills_path: record.project_skills_path,
+      project_skills_relative: record.project_skills_relative,
     });
   }
 
@@ -120,7 +120,7 @@ export async function computeAgentSummaries(input: {
     visible: !hidden.has(agent.key),
     main_path: agent.main_path,
     skills_path: agent.skills_path,
-    project_skills_path: agent.project_skills_path,
+    project_skills_relative: agent.project_skills_relative,
     path_exists: false,
     deploy_paused: false,
     deploy_notes: [],
@@ -146,13 +146,30 @@ export async function computeAgentSummaries(input: {
   return agents;
 }
 
+/**
+ * The Agent's Skills directory inside one project root; null when no relative
+ * path could be resolved for the Agent.
+ */
+export function projectSkillsRoot(
+  agent: Pick<AgentSummary, "project_skills_relative">,
+  projectRoot: string,
+): string | null {
+  const relative = agent.project_skills_relative;
+  if (relative === null || relative === "") {
+    return null;
+  }
+  return joinHome(projectRoot, relative);
+}
+
 /** Reads one Agent's main Skills directory without creating or modifying anything. */
 export async function scanAgentDirectory(input: {
   agent: AgentSummary;
   skills: InstalledSkill[];
   dataDir: string;
+  /** The directory to read instead of the Agent's global Skills directory. */
+  root?: string;
 }): Promise<AgentDirectorySnapshot> {
-  const root = input.agent.skills_path;
+  const root = input.root ?? input.agent.skills_path;
   const snapshot: AgentDirectorySnapshot = {
     agent_key: input.agent.key,
     root_path: root,
@@ -266,8 +283,10 @@ export async function scanAgentDirectory(input: {
 export async function previewAgentSkill(input: {
   agent: AgentSummary;
   entryPath: string;
+  /** The directory the entry was scanned from, when it is not the global one. */
+  root?: string;
 }): Promise<AgentSkillPreview> {
-  const root = input.agent.skills_path;
+  const root = input.root ?? input.agent.skills_path;
   const name = directChildName(root, input.entryPath);
   if (name === null) {
     throw appError("UNSAFE_PATH", "entry path is outside the Agent's Skills directory");

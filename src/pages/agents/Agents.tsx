@@ -1,4 +1,4 @@
-import { List, View, windowSize } from "nsh";
+import { computed, List, Scroll, View, windowSize } from "nsh";
 import { AgentBrand } from "../../components/agent-brand";
 import { Icon, type IconName } from "../../components/icon";
 import {
@@ -10,6 +10,8 @@ import {
   EmptyState,
   Label,
   LoadingState,
+  NavList,
+  NavRow,
   Notices,
   Page,
   PageHeader,
@@ -25,7 +27,9 @@ import type {
   AgentDirectoryEntry,
   AgentEntryKind,
   AgentManagedSource,
+  AgentSummary,
   DeployMode,
+  DeployScope,
   DeploymentCandidate,
 } from "../../lib/types";
 import { gridColumnsFor } from "../../lib/window";
@@ -34,6 +38,7 @@ import { Toasts } from "../../shell/Toasts";
 import { createAgentsController } from "./controller";
 import type { DeploymentRowView } from "./deployment";
 import { AgentPreviewModal } from "./components/AgentPreviewModal";
+import { ProjectSelect } from "./components/ProjectSelect";
 
 const managedSourceKeys: Record<AgentManagedSource, MessageKey> = {
   skills_sh: "agents.badge.skillsSh",
@@ -45,6 +50,13 @@ const deployModes: readonly DeployMode[] = ["link", "copy"];
 const deployModeKeys: Record<DeployMode, MessageKey> = {
   link: "agents.deploy.mode.link",
   copy: "agents.deploy.mode.copy",
+};
+
+const scopes: readonly DeployScope[] = ["global", "project"];
+
+const scopeKeys: Record<DeployScope, MessageKey> = {
+  global: "scope.global",
+  project: "scope.project",
 };
 
 const kindIcons: Record<AgentEntryKind, IconName> = {
@@ -180,233 +192,368 @@ function DeploymentRow(props: {
   );
 }
 
-/** The read-only view of the Agent chosen in the sidebar. */
+/** The page's left column: every visible Agent by logo and name. */
+function AgentList(props: {
+  store: AppStore;
+  agents: () => readonly AgentSummary[];
+}) {
+  const text = props.store.text;
+  const agents = props.agents;
+  return (
+    <View class="w-[180px] shrink-0 border-r border-border" testID="workspace-agents">
+      <Scroll class="min-h-0 flex-1" contentClass="gap-0.5 px-3 py-2">
+        <NavList>
+          <Each of={agents()} key={(agent) => agent.key}>
+            {(agent) => {
+              const selected = () => props.store.selectedAgentKey() === agent().key;
+              return (
+                <NavRow
+                  selected={selected()}
+                  onPress={() => props.store.selectAgent(agent().key)}
+                  label={agent().display_name}
+                  leading={<AgentBrand agentKey={agent().key} size={20} />}
+                  class="px-3 py-1.5"
+                  testID={`workspace-agent-${agent().key}`}
+                />
+              );
+            }}
+          </Each>
+        </NavList>
+        <If when={agents().length === 0}>
+          {() => (
+            <View class="gap-0.5 px-3 py-2">
+              <Label variant="caption" tone="muted">
+                {text("agents.noneVisible")}
+              </Label>
+              <Label variant="caption" tone="muted">
+                {text("agents.noneVisibleHint")}
+              </Label>
+            </View>
+          )}
+        </If>
+      </Scroll>
+    </View>
+  );
+}
+
+/** The Workspace page: global and project Skills directories of every Agent. */
 export function AgentsPage(props: { store: AppStore; onManageAgents: () => void }) {
   const text = props.store.text;
   const c = createAgentsController(props.store);
   const columns = () => gridColumnsFor(windowSize().width);
+  const visibleAgents = computed(() =>
+    props.store.agents().filter((agent) => agent.visible),
+  );
+  const viewState = computed<"no-agent" | "no-project" | "unavailable" | "ready">(() => {
+    if (c.agent() === null) {
+      return "no-agent";
+    }
+    if (c.scope() === "project" && c.projectRoot() === null) {
+      return "no-project";
+    }
+    return c.projectUnavailable() ? "unavailable" : "ready";
+  });
+
+  const pathText = (): string => {
+    const root = c.targetRoot();
+    if (root !== null) {
+      return root;
+    }
+    if (c.scope() === "project") {
+      return text("agents.projectNone");
+    }
+    return "—";
+  };
 
   return (
     <Page>
-      <If when={c.agent() === null}>
-        {() => (
-          <EmptyState
-            icon="bot"
-            title={text("agents.noneVisible")}
-            hint={text("agents.noneVisibleHint")}
-          >
-            <Button
-              label={text("agents.manage")}
-              icon="bot"
-              variant="primary"
-              onPress={props.onManageAgents}
-              testID="agents-empty-manage"
+      <PageHeader title={text("workspace.title")} />
+      <View class="flex-col items-start gap-1 px-6 pb-3">
+        <Label variant="caption" tone="muted" selectable testID="workspace-path">
+          {`${text("workspace.path")}: ${pathText()}`}
+        </Label>
+        <If when={c.snapshot()}>
+          {() => (
+            <Label variant="caption" tone="muted" testID="agents-skill-summary">
+              {text("agents.skillSummary", {
+                managed: c.skillSummary().managed,
+                total: c.skillSummary().total,
+              })}
+            </Label>
+          )}
+        </If>
+      </View>
+
+      <Toolbar>
+        <Segmented
+          options={scopes}
+          value={c.scope()}
+          size="md"
+          label={(option) => text(scopeKeys[option])}
+          onChange={c.scope.set}
+          testID="workspace-scope"
+        />
+        <If when={c.scope() === "project"}>
+          {() => (
+            <ProjectSelect
+              class="w-[180px]"
+              value={c.projectRoot()}
+              options={c.projectOptions()}
+              placeholder={text("workspace.chooseProject")}
+              emptyLabel={text("workspace.projectHistoryEmpty")}
+              chooseProjectLabel={text("workspace.chooseProject")}
+              removeLabel={text("workspace.removeProject")}
+              label={text("workspace.projectSelectLabel")}
+              onSelect={c.useProject}
+              onChooseProject={() => void c.chooseProject()}
+              onRemove={c.removeProject}
+              testID="workspace-project-picker"
             />
-          </EmptyState>
-        )}
-      </If>
+          )}
+        </If>
+        <View class="flex-1" />
+        <TextField
+          class="w-[240px]"
+          icon="search"
+          value={c.query()}
+          placeholder={text("agents.searchPlaceholder")}
+          clearLabel={text("common.clear")}
+          onChange={(value) => c.query.set(value)}
+          testID="agents-search"
+        />
+        <Button
+          label={text("agents.deploy.addSkill")}
+          icon="plus"
+          variant="primary"
+          disabled={c.targetRoot() === null}
+          onPress={c.openDrawer}
+          testID="agents-deploy-open"
+        />
+        <Button
+          label={text("agents.refresh")}
+          icon="refresh"
+          busy={c.busy()}
+          onPress={c.refresh}
+          testID="agents-refresh"
+        />
+      </Toolbar>
 
-      <If when={c.agent()}>
-        {(agent) => (
-          <View class="flex-1">
-            <PageHeader
-              title={agent().display_name}
-              leading={<AgentBrand agentKey={agent().key} size={40} />}
-            >
-              <Badge
-                label={agent().detected ? text("agents.detected") : text("agents.notDetected")}
-                tone={agent().detected ? "success" : "neutral"}
-              />
-              <Button
-                label={text("agents.deploy.addSkill")}
-                icon="plus"
-                variant="primary"
-                onPress={c.openDrawer}
-                testID="agents-deploy-open"
-              />
-              <Button
-                label={text("agents.refresh")}
-                icon="refresh"
-                busy={c.busy()}
-                onPress={c.refresh}
-                testID="agents-refresh"
-              />
-            </PageHeader>
-            <View class="flex-col items-start gap-1 px-6 pb-3">
-              <Label variant="caption" tone="muted" selectable>
-                {`${text("agents.skillsPath")}: ${agent().skills_path}`}
-              </Label>
-              <If when={c.snapshot()}>
-                {() => (
-                  <Label variant="caption" tone="muted" testID="agents-skill-summary">
-                    {text("agents.skillSummary", {
-                      managed: c.skillSummary().managed,
-                      total: c.skillSummary().total,
-                    })}
-                  </Label>
-                )}
-              </If>
-            </View>
+      <View class="min-h-0 flex-1 flex-row">
+        <AgentList store={props.store} agents={visibleAgents} />
 
-            <If when={agent().deploy_notes.length > 0}>
-              {() => (
-                <View class="pb-3">
-                  <Notices>
-                    <Banner
-                      tone={agent().deploy_paused ? "warning" : "info"}
-                      message={`${text(
-                        agent().deploy_paused
-                          ? "agents.deploy.pausedBanner"
-                          : "agents.deploy.notesBanner",
-                      )} ${agent().deploy_notes.join(" · ")}`}
-                    />
-                  </Notices>
-                </View>
-              )}
-            </If>
+        <View class="min-w-0 flex-1">
+          <If
+            when={viewState() === "no-agent"}
+            else={
+              <If
+                when={viewState() === "no-project"}
+                else={
+                  <If
+                    when={viewState() === "unavailable"}
+                    else={
+                        <If when={c.agent()}>
+                          {(agent) => (
+                            <View class="min-h-0 flex-1">
+                              <If when={agent().deploy_notes.length > 0}>
+                                {() => (
+                                  <View class="pt-2 pb-3">
+                                    <Notices>
+                                      <Banner
+                                        tone={agent().deploy_paused ? "warning" : "info"}
+                                        message={`${text(
+                                          agent().deploy_paused
+                                            ? "agents.deploy.pausedBanner"
+                                            : "agents.deploy.notesBanner",
+                                        )} ${agent().deploy_notes.join(" · ")}`}
+                                      />
+                                    </Notices>
+                                  </View>
+                                )}
+                              </If>
 
-            <If when={c.presetButtons().length > 0}>
-              {() => (
-                <View
-                  class="flex-row flex-wrap items-center gap-2 px-6 pb-3"
-                  testID="agent-presets"
+                                <If when={c.presetButtons().length > 0}>
+                                  {() => (
+                                    <View
+                                      class="flex-row flex-wrap items-center gap-2 px-6 pb-3"
+                                      testID="agent-presets"
+                                    >
+                                      <Label variant="caption" tone="muted">
+                                        {text("agents.presets.label")}
+                                      </Label>
+                                      <Each
+                                        of={c.presetButtons()}
+                                        key={(item) => item.preset.id}
+                                      >
+                                        {(item) => (
+                                          <Button
+                                            label={item().preset.name}
+                                            icon={item().enabled ? "check" : "layers"}
+                                            variant={item().enabled ? "success" : "secondary"}
+                                            size="sm"
+                                            busy={item().pending}
+                                            disabled={item().disabled && !item().pending}
+                                            onPress={() => c.togglePreset(item().preset)}
+                                            testID={`agent-preset-${item().preset.id}`}
+                                          />
+                                        )}
+                                      </Each>
+                                    </View>
+                                  )}
+                                </If>
+
+                                  <If when={c.snapshot()?.error ?? null}>
+                                    {(error) => (
+                                      <View class="pb-3">
+                                        <Notices>
+                                          <Banner
+                                            tone="danger"
+                                            message={`${text("agents.error")}: ${props.store.errorText(error())}`}
+                                          >
+                                            <Button
+                                              label={text("common.retry")}
+                                              variant="ghost"
+                                              size="sm"
+                                              onPress={c.refresh}
+                                            />
+                                          </Banner>
+                                        </Notices>
+                                      </View>
+                                    )}
+                                  </If>
+
+                                  <If when={(c.snapshot()?.issues.length ?? 0) > 0}>
+                                    {() => (
+                                      <View class="pb-3">
+                                        <Notices>
+                                          <Banner
+                                            tone="warning"
+                                            message={`${text("agents.issueCount", {
+                                              count: c.snapshot()?.issues.length ?? 0,
+                                            })}${c.snapshot()?.issues[0]?.path ? `: ${c.snapshot()?.issues[0]?.path}` : ""}`}
+                                          />
+                                        </Notices>
+                                      </View>
+                                    )}
+                                  </If>
+
+                                  <If when={c.snapshot()?.truncated === true}>
+                                    {() => (
+                                      <View class="pb-3">
+                                        <Notices>
+                                          <Banner tone="info" message={text("agents.truncated")} />
+                                        </Notices>
+                                      </View>
+                                    )}
+                                  </If>
+
+                                  <If when={c.snapshot() === null}>
+                                    {() => <SkeletonCards columns={columns()} />}
+                                  </If>
+
+                                  <If when={c.snapshot()?.exists === false}>
+                                    {() => (
+                                      <EmptyState
+                                        icon="folder"
+                                        title={text("agents.empty")}
+                                        hint={text("agents.emptyHint", { name: agent().display_name })}
+                                      />
+                                    )}
+                                  </If>
+
+                                  <If when={c.snapshot()?.exists === true && c.entries().length === 0}>
+                                    {() => (
+                                      <EmptyState
+                                        icon="folder"
+                                        title={text("agents.noEntries")}
+                                        hint={text("agents.noEntriesHint")}
+                                      />
+                                    )}
+                                  </If>
+
+                                  <If when={c.entries().length > 0 && c.filtered().length === 0}>
+                                    {() => <EmptyState icon="searchX" title={text("agents.searchEmpty")} />}
+                                  </If>
+
+                                  <If when={c.filtered().length > 0}>
+                                    {() => (
+                                      <List<AgentDirectoryEntry>
+                                        each={c.filtered()}
+                                        numColumns={columns()}
+                                        estimatedItemSize={110}
+                                        class="flex-1"
+                                        contentClass="gap-3 px-6 pt-2 pb-6"
+                                        testID="agents-list"
+                                      >
+                                        {(entry) => (
+                                          <EntryCard
+                                            text={text}
+                                            entry={entry()}
+                                            onOpen={(value) => void c.openPreview(value)}
+                                          />
+                                        )}
+                                      </List>
+                                    )}
+                                  </If>
+                                </View>
+                              )}
+                            </If>
+                        }
+                      >
+                        {() => (
+                          <EmptyState
+                            icon="warning"
+                            title={text("workspace.projectUnavailableTitle")}
+                            hint={text("workspace.projectUnavailable")}
+                          >
+                            <Button
+                              label={text("workspace.manageAgents")}
+                              icon="bot"
+                              variant="primary"
+                              onPress={props.onManageAgents}
+                              testID="workspace-manage-agents"
+                            />
+                          </EmptyState>
+                        )}
+                      </If>
+                  }
                 >
-                  <Label variant="caption" tone="muted">
-                    {text("agents.presets.label")}
-                  </Label>
-                  <Each
-                    of={c.presetButtons()}
-                    key={(item) => item.preset.id}
-                  >
-                    {(item) => (
-                      <Button
-                        label={item().preset.name}
-                        icon={item().enabled ? "check" : "layers"}
-                        variant={item().enabled ? "success" : "secondary"}
-                        size="sm"
-                        busy={item().pending}
-                        disabled={item().disabled && !item().pending}
-                        onPress={() => c.togglePreset(item().preset)}
-                        testID={`agent-preset-${item().preset.id}`}
-                      />
-                    )}
-                  </Each>
-                </View>
-              )}
-            </If>
-
-            <Toolbar>
-              <TextField
-                class="w-[260px]"
-                icon="search"
-                value={c.query()}
-                placeholder={text("agents.searchPlaceholder")}
-                clearLabel={text("common.clear")}
-                onChange={(value) => c.query.set(value)}
-                testID="agents-search"
-              />
-              <View class="flex-1" />
-              <Label variant="caption" tone="muted">
-                {text("agents.entryCount", { count: c.entries().length })}
-              </Label>
-            </Toolbar>
-
-            <If when={c.snapshot()?.error ?? null}>
-              {(error) => (
-                <View class="pb-3">
-                  <Notices>
-                    <Banner
-                      tone="danger"
-                      message={`${text("agents.error")}: ${props.store.errorText(error())}`}
+                  {() => (
+                    <EmptyState
+                      icon="folder"
+                      title={text("workspace.chooseProject")}
+                      hint={text("workspace.noProjectHint")}
                     >
                       <Button
-                        label={text("common.retry")}
-                        variant="ghost"
-                        size="sm"
-                        onPress={c.refresh}
+                        label={text("workspace.chooseProject")}
+                        icon="folder"
+                        variant="primary"
+                        onPress={() => void c.chooseProject()}
+                        testID="workspace-choose-project"
                       />
-                    </Banner>
-                  </Notices>
-                </View>
-              )}
-            </If>
-
-            <If when={(c.snapshot()?.issues.length ?? 0) > 0}>
-              {() => (
-                <View class="pb-3">
-                  <Notices>
-                    <Banner
-                      tone="warning"
-                      message={`${text("agents.issueCount", {
-                        count: c.snapshot()?.issues.length ?? 0,
-                      })}${c.snapshot()?.issues[0]?.path ? `: ${c.snapshot()?.issues[0]?.path}` : ""}`}
-                    />
-                  </Notices>
-                </View>
-              )}
-            </If>
-
-            <If when={c.snapshot()?.truncated === true}>
-              {() => (
-                <View class="pb-3">
-                  <Notices>
-                    <Banner tone="info" message={text("agents.truncated")} />
-                  </Notices>
-                </View>
-              )}
-            </If>
-
-            <If when={c.snapshot() === null}>
-              {() => <SkeletonCards columns={columns()} />}
-            </If>
-
-            <If when={c.snapshot()?.exists === false}>
-              {() => (
-                <EmptyState
-                  icon="folder"
-                  title={text("agents.empty")}
-                  hint={text("agents.emptyHint", { name: agent().display_name })}
-                />
-              )}
-            </If>
-
-            <If when={c.snapshot()?.exists === true && c.entries().length === 0}>
-              {() => (
-                <EmptyState
-                  icon="folder"
-                  title={text("agents.noEntries")}
-                  hint={text("agents.noEntriesHint")}
-                />
-              )}
-            </If>
-
-            <If when={c.entries().length > 0 && c.filtered().length === 0}>
-              {() => <EmptyState icon="searchX" title={text("agents.searchEmpty")} />}
-            </If>
-
-            <If when={c.filtered().length > 0}>
-              {() => (
-                <List<AgentDirectoryEntry>
-                  each={c.filtered()}
-                  numColumns={columns()}
-                  estimatedItemSize={110}
-                  class="flex-1"
-                  contentClass="gap-3 px-6 pt-2 pb-6"
-                  testID="agents-list"
-                >
-                  {(entry) => (
-                    <EntryCard
-                      text={text}
-                      entry={entry()}
-                      onOpen={(value) => void c.openPreview(value)}
-                    />
+                    </EmptyState>
                   )}
-                </List>
-              )}
-            </If>
-          </View>
-        )}
-      </If>
+                </If>
+            }
+          >
+            {() => (
+                <EmptyState
+                  icon="bot"
+                  title={text("agents.noneVisible")}
+                  hint={text("agents.noneVisibleHint")}
+                >
+                  <Button
+                    label={text("agents.manage")}
+                    icon="bot"
+                    variant="primary"
+                    onPress={props.onManageAgents}
+                    testID="agents-empty-manage"
+                  />
+                </EmptyState>
+            )}
+          </If>
+        </View>
+      </View>
+
       <If when={!c.drawerOpen()}>
         {() => <Toasts store={props.store} placement="bottomRight" />}
       </If>

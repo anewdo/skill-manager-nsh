@@ -3,7 +3,7 @@ import type { MessageKey, Translate } from "../i18n";
 import * as api from "./api";
 import { loadAgentAdapters } from "./agents";
 import { skillRootPath } from "./library";
-import { displayPath, nameKey, pathKey } from "./paths";
+import { displayPath, nameKey, pathBaseName, pathKey } from "./paths";
 import type {
   AgentAdapter,
   AgentDeploymentRecord,
@@ -129,6 +129,10 @@ export function deployFailureText(
       return t("agents.deploy.modeConflict");
     case "deployment_paused":
       return t("agents.deploy.paused");
+    case "overlaps_global":
+      return t("agents.deploy.projectOverlap");
+    case "scope_mismatch":
+      return t("agents.deploy.scopeMismatch");
     case "baseline_missing":
     case "unreadable":
     case "skill_unreadable":
@@ -187,12 +191,6 @@ export function blockedReason(
   }
 }
 
-/** The name under a Skills root for a Skill in the library. */
-export function libraryDirName(rootRelpath: string): string {
-  const parts = rootRelpath.split(/[\\/]/);
-  return parts[parts.length - 1] ?? rootRelpath;
-}
-
 interface CandidatePlan {
   skill: InstalledSkill;
   record: AgentDeploymentRecord | undefined;
@@ -214,7 +212,7 @@ interface CandidateInput {
 /** One library Skill as the deployment drawer shows it. */
 export function candidateFor(input: CandidateInput): DeploymentCandidate {
   const { skill, record, occupied, root, sourcePath, sourceInfo, finalInfo } = input;
-  const dirName = record?.dir_name ?? libraryDirName(skill.root_relpath);
+  const dirName = record?.dir_name ?? pathBaseName(skill.root_relpath);
   const finalPath = displayPath(join(root, dirName));
   const source =
     sourcePath === null ? undefined : { path: sourcePath, info: sourceInfo };
@@ -293,13 +291,15 @@ export interface DrawerSources {
   records: readonly AgentDeploymentRecord[];
   skills: readonly InstalledSkill[];
   dataDir: string;
+  /** The Skills directory to deploy into; the Agent's global directory by default. */
+  root?: string;
   info(path: string): PathInfo | undefined;
 }
 
 /** Builds the drawer view from records and already observed paths. */
 export function buildDeploymentDrawer(input: DrawerSources): DeploymentDrawer {
   const { agent, pending, records, skills, dataDir, info } = input;
-  const root = agent.skills_path;
+  const root = input.root ?? agent.skills_path;
   const occupied = new Map(records.map((record) => [record.dir_key, record.skill_id]));
   const candidates = planCandidates(skills, records, root, dataDir).map((plan) =>
     candidateFor({
@@ -325,9 +325,11 @@ export function buildDeploymentDrawer(input: DrawerSources): DeploymentDrawer {
 export async function loadDeploymentDrawer(input: {
   agent: AgentSummary;
   dataDir: string;
+  /** The Skills directory to deploy into; the Agent's global directory by default. */
+  root?: string;
 }): Promise<DeploymentDrawer> {
   const { agent, dataDir } = input;
-  const root = agent.skills_path;
+  const root = input.root ?? agent.skills_path;
   const [pending, records, skills] = await Promise.all([
     api.inspectPending([agent.key]),
     api.deploymentsForRoot(root),
@@ -352,6 +354,7 @@ export async function loadDeploymentDrawer(input: {
     records,
     skills,
     dataDir,
+    root,
     info: (path) => byPath.get(path),
   });
 }
@@ -365,7 +368,7 @@ function planCandidates(
   const recordBySkill = new Map(records.map((record) => [record.skill_id, record]));
   return [...skills].sort(compareSkills).map((skill) => {
     const record = recordBySkill.get(skill.id);
-    const dirName = record?.dir_name ?? libraryDirName(skill.root_relpath);
+    const dirName = record?.dir_name ?? pathBaseName(skill.root_relpath);
     const finalPath = displayPath(join(root, dirName));
     let sourcePath: string | null = null;
     try {

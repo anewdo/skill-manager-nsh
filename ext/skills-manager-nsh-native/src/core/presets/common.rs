@@ -10,7 +10,7 @@ pub struct PresetTargetView {
     pub id: String,
     pub scope: String,
     pub root_path: String,
-    pub project_path: Option<String>,
+    pub project_root: Option<String>,
     pub agent_keys: Vec<String>,
 }
 

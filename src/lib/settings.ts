@@ -1,4 +1,5 @@
 import { appError } from "./errors";
+import { pathKey } from "./paths";
 import type {
   GithubMirrorSettings,
   ProxySettings,
@@ -24,33 +25,8 @@ export type UpdateCheckIntervalHours = (typeof UPDATE_CHECK_INTERVAL_OPTIONS)[nu
 
 export const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: UpdateCheckIntervalHours = 3;
 
-/** The smallest height the sidebar's Workspace section takes, in points. */
-export const SIDEBAR_WORKSPACE_MIN_HEIGHT = 64;
-
-/** The Workspace section's starting height, in points: five Agent rows. */
-export const DEFAULT_SIDEBAR_WORKSPACE_HEIGHT = 168;
-
-/** The smallest height the sidebar's Presets section takes, in points. */
-export const SIDEBAR_PRESETS_MIN_HEIGHT = 96;
-
-/** The Presets section's starting height, in points: its header, three Preset rows and the create button. */
-export const DEFAULT_SIDEBAR_PRESETS_HEIGHT = 184;
-
-/** Rounds the Workspace height and keeps it at or above its minimum. */
-export function normalizeSidebarWorkspaceHeight(value: number): number {
-  if (!Number.isFinite(value)) {
-    return DEFAULT_SIDEBAR_WORKSPACE_HEIGHT;
-  }
-  return Math.max(SIDEBAR_WORKSPACE_MIN_HEIGHT, Math.round(value));
-}
-
-/** Rounds the Presets height and keeps it at or above its minimum. */
-export function normalizeSidebarPresetsHeight(value: number): number {
-  if (!Number.isFinite(value)) {
-    return DEFAULT_SIDEBAR_PRESETS_HEIGHT;
-  }
-  return Math.max(SIDEBAR_PRESETS_MIN_HEIGHT, Math.round(value));
-}
+/** The most project roots kept in the Workspace page's history. */
+const MAX_PROJECT_HISTORY = 20;
 
 export function isUpdateCheckIntervalHours(value: number): value is UpdateCheckIntervalHours {
   return (UPDATE_CHECK_INTERVAL_OPTIONS as readonly number[]).includes(value);
@@ -64,6 +40,28 @@ export function normalizeUpdateCheckInterval(value: number): UpdateCheckInterval
 /** Keeps the chosen option, falling back to the first one for unknown saved URLs. */
 export function normalizeMirrorUrl(url: string): string {
   return GITHUB_MIRROR_URLS.includes(url) ? url : DEFAULT_GITHUB_MIRROR_URL;
+}
+
+/** Keeps the remembered project roots in order, trimmed and without duplicates. */
+export function normalizeProjectHistory(list: readonly string[]): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    const path = raw.trim();
+    if (path.length === 0) {
+      continue;
+    }
+    const key = pathKey(path);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push(path);
+    if (result.length >= MAX_PROJECT_HISTORY) {
+      break;
+    }
+  }
+  return result;
 }
 
 /** Validates and stores a custom proxy URL with an explicit scheme. */
@@ -128,11 +126,8 @@ export function normalizeSettingsPatch(current: Settings, patch: SettingsPatch):
     update_check_interval_hours: normalizeUpdateCheckInterval(
       patch.update_check_interval_hours ?? current.update_check_interval_hours,
     ),
-    sidebar_workspace_height: normalizeSidebarWorkspaceHeight(
-      patch.sidebar_workspace_height ?? current.sidebar_workspace_height,
-    ),
-    sidebar_presets_height: normalizeSidebarPresetsHeight(
-      patch.sidebar_presets_height ?? current.sidebar_presets_height,
+    project_history: normalizeProjectHistory(
+      patch.project_history ?? current.project_history,
     ),
   };
   return {

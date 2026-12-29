@@ -65,6 +65,36 @@ const buttonIconColor: Record<ButtonVariant, IconColor> = {
   warning: "warning",
 };
 
+export interface PressableProps {
+  children?: JSX.Element;
+  onPress?: () => void;
+  disabled?: boolean;
+  accessibilityLabel?: string;
+  tooltip?: JSX.Element;
+  expanded?: boolean;
+  hasPopup?: boolean;
+  class?: string;
+  testID?: string;
+}
+
+/** A styled button wrapper for custom content and composite triggers. */
+export function Pressable(props: PressableProps) {
+  return (
+    <BaseButton
+      class={props.class}
+      onPress={props.onPress}
+      disabled={props.disabled}
+      accessibilityLabel={props.accessibilityLabel}
+      tooltip={props.tooltip}
+      expanded={props.expanded}
+      hasPopup={props.hasPopup}
+      testID={props.testID}
+    >
+      {props.children}
+    </BaseButton>
+  );
+}
+
 export interface ButtonProps {
   label: string;
   onPress: () => void;

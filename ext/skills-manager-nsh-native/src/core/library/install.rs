@@ -20,8 +20,8 @@ use crate::core::deploy::common::{BACKUP_PREFIX, STAGING_PREFIX};
 use crate::core::deploy::service as deploy_service;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{
-    DeployMode, DeploymentRecord, InstalledSkill, LocalState, OperationProgress, SkillSource,
-    SourceType, UpdateState,
+    DeployMode, DeployScope, DeploymentRecord, InstalledSkill, LocalState, OperationProgress,
+    SkillSource, SourceType, UpdateState,
 };
 use crate::core::naming::{allocate_name, root_key};
 use crate::core::operations::OperationContext;
@@ -698,7 +698,7 @@ pub(crate) fn commit_takeover(
 
     context.progress(commit_progress)?;
     deploy_service::ensure_root(&root)?;
-    let target = store.ensure_global_target(&origin.agent_key, &root)?;
+    let target = store.ensure_target(&origin.agent_key, &root, DeployScope::Global, None)?;
     let created_parents = match &plan {
         LibraryPlan::New {
             skill,
