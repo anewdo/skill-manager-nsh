@@ -1,23 +1,21 @@
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
 use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
-use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::api::handles;
-use crate::api::native::{app_state, js_error, run_blocking, run_on_blocking_pool, to_json};
+use crate::api::native::{app_state, js_error, run_blocking, run_blocking_silently, to_json};
 use crate::core::archive::extract_zip;
 use crate::core::directory_scan::{PathInfo, inspect, scan_directory};
-use crate::core::error::{AppError, ErrorCode};
+use crate::core::error::AppError;
 use crate::core::local_import::common::{
     ArchiveDir, LocalSourceKind, MAX_ZIP_BYTES, display_path, read_limited, resolve_local_input,
 };
 use crate::core::local_import::discovery::scan_skill_root;
 use crate::core::local_import::staging::stage_skill;
-use crate::core::metadata::SkillMetadata;
+use crate::core::metadata::{SkillMetadata, read_limited_text_file};
 use crate::core::sources::common::SilentObserver;
 
 /// Filesystem observations and low-level artifact primitives shared with TSX.
@@ -75,26 +73,12 @@ impl FsNative {
         .and_then(to_json)
     }
 
-    /// Reads a UTF-8 text file within a byte limit.
-    pub async fn read_text_file(
+    /// Reads a UTF-8 file with one bounded read for paths outside dataDir grants.
+    pub async fn read_limited_text_file(
         path: String,
         max_bytes: u64,
-    ) -> std::result::Result<String, JsError> {
-        run_blocking(move || {
-            let metadata = fs::metadata(&path)?;
-            if metadata.len() > max_bytes {
-                return Err(too_large(max_bytes));
-            }
-            let bytes = fs::read(&path)?;
-            if bytes.len() as u64 > max_bytes {
-                return Err(too_large(max_bytes));
-            }
-            String::from_utf8(bytes).map_err(|_| {
-                AppError::new(ErrorCode::InvalidSkill, "file is not valid UTF-8")
-                    .with_details(json!({ "reason": "not_utf8" }))
-            })
-        })
-        .await
+    ) -> std::result::Result<Option<String>, JsError> {
+        run_blocking(move || read_limited_text_file(Path::new(&path), max_bytes)).await
     }
 
     /// Computes a directory tree's content hash, file count and total bytes.
@@ -163,7 +147,7 @@ impl FsNative {
         let state = app_state().map_err(js_error)?;
         run_blocking(move || {
             let path = Path::new(&path);
-            let bytes = read_limited(path, MAX_ZIP_BYTES)?;
+            let bytes = read_limited(path, MAX_ZIP_BYTES, "file_too_large")?;
             let digest = hex::encode(Sha256::digest(&bytes));
             if old_digest.as_deref() == Some(digest.as_str()) {
                 return Ok(ExtractedArchive {
@@ -204,7 +188,7 @@ impl FsNative {
             )))
         })?;
         let state = app_state().map_err(js_error)?;
-        run_on_blocking_pool(task_id, move |context| {
+        run_blocking_silently(task_id, move |context| {
             let downloaded = stage_skill(
                 &state.repo.staging_dir(),
                 Path::new(&source_root),
@@ -239,9 +223,4 @@ impl FsNative {
         })
         .await
     }
-}
-
-fn too_large(max_bytes: u64) -> AppError {
-    AppError::new(ErrorCode::InvalidSkill, "file exceeds the size limit")
-        .with_details(json!({ "reason": "too_large", "max_bytes": max_bytes }))
 }

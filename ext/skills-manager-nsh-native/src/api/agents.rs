@@ -63,18 +63,6 @@ impl AgentsNative {
         .and_then(to_json)
     }
 
-    /// Opens the platform directory picker for a custom Agent's Skills directory.
-    /// An empty answer means the user cancelled.
-    pub async fn choose_directory() -> std::result::Result<JsonValue, JsError> {
-        run_blocking(|| {
-            Ok(rfd::FileDialog::new()
-                .pick_folder()
-                .map(|path| paths::display(&path)))
-        })
-        .await
-        .and_then(to_json)
-    }
-
     /// Creates a custom Agent.
     pub async fn create(draft: JsonValue) -> std::result::Result<JsonValue, JsError> {
         let draft: config::AgentDraft = serde_json::from_value(draft).map_err(|error| {

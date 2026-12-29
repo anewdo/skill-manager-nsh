@@ -1,6 +1,6 @@
 use nsh_core::{JsonValue, prelude::*};
 
-use crate::api::native::{app_state, js_error, run_blocking, run_on_worker_thread, to_json};
+use crate::api::native::{app_state, js_error, run_blocking, run_blocking_with_progress, to_json};
 use crate::core::agents::paths;
 use crate::core::error::AppError;
 use crate::core::presets::service::{self as preset_service, PresetDeploymentRequest};
@@ -61,7 +61,7 @@ impl PresetsNative {
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             preset_service::set_preset_membership(
                 &state.store,
                 &state.repo,
@@ -89,7 +89,7 @@ impl PresetsNative {
             )))
         })?;
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             let home = paths::home_directory()?;
             preset_service::set_preset_enabled(
                 &state.store,

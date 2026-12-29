@@ -2,6 +2,7 @@ import { cleanup, computed, signal, type ListRef, type ScrollEvent } from "nsh";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import { fetchLeaderboard, loadSkillPreview, searchMarket } from "../../lib/market";
+import { appDataDirectory } from "../../lib/paths";
 import type { AppError, LeaderboardKind, MarketplaceSkill, SkillPreview } from "../../lib/types";
 import type { AppStore } from "../../store";
 import {
@@ -51,13 +52,8 @@ export function createMarketplaceController(store: AppStore) {
   let previewSequence = 0;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
-  let dataDir: string | null = null;
-
-  async function resolveDataDir(): Promise<string> {
-    if (dataDir === null) {
-      dataDir = await api.dataDirectory();
-    }
-    return dataDir;
+  function resolveDataDir(): string {
+    return appDataDirectory();
   }
 
   function stopSearchTimer(): void {

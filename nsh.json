@@ -8,6 +8,14 @@
     "skills-manager-nsh-native": { "path": "ext/skills-manager-nsh-native" }
   },
   "theme": "theme.json",
+  "capabilities": {
+    "application": true,
+    "homeDir": true,
+    "picker": true,
+    "windows": true,
+    "network": { "hosts": ["*"] },
+    "fs": { "read": ["${dataDir}"] }
+  },
   "dataDir": "${homeDir}/.skills-manager-nsh",
   "logDir": "${homeDir}/.skills-manager-nsh/logs",
   "tailwind": {

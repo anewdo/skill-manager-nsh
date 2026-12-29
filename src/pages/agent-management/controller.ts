@@ -1,4 +1,5 @@
 import { signal } from "nsh";
+import { FileDialog } from "nsh/desktop";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import { homeDirectory } from "../../lib/paths";
@@ -150,7 +151,7 @@ export function createAgentManagementController(store: AppStore) {
   /** Opens the platform picker; cancelling leaves the field as it was. */
   async function chooseDirectory(target: "edit" | "create"): Promise<void> {
     try {
-      const picked = await api.chooseDirectory();
+      const picked = await FileDialog.openFolder();
       if (picked === null) {
         return;
       }

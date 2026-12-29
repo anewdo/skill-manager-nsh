@@ -1,3 +1,4 @@
+import { FileDialog } from "nsh/desktop";
 import * as api from "./api";
 import { loadAgentAdapters, resolveAgents, type ResolvedAgentView } from "./agents";
 import { appError, toAppError } from "./errors";
@@ -578,8 +579,11 @@ export function createLocalImportSession(): LocalImportSession {
   }
 
   async function choose(kind: "folder" | "zip"): Promise<LocalDiscovery | null> {
-    const paths = await api.chooseLocalPaths(kind);
-    if (paths === null) return null;
+    const paths =
+      kind === "folder"
+        ? await FileDialog.openFolders()
+        : await FileDialog.openFiles({ filters: [{ name: "ZIP", extensions: ["zip"] }] });
+    if (paths.length === 0) return null;
     return await addPaths(paths);
   }
 

@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::api::fs::StagedSkill;
 use crate::api::handles;
 use crate::api::native::{
-    app_state, js_error, run_blocking, run_on_blocking_pool, run_on_worker_thread,
+    app_state, js_error, run_blocking, run_blocking_silently, run_blocking_with_progress,
 };
 use crate::core::agents::paths;
 use crate::core::error::AppError;
@@ -103,7 +103,7 @@ impl GitNative {
         task_id: String,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_on_blocking_pool(task_id, move |context| {
+        run_blocking_silently(task_id, move |context| {
             let parsed = github_input::parse(&input)?;
             let url = format!("https://github.com/{}.git", parsed.repository);
             let network = state.store.settings()?.network();
@@ -140,7 +140,7 @@ impl GitNative {
     ) -> std::result::Result<JsonValue, JsError> {
         let roots = parse_roots(roots)?;
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             let snapshot = handles::snapshot(&snapshot_id)?;
             let proxy = state.store.settings()?.proxy;
             let results: Vec<UrlRootValidation> =
@@ -175,7 +175,7 @@ impl GitNative {
     ) -> std::result::Result<JsonValue, JsError> {
         let roots = parse_roots(roots)?;
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             let snapshot = handles::snapshot(&snapshot_id)?;
             let proxy = state.store.settings()?.proxy;
             snapshot.materialize(&roots, &proxy, &context)?;
@@ -193,7 +193,7 @@ impl GitNative {
     ) -> std::result::Result<JsonValue, JsError> {
         let metadata = parse_metadata(metadata)?;
         let state = app_state().map_err(js_error)?;
-        run_on_blocking_pool(task_id, move |context| {
+        run_blocking_silently(task_id, move |context| {
             let snapshot = handles::snapshot(&snapshot_id)?;
             let source_root = if root.is_empty() {
                 snapshot.checkout.clone()
@@ -224,7 +224,7 @@ impl GitNative {
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let network = state.store.settings()?.network();
             let target = updates::resolve_target(&url, git_ref.as_deref(), &network, &context)?;
@@ -246,7 +246,7 @@ impl GitNative {
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let network = state.store.settings()?.network();
             let mut snapshot = RepositorySnapshot::fetch(
@@ -278,7 +278,7 @@ impl GitNative {
     ) -> std::result::Result<JsonValue, JsError> {
         let source = parse_source(source)?;
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let snapshot = handles::snapshot(&snapshot_id)?;
             let proxy = state.store.settings()?.proxy;
@@ -297,7 +297,7 @@ impl GitNative {
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let snapshot = handles::snapshot(&snapshot_id)?;
             let proxy = state.store.settings()?.proxy;

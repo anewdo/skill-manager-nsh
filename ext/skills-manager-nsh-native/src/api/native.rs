@@ -50,7 +50,7 @@ impl AppNative {
                 "invalid deployment scope: {error}"
             )))
         })?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             let home = paths::home_directory()?;
             deploy_service::set(
                 &state.store,
@@ -67,13 +67,6 @@ impl AppNative {
             )
         })
         .await
-    }
-
-    /// Returns the absolute data directory owned by this application.
-    pub async fn data_directory() -> std::result::Result<JsonValue, JsError> {
-        run_blocking(|| Ok(app_state()?.repo.root().display().to_string()))
-            .await
-            .and_then(to_json)
     }
 }
 
@@ -104,9 +97,9 @@ struct WorkerChannel<T> {
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Runs one native primitive call for an operation task on its own worker thread,
-/// forwarding events from that thread to the callback on the engine thread.
-pub(crate) async fn run_on_worker_thread<T>(
+/// Runs one native primitive call for an operation task on the shared blocking
+/// pool, relaying its progress events to the callback on the engine thread.
+pub(crate) async fn run_blocking_with_progress<T>(
     task_id: String,
     on_event: Callback<JsonValue>,
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
@@ -120,7 +113,7 @@ where
 
 /// Runs one native primitive call for an operation task on the shared blocking
 /// pool without emitting events.
-pub(crate) async fn run_on_blocking_pool<T>(
+pub(crate) async fn run_blocking_silently<T>(
     task_id: String,
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
 ) -> std::result::Result<JsonValue, JsError>

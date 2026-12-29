@@ -4,7 +4,7 @@ use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 
 use crate::api::handles;
-use crate::api::native::{app_state, js_error, run_blocking, run_on_worker_thread, to_json};
+use crate::api::native::{app_state, js_error, run_blocking, run_blocking_with_progress, to_json};
 use crate::core::agents::paths;
 use crate::core::error::AppError;
 use crate::core::model::SkillSource;
@@ -50,7 +50,7 @@ impl SourcesNative {
             )))
         })?;
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             let source = canonical_source(source)?;
             let network = state.store.settings()?.network();
             let downloaded = download_source(&state.repo, &source, &network, &context)?;

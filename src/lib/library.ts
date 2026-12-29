@@ -1,9 +1,11 @@
+import { lstat } from "fs/promises";
 import { join } from "path";
+import { parseSkillManifest } from "skills-manager-nsh-native";
 import * as api from "./api";
 import { appError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
-import { parseSkillManifest } from "./manifest";
-import { displayPath } from "./paths";
+import { appDataDirectory, displayPath } from "./paths";
+import { isEnoent, readDataDirSkillMd } from "./skill-file";
 import type {
   AppError,
   ContentSummary,
@@ -12,25 +14,9 @@ import type {
   LocalSkillInfo,
   LocalState,
   OperationContext,
-  PathInfo,
   SkillDescription,
   SkillDetail,
 } from "./types";
-
-export const MAX_SKILL_MD_BYTES = 1024 * 1024;
-
-let dataDirectoryPromise: Promise<string> | null = null;
-
-/** Reads the application's data directory once. */
-export function loadDataDirectory(): Promise<string> {
-  if (dataDirectoryPromise === null) {
-    dataDirectoryPromise = api.dataDirectory().catch((error) => {
-      dataDirectoryPromise = null;
-      throw error;
-    });
-  }
-  return dataDirectoryPromise;
-}
 
 /** The absolute directory of one Skill in the library. */
 export function skillRootPath(dataDir: string, rootRelpath: string): string {
@@ -51,7 +37,7 @@ export interface MissingPlan {
 /** Marks Skills whose library directory is gone as missing. */
 export function planMissingSkills(
   skills: readonly InstalledSkill[],
-  infos: readonly (PathInfo | undefined)[],
+  infos: readonly ({ exists: boolean; error: string | null } | undefined)[],
 ): MissingPlan {
   const updates: MissingSkillUpdate[] = [];
   const result = skills.map((skill, index) => {
@@ -79,12 +65,25 @@ export function localStateFromBaseline(
 
 /** Lists the library, marking Skills whose files disappeared as missing. */
 export async function loadSkills(): Promise<InstalledSkill[]> {
-  const [dataDir, records] = await Promise.all([loadDataDirectory(), api.storeSkills()]);
+  const dataDir = appDataDirectory();
+  const records = await api.storeSkills();
   if (records.length === 0) {
     return [];
   }
   const roots = records.map((skill) => skillRootPath(dataDir, skill.root_relpath));
-  const infos = await api.inspectPaths(roots);
+  const infos = await Promise.all(
+    roots.map(async (root) => {
+      try {
+        await lstat(root);
+        return { exists: true, error: null };
+      } catch (error) {
+        if (isEnoent(error)) {
+          return { exists: false, error: null };
+        }
+        return { exists: false, error: toAppError(error).message };
+      }
+    }),
+  );
   const plan = planMissingSkills(records, infos);
   const now = Date.now();
   for (const update of plan.updates) {
@@ -95,7 +94,8 @@ export async function loadSkills(): Promise<InstalledSkill[]> {
 
 /** Reads every Skill's SKILL.md description; unreadable manifests come back null. */
 export async function loadSkillDescriptions(): Promise<SkillDescription[]> {
-  const [dataDir, records] = await Promise.all([loadDataDirectory(), api.storeSkills()]);
+  const dataDir = appDataDirectory();
+  const records = await api.storeSkills();
   const descriptions: SkillDescription[] = [];
   for (const skill of records) {
     descriptions.push({
@@ -114,7 +114,10 @@ async function readDescription(dataDir: string, skill: InstalledSkill): Promise<
     return null;
   }
   try {
-    const content = await api.readTextFile(join(root, "SKILL.md"), MAX_SKILL_MD_BYTES);
+    const content = await readDataDirSkillMd(
+      join(root, "SKILL.md"),
+      "SKILL.md exceeds the 1 MiB limit",
+    );
     return parseSkillManifest(content, "SKILL.md").description;
   } catch {
     return null;
@@ -127,18 +130,20 @@ export async function loadSkillDetail(id: string): Promise<SkillDetail> {
   if (skill === null) {
     throw appError("NOT_FOUND", "skill was not found");
   }
-  const dataDir = await loadDataDirectory();
+  const dataDir = appDataDirectory();
   const root = skillRootPath(dataDir, skill.root_relpath);
-  const [info] = await api.inspectPaths([root]);
   const now = Date.now();
-  if (info === undefined || (!info.exists && info.error === null)) {
-    const updated = await api.updateSkillLocalState(id, null, "missing", now);
-    return { skill: updated, local: missingLocalInfo(root, now) };
+  let rootStats;
+  try {
+    rootStats = await lstat(root);
+  } catch (error) {
+    if (isEnoent(error)) {
+      const updated = await api.updateSkillLocalState(id, null, "missing", now);
+      return { skill: updated, local: missingLocalInfo(root, now) };
+    }
+    throw appError("IO", toAppError(error).message);
   }
-  if (info.error !== null) {
-    throw appError("IO", info.error);
-  }
-  if (info.is_link || !info.is_dir) {
+  if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
     throw appError(
       "UNSAFE_PATH",
       `skill root must be a real directory: ${displayPath(root)}`,
@@ -199,37 +204,21 @@ async function localSkillInfo(
 async function readDetailSkillMd(
   root: string,
 ): Promise<{ content: string | null; error: AppError | null }> {
-  const path = join(root, "SKILL.md");
-  const [info] = await api.inspectPaths([path]);
-  if (info === undefined || !info.target_exists) {
-    if (info !== undefined && info.target_error !== null) {
-      return { content: null, error: appError("IO", info.target_error) };
-    }
-    return { content: null, error: null };
-  }
   try {
     return {
-      content: await api.readTextFile(path, MAX_SKILL_MD_BYTES),
+      content: await readDataDirSkillMd(
+        join(root, "SKILL.md"),
+        "SKILL.md exceeds the 1 MiB detail limit",
+      ),
       error: null,
     };
   } catch (error) {
-    return { content: null, error: mapSkillMdReadError(error) };
+    const failure = toAppError(error);
+    if (failure.code === "NOT_FOUND") {
+      return { content: null, error: null };
+    }
+    return { content: null, error: failure };
   }
-}
-
-function mapSkillMdReadError(error: unknown): AppError {
-  const failure = toAppError(error);
-  const reason =
-    typeof failure.details === "object" && failure.details !== null
-      ? (failure.details as { reason?: unknown }).reason
-      : undefined;
-  if (failure.code === "INVALID_SKILL" && reason === "too_large") {
-    return appError("INVALID_SKILL", "SKILL.md exceeds the 1 MiB detail limit");
-  }
-  if (failure.code === "INVALID_SKILL" && reason === "not_utf8") {
-    return appError("INVALID_SKILL", "SKILL.md is not UTF-8");
-  }
-  return failure;
 }
 
 /** Deletes the given Skills one by one and reports each outcome. */

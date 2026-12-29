@@ -12,8 +12,8 @@ fn native(registry: &mut Registry) {
     registry.module::<api::store::StoreNative>();
     registry.module::<api::agents::AgentsNative>();
     registry.module::<api::tasks::TasksNative>();
-    registry.module::<api::dialog::DialogNative>();
     registry.module::<api::library::LibraryNative>();
+    registry.module::<api::metadata::MetadataNative>();
     registry.module::<api::git::GitNative>();
     registry.module::<api::presets::PresetsNative>();
 }

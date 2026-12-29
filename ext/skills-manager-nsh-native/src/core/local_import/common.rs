@@ -94,9 +94,15 @@ fn input_path(input: &str) -> Result<PathBuf> {
 }
 
 pub(crate) fn read_metadata(root: &Path) -> Result<SkillMetadata> {
-    let bytes = read_limited(&root.join("SKILL.md"), MAX_SKILL_MD_BYTES)?;
-    let content = String::from_utf8(bytes)
-        .map_err(|_| AppError::new(ErrorCode::InvalidSkill, "SKILL.md is not UTF-8"))?;
+    let bytes = read_limited(
+        &root.join("SKILL.md"),
+        MAX_SKILL_MD_BYTES,
+        "skill_md_too_large",
+    )?;
+    let content = String::from_utf8(bytes).map_err(|_| {
+        AppError::new(ErrorCode::InvalidSkill, "SKILL.md is not UTF-8")
+            .with_details(serde_json::json!({ "reason": "not_utf8" }))
+    })?;
     parse_skill_md_content(&content, "SKILL.md")
 }
 
@@ -106,7 +112,7 @@ pub(crate) fn include_entry(entry: &walkdir::DirEntry) -> bool {
     entry.depth() == 0 || entry.file_name() != ".git"
 }
 
-pub(crate) fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_limited(path: &Path, limit: u64, too_large_reason: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     open_regular(path)?
         .take(limit + 1)
@@ -115,7 +121,8 @@ pub(crate) fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
         return Err(AppError::new(
             ErrorCode::InvalidSkill,
             format!("file exceeds the {limit} byte limit"),
-        ));
+        )
+        .with_details(serde_json::json!({ "reason": too_large_reason, "limit": limit })));
     }
     Ok(bytes)
 }

@@ -1,6 +1,7 @@
 import { linkedSignal, signal } from "nsh";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
+import { appDataDirectory } from "../../lib/paths";
 import { tryNormalizeProxyUrl } from "../../lib/settings";
 import type {
   AppError,
@@ -181,7 +182,7 @@ export function createSettingsController(store: AppStore) {
   async function loadDataDirectory(): Promise<void> {
     dataDirError.set(null);
     try {
-      dataDir.set(await api.dataDirectory());
+      dataDir.set(appDataDirectory());
     } catch (error) {
       dataDirError.set(toAppError(error));
     }

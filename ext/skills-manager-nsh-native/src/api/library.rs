@@ -2,7 +2,7 @@ use nsh_core::{JsonValue, prelude::*};
 use serde::Serialize;
 
 use crate::api::handles;
-use crate::api::native::{app_state, js_error, run_on_worker_thread};
+use crate::api::native::{app_state, js_error, run_blocking_with_progress};
 use crate::core::deploy::service::CopySyncFailure;
 use crate::core::error::AppError;
 use crate::core::library::{install, manage, update};
@@ -81,7 +81,7 @@ impl LibraryNative {
     ) -> std::result::Result<JsonValue, JsError> {
         let source = parse_source(source)?;
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             install::validate_install_source(&state.repo, &state.store, source, &context)
         })
         .await
@@ -98,7 +98,7 @@ impl LibraryNative {
         let source = parse_optional_source(source)?;
         let progress = parse_progress(progress)?;
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             let downloaded = handles::staged(&handle_id)?;
             let outcome = install::commit_prepared(
                 &state.repo,
@@ -124,7 +124,7 @@ impl LibraryNative {
         let origin = parse_origin(origin)?;
         let progress = parse_progress(progress)?;
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             let downloaded = handles::staged(&handle_id)?;
             let outcome = install::commit_takeover(
                 &state.repo,
@@ -147,7 +147,7 @@ impl LibraryNative {
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             manage::rename_skill(&state.repo, &state.store, &id, &new_name, &context)
         })
         .await
@@ -161,7 +161,7 @@ impl LibraryNative {
         on_event: Callback<JsonValue>,
     ) -> std::result::Result<JsonValue, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             manage::delete_skill(&state.repo, &state.store, &id, confirm_modified, &context)
         })
         .await
@@ -176,7 +176,7 @@ impl LibraryNative {
     ) -> std::result::Result<JsonValue, JsError> {
         let policy = parse_policy(&conflict_policy)?;
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             let validated =
                 update::validate_update(&state.repo, &state.store, &id, policy, &context)?;
             Ok(ValidatedUpdate {
@@ -200,7 +200,7 @@ impl LibraryNative {
         let policy = parse_policy(&conflict_policy)?;
         let progress = parse_progress(progress)?;
         let state = app_state().map_err(js_error)?;
-        run_on_worker_thread(task_id, on_event, move |context| {
+        run_blocking_with_progress(task_id, on_event, move |context| {
             let downloaded = handles::staged(&handle_id)?;
             update::commit_update(
                 &state.repo,

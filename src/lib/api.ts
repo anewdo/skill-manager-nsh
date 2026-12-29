@@ -2,7 +2,6 @@ import { randomUUID } from "crypto";
 import {
   AgentsNative,
   AppNative,
-  DialogNative,
   FsNative,
   GitNative,
   HttpNative,
@@ -89,11 +88,6 @@ export async function unregisterTask(id: string): Promise<void> {
 /** Cancels every active operation task and releases all temporary native artifacts. */
 export async function shutdownTasks(): Promise<void> {
   await TasksNative.shutdown();
-}
-
-/** Opens the local import picker; null means the user cancelled. */
-export async function chooseLocalPaths(kind: "folder" | "zip"): Promise<string[] | null> {
-  return await DialogNative.choosePaths(kind) as string[] | null;
 }
 
 /** Resolves a dropped path or file URL into a canonical folder or ZIP path. */
@@ -395,9 +389,9 @@ export async function inspectPaths(paths: string[]): Promise<PathInfo[]> {
   return await FsNative.inspectPaths(paths) as PathInfo[];
 }
 
-/** Reads a UTF-8 text file within a byte limit. */
-export async function readTextFile(path: string, maxBytes: number): Promise<string> {
-  return await FsNative.readTextFile(path, maxBytes);
+/** Reads an external UTF-8 text file with one bounded native read; null when missing. */
+export async function readLimitedTextFile(path: string, maxBytes: number): Promise<string | null> {
+  return await FsNative.readLimitedTextFile(path, maxBytes);
 }
 
 /** Computes a directory tree's content hash, file count and total bytes. */
@@ -488,11 +482,6 @@ export async function inspectPending(
   return await AgentsNative.inspectPending(agentKeys) as Record<string, PendingInspection>;
 }
 
-/** Opens the platform directory picker; null means the user cancelled. */
-export async function chooseDirectory(): Promise<string | null> {
-  return await AgentsNative.chooseDirectory() as string | null;
-}
-
 export async function createAgent(draft: AgentDraft): Promise<AgentRecord> {
   return await AgentsNative.create(draft) as AgentRecord;
 }
@@ -535,10 +524,6 @@ export async function setSkillDeployment(
 
 export async function testConnectivity(): Promise<ConnectivityCheck[]> {
   return await HttpNative.testConnectivity() as ConnectivityCheck[];
-}
-
-export async function dataDirectory(): Promise<string> {
-  return await AppNative.dataDirectory() as string;
 }
 
 export async function listPresets(): Promise<Preset[]> {

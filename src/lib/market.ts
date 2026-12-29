@@ -1,7 +1,7 @@
 import { join } from "path";
+import { parseSkillManifest } from "skills-manager-nsh-native";
 import * as api from "./api";
 import { appError } from "./errors";
-import { parseSkillManifest } from "./manifest";
 import { readSkillDocument } from "./skill-file";
 import { marketplaceSource } from "./source";
 import type {
