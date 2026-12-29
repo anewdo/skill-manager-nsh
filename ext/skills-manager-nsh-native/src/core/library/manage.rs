@@ -109,9 +109,10 @@ pub fn delete_skill(
     // points into it, and a copy's record would lose its Skill.
     retract_skill(store, repo, &skill, context)?;
 
-    let item = DeletedItem {
+    let mut item = DeletedItem {
         id: skill.id.clone(),
         display_name: skill.display_name.clone(),
+        cleanup_warning: None,
     };
     if inspection.summary.is_none() {
         store.delete_skill_record(id)?;
@@ -133,18 +134,19 @@ pub fn delete_skill(
         }
         return Err(error);
     }
+    context.library_changed();
 
-    if let Err(error) = fs::remove_dir_all(&staging_path) {
-        return Err(AppError::new(
-            ErrorCode::Io,
-            format!(
-                "skill was removed from the database, but its files could not be deleted: {}: {error}",
-                staging_path.display()
-            ),
+    cleanup_deleted_skill_dir(&staging_path, &mut item);
+    Ok(item)
+}
+
+pub(super) fn cleanup_deleted_skill_dir(staging_path: &Path, item: &mut DeletedItem) {
+    if let Err(error) = fs::remove_dir_all(staging_path) {
+        item.cleanup_warning = Some(format!(
+            "skill was removed from the library, but leftover files at {} could not be deleted: {error}",
+            staging_path.display()
         ));
     }
-    context.library_changed();
-    Ok(item)
 }
 
 fn reject_root_key_conflict(

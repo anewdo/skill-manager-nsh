@@ -5,7 +5,9 @@ import type {
   AppError,
   ImportCandidate,
   ImportCandidateOrigin,
+  CommitOutcome,
   LocalDiscovery,
+  LocalImportItem,
   LocalImportSource,
   LocalImportSourceStatus,
   SkillMetadata,
@@ -163,8 +165,9 @@ export function insertSource(
   const removed: LocalCandidateRecord[] = [];
   const newRoots = new Map<string, string>();
   for (const record of source.candidates) {
-    if (!newRoots.has(record.root)) {
-      newRoots.set(record.root, record.candidate.id);
+    const key = pathKey(record.root);
+    if (!newRoots.has(key)) {
+      newRoots.set(key, record.candidate.id);
     }
   }
   const nextSources: LocalSourceRecord[] = [];
@@ -178,7 +181,7 @@ export function insertSource(
     }
     const kept: LocalCandidateRecord[] = [];
     for (const record of existing.candidates) {
-      const newId = newRoots.get(record.root);
+      const newId = newRoots.get(pathKey(record.root));
       if (newId !== undefined && newId !== record.candidate.id) {
         removed.push(record);
       } else {
@@ -193,6 +196,24 @@ export function insertSource(
     nextSources.push(source);
   }
   state.sources = nextSources;
+  return removed;
+}
+
+/**
+ * Starts a rescan: keeps extracted ZIP sources (their archive handles are still
+ * alive and owned by the session) and returns the non-ZIP candidates removed.
+ */
+export function beginRescan(state: LocalSessionState): LocalCandidateRecord[] {
+  const removed: LocalCandidateRecord[] = [];
+  const kept: LocalSourceRecord[] = [];
+  for (const source of state.sources) {
+    if (source.kind === "zip") {
+      kept.push(source);
+    } else {
+      removed.push(...source.candidates);
+    }
+  }
+  state.sources = kept;
   return removed;
 }
 
@@ -230,6 +251,28 @@ export function forgetCandidates(
   }
   state.sources = nextSources;
   return removed;
+}
+
+/**
+ * Maps a committed outcome to a report row: once the DB commit succeeded the
+ * skill is in the library, so copy refresh failures stay warnings on a
+ * successful row instead of turning it into `failed` with `skill: null`.
+ */
+export function localImportItemFromOutcome(
+  candidate: ImportCandidate,
+  outcome: CommitOutcome,
+): LocalImportItem {
+  const status = outcome.reused ? "existing" : outcome.updated ? "updated" : "added";
+  return {
+    candidate_id: candidate.id,
+    name: candidate.name,
+    path: candidate.path,
+    status,
+    skill: outcome.skill,
+    error: null,
+    unmanaged_copy: outcome.unmanaged_copy,
+    copy_failures: outcome.copy_failures,
+  };
 }
 
 export function makeOrigin(

@@ -82,6 +82,9 @@ pub(crate) fn app_state() -> Result<Arc<AppState>> {
         .get_or_init(|| {
             let repo = CentralRepo::default_location()?;
             let store = Store::open(&repo)?;
+            if let Err(error) = repo.sweep_staging_orphans() {
+                log::warn!("failed to sweep staging orphans: {error}");
+            }
             Ok(Arc::new(AppState {
                 repo,
                 store: Arc::new(store),

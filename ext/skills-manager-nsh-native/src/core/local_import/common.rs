@@ -100,13 +100,10 @@ pub(crate) fn read_metadata(root: &Path) -> Result<SkillMetadata> {
     parse_skill_md_content(&content, "SKILL.md")
 }
 
+/// Filters out `.git` subtrees only; links are never silently dropped here so
+/// discovery can report them as issues and staging can reject them.
 pub(crate) fn include_entry(entry: &walkdir::DirEntry) -> bool {
-    entry.depth() == 0
-        || (entry.file_name() != ".git"
-            && entry
-                .metadata()
-                .map(|metadata| !is_link(&metadata))
-                .unwrap_or(true))
+    entry.depth() == 0 || entry.file_name() != ".git"
 }
 
 pub(crate) fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {

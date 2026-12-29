@@ -115,3 +115,57 @@ pub(super) fn staging_entries(repo: &CentralRepo) -> Vec<PathBuf> {
         .map(|entry| entry.unwrap().path())
         .collect()
 }
+
+pub(super) fn directory_link(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        junction::create(target, link)
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+}
+
+pub(super) fn deploy_copy_to_agent(
+    repo: &CentralRepo,
+    store: &Arc<Store>,
+    home: &Path,
+    skill_id: &str,
+    agent_root: &Path,
+) -> PathBuf {
+    let mut settings = store.settings().unwrap();
+    settings.deploy_mode = crate::core::model::DeployMode::Copy;
+    store.save_settings(&settings).unwrap();
+    fs::create_dir_all(home).unwrap();
+    store
+        .execute_batch_for_test(&format!(
+            "INSERT INTO agents (key, display_name, global_skills_path, project_skills_path, updated_at)
+             VALUES ('test_agent', 'Test Agent', '{}', NULL, 1)",
+            crate::core::agents::paths::display(agent_root).replace('\'', "''")
+        ))
+        .unwrap();
+    crate::core::deploy::service::set(
+        store,
+        repo,
+        home,
+        crate::core::deploy::service::DeploymentRequest {
+            agent_key: "test_agent",
+            skill_id,
+            enabled: true,
+            mode: None,
+            scope: crate::core::deploy::service::DeploymentScope::Global,
+        },
+        &crate::core::operations::test_context(false),
+    )
+    .unwrap();
+    let record = store
+        .deployment_records_for_skill(skill_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let copy = std::path::Path::new(&record.target_root).join(&record.dir_name);
+    assert!(copy.is_dir());
+    copy
+}

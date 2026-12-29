@@ -1,10 +1,12 @@
 import { expect, test } from "nsh/test";
 import { isWindows } from "./paths";
 import {
+  beginRescan,
   emptyLocalState,
   folderRecordSource,
   forgetCandidates,
   insertSource,
+  localImportItemFromOutcome,
   localSnapshot,
   localSourceId,
   localSourceStatus,
@@ -13,7 +15,7 @@ import {
   type LocalCandidateRecord,
   type LocalSourceRecord,
 } from "./local-import-model";
-import type { SkillMetadata } from "./types";
+import type { CommitOutcome, InstalledSkill, SkillMetadata } from "./types";
 
 function candidateRecord(
   id: string,
@@ -179,4 +181,111 @@ test("forget keeps folder roots, drops spent temporary sources and reports archi
   ]);
   expect(localSourceStatus(state.sources[0])).toBe("empty");
   expect(localSourceStatus(state.sources[1])).toBe("invalid");
+});
+
+test("insertSource keys overlapping roots with pathKey", () => {
+  const state = emptyLocalState();
+  const metadata = { name: "demo", description: "first" };
+  const root = isWindows ? "C:\\shared\\demo" : "C:/shared/demo";
+  const alternate = isWindows ? "c:\\shared\\demo\\" : "C:/shared/demo/";
+  const zipCandidate = candidateRecord("zip-candidate", root, metadata, "archive-1");
+  zipCandidate.candidate.origin = makeOrigin("zip", "zip-source", "pack.zip");
+  state.sources.push(sourceRecord("zip-source", "zip", [zipCandidate]));
+
+  const folderCandidate = candidateRecord("folder-candidate", alternate, metadata);
+  const removed = insertSource(state, sourceRecord("folder-source", "folder", [folderCandidate]));
+
+  expect(removed.map((record) => record.candidate.id)).toEqual(["zip-candidate"]);
+  // The only candidate referencing archive-1 is gone, so the caller's single
+  // releaseUnused pass can now release it.
+  expect(
+    state.sources.some((source) =>
+      source.candidates.some((record) => record.archiveId === "archive-1"),
+    ),
+  ).toBe(false);
+  expect(localSnapshot(state).candidates.map((candidate) => candidate.id)).toEqual([
+    "folder-candidate",
+  ]);
+});
+
+test("beginRescan keeps zip sources and candidates while clearing folder and agent entries", () => {
+  const state = emptyLocalState();
+  const metadata = { name: "demo", description: "first" };
+  const zipSource = sourceRecord("zip-source", "zip", [
+    candidateRecord("zip-candidate", "C:\\temp\\zip-demo", metadata, "archive-1"),
+  ]);
+  state.sources.push(
+    sourceRecord("folder-source", "folder", [
+      candidateRecord("folder-candidate", "C:\\skills\\a", metadata),
+    ]),
+    zipSource,
+    sourceRecord("agent-source", "agent", [
+      candidateRecord("agent-candidate", "C:\\agents\\b", metadata),
+    ]),
+  );
+  state.issues.push({
+    path: "C:\\old",
+    error: { code: "IO", message: "old", retryable: false },
+  });
+
+  const removed = beginRescan(state);
+  expect(removed.map((record) => record.candidate.id)).toEqual([
+    "folder-candidate",
+    "agent-candidate",
+  ]);
+  expect(state.sources).toEqual([zipSource]);
+  expect(state.sources[0].candidates[0].archiveId).toBe("archive-1");
+  // None of the removed records reference the zip archive, so releasing removed
+  // archiveIds never releases the still-referenced ZIP handle.
+  expect(removed.map((record) => record.archiveId)).toEqual([null, null]);
+});
+
+function installedSkillFixture(): InstalledSkill {
+  return {
+    id: "skill-1",
+    display_name: "Demo",
+    root_relpath: "demo",
+    root_key: "demo",
+    source: null,
+    installed_revision: null,
+    remote_revision: null,
+    baseline_hash: null,
+    current_hash: null,
+    local_state: "clean",
+    update_state: "up_to_date",
+    update_checked_at: null,
+    created_at: 1,
+    updated_at: 2,
+    last_error: null,
+  };
+}
+
+test("local import outcome mapping keeps committed skill with copy failures as non-failed", () => {
+  const candidate = candidateRecord("candidate-1", "C:\\skills\\demo", {
+    name: "demo",
+    description: "first",
+  }).candidate;
+  const skill = installedSkillFixture();
+  const outcome: CommitOutcome = {
+    skill,
+    reused: false,
+    updated: true,
+    unmanaged_copy: null,
+    copy_failures: [{ path: "C:\\agents\\demo", message: "locked" }],
+  };
+
+  const item = localImportItemFromOutcome(candidate, outcome);
+  expect(item.status).toBe("updated");
+  expect(item.skill?.id).toBe("skill-1");
+  expect(item.error).toBeNull();
+  expect(item.copy_failures?.map((failure) => failure.path)).toEqual(["C:\\agents\\demo"]);
+
+  const clean = localImportItemFromOutcome(candidate, {
+    ...outcome,
+    reused: true,
+    updated: false,
+    copy_failures: [],
+  });
+  expect(clean.status).toBe("existing");
+  expect(clean.copy_failures).toEqual([]);
 });

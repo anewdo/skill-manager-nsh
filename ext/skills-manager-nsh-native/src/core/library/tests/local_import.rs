@@ -248,3 +248,213 @@ fn takeover_refuses_when_the_agent_directory_changed() {
     );
     assert!(store.list_skills().unwrap().is_empty());
 }
+
+fn takeover_origin(home: &std::path::Path, source_root: &std::path::Path) -> TakeoverOrigin {
+    let agent_root = agent_paths::normalize(&home.join(".claude").join("skills"));
+    TakeoverOrigin {
+        agent_key: "claude_code".to_string(),
+        home: home.to_path_buf(),
+        agent_root,
+        source_root: source_root.to_path_buf(),
+        source_dir_name: source_root
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    }
+}
+
+#[test]
+fn takeover_with_a_dot_git_directory_succeeds_and_keeps_source_baseline() {
+    let (temp, repo, store) = setup();
+    let home = temp.path().join("home");
+    let source_root = home.join(".claude/skills/alpha");
+    write_skill(&source_root, "alpha", "body");
+    fs::create_dir_all(source_root.join(".git/refs/heads")).unwrap();
+    fs::write(source_root.join(".git/HEAD"), b"ref: refs/heads/main\n").unwrap();
+    fs::write(
+        source_root.join(".git/refs/heads/main"),
+        b"0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+
+    let origin = takeover_origin(&home, &source_root);
+    let context = test_context(false);
+    let staged = stage_local(&repo, &source_root, &expected("alpha"));
+    assert_eq!(
+        staged.source_baseline.as_deref(),
+        Some(
+            crate::core::deploy::baseline::compute(&source_root)
+                .unwrap()
+                .as_str()
+        )
+    );
+
+    let outcome = install::commit_takeover(
+        &repo,
+        &store,
+        &staged,
+        &origin,
+        &context,
+        progress("installing", false),
+    )
+    .unwrap();
+
+    assert!(!outcome.reused);
+    assert!(outcome.copy_failures.is_empty());
+    assert!(source_root.join(".git/HEAD").is_file());
+    let records = store
+        .deployment_records_for_skill(&outcome.skill.id)
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].deployed_hash.as_deref(),
+        Some(
+            crate::core::deploy::baseline::compute(&source_root)
+                .unwrap()
+                .as_str()
+        )
+    );
+    crate::core::deploy::service::ensure_copies_unmodified(&store, &outcome.skill.id).unwrap();
+    drop(staged);
+    assert!(staging_entries(&repo).is_empty());
+}
+
+#[test]
+fn takeover_detects_source_changes_inside_dot_git_between_stage_and_commit() {
+    let (temp, repo, store) = setup();
+    let home = temp.path().join("home");
+    let source_root = home.join(".claude/skills/alpha");
+    write_skill(&source_root, "alpha", "body");
+    fs::create_dir_all(source_root.join(".git")).unwrap();
+    fs::write(source_root.join(".git/HEAD"), b"one\n").unwrap();
+
+    let origin = takeover_origin(&home, &source_root);
+    let context = test_context(false);
+    let staged = stage_local(&repo, &source_root, &expected("alpha"));
+    fs::write(source_root.join(".git/HEAD"), b"two\n").unwrap();
+
+    let error = install::commit_takeover(
+        &repo,
+        &store,
+        &staged,
+        &origin,
+        &context,
+        progress("installing", false),
+    )
+    .unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(
+        error
+            .details
+            .as_ref()
+            .and_then(|value| value["reason"].as_str()),
+        Some("source_changed")
+    );
+    assert!(store.list_skills().unwrap().is_empty());
+    drop(staged);
+    assert!(staging_entries(&repo).is_empty());
+}
+
+#[test]
+fn stage_skill_rejects_links_explicitly_and_leaves_staging_empty() {
+    let (temp, repo, _store) = setup();
+    let source_root = temp.path().join("source/alpha");
+    write_skill(&source_root, "alpha", "body");
+    let outside = temp.path().join("outside");
+    write_skill(&outside, "linked", "linked");
+    directory_link(&outside, &source_root.join("nested-link")).unwrap();
+
+    let error = stage_skill(
+        &repo.staging_dir(),
+        &source_root,
+        &expected("alpha"),
+        &test_context(false),
+    )
+    .unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::UnsafePath);
+    assert!(staging_entries(&repo).is_empty());
+}
+
+struct CancelAfterChecks {
+    remaining: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::core::sources::common::DownloadObserver for CancelAfterChecks {
+    fn check_cancelled(&self) -> crate::core::error::Result<()> {
+        let previous = self
+            .remaining
+            .try_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |value| value.checked_sub(1),
+            )
+            .map_err(|_| {
+                crate::core::error::AppError::new(ErrorCode::Cancelled, "cancelled by observer")
+            })?;
+        if previous <= 1 {
+            return Err(crate::core::error::AppError::new(
+                ErrorCode::Cancelled,
+                "cancelled by observer",
+            ));
+        }
+        Ok(())
+    }
+
+    fn report(
+        &self,
+        _progress: crate::core::sources::common::DownloadProgress,
+    ) -> crate::core::error::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn stage_skill_failure_or_cancellation_leaves_staging_empty() {
+    let (temp, repo, _store) = setup();
+    let source_root = temp.path().join("source/alpha");
+    write_skill(&source_root, "alpha", "body");
+    for index in 0..16 {
+        fs::write(
+            source_root.join(format!("file-{index}.txt")),
+            vec![b'x'; 4096],
+        )
+        .unwrap();
+    }
+
+    let cancelled = stage_skill(
+        &repo.staging_dir(),
+        &source_root,
+        &expected("alpha"),
+        &test_context(true),
+    )
+    .unwrap_err();
+    assert_eq!(cancelled.code, ErrorCode::Cancelled);
+    assert!(staging_entries(&repo).is_empty());
+
+    let mid_cancel = CancelAfterChecks {
+        remaining: std::sync::atomic::AtomicUsize::new(6),
+    };
+    let cancelled = stage_skill(
+        &repo.staging_dir(),
+        &source_root,
+        &expected("alpha"),
+        &mid_cancel,
+    )
+    .unwrap_err();
+    assert_eq!(cancelled.code, ErrorCode::Cancelled);
+    assert!(staging_entries(&repo).is_empty());
+
+    write_skill(&source_root, "renamed", "other metadata");
+    let mismatch = stage_skill(
+        &repo.staging_dir(),
+        &source_root,
+        &expected("alpha"),
+        &test_context(false),
+    )
+    .unwrap_err();
+    assert_eq!(mismatch.code, ErrorCode::Conflict);
+    assert!(staging_entries(&repo).is_empty());
+}

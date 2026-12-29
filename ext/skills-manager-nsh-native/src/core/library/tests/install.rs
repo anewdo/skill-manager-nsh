@@ -249,3 +249,141 @@ fn database_failure_rolls_the_moved_directory_back_to_staging() {
     assert!(store.list_skills().unwrap().is_empty());
     assert_eq!(fs::read_dir(repo.staging_dir()).unwrap().count(), 0);
 }
+
+#[test]
+fn cancelled_reinstall_keeps_a_stale_lineage_record_until_commit() {
+    let (_temp, repo, store) = setup();
+    let existing = add_existing(
+        &repo,
+        &store,
+        "existing",
+        source("owner/repo"),
+        "demo",
+        "original",
+    );
+    fs::remove_dir_all(skill_path(&repo, "demo")).unwrap();
+
+    // Validation is read-only: the stale record survives validation and a
+    // download cancellation (represented by a cancelled commit context).
+    let validated =
+        install::validate_install_source(&repo, &store, source("owner/repo"), &test_context(false))
+            .unwrap();
+    assert_eq!(validated.source_key, source("owner/repo").source_key);
+    assert_eq!(store.skill("existing").unwrap(), Some(existing.clone()));
+
+    let cancelled = install::commit_prepared(
+        &repo,
+        &store,
+        &downloaded(&repo, "demo", "restored"),
+        Some(source("owner/repo")),
+        &test_context(true),
+        progress("installing", false),
+    )
+    .unwrap_err();
+    assert_eq!(cancelled.code, ErrorCode::Cancelled);
+    assert_eq!(store.skill("existing").unwrap(), Some(existing));
+
+    let restored = run_install(
+        &repo,
+        &store,
+        source("owner/repo"),
+        downloaded(&repo, "demo", "restored"),
+    )
+    .unwrap()
+    .skill;
+    assert_ne!(restored.id, "existing");
+    assert!(store.skill("existing").unwrap().is_none());
+}
+
+#[test]
+fn local_reimport_refuses_to_overwrite_modified_copies() {
+    let (temp, repo, store) = setup();
+    let source_root = temp.path().join("source/alpha");
+    write_skill(&source_root, "alpha", "first");
+    let source = {
+        let path = crate::core::agents::paths::display(&source_root);
+        SkillSource {
+            source_type: crate::core::model::SourceType::Folder,
+            source_key: format!(
+                "folder:{}",
+                crate::core::agents::paths::path_key(&source_root)
+            ),
+            marketplace_skill_id: None,
+            repository: None,
+            git_ref: None,
+            subpath: None,
+            url: None,
+            path: Some(path),
+            digest: None,
+        }
+    };
+    let local_source = {
+        let metadata = crate::core::metadata::SkillMetadata {
+            name: "alpha".to_string(),
+            description: "Demo skill".to_string(),
+        };
+        let staged = crate::core::local_import::staging::stage_skill(
+            &repo.staging_dir(),
+            &source_root,
+            &metadata,
+            &test_context(false),
+        )
+        .unwrap();
+        let outcome = install::commit_prepared(
+            &repo,
+            &store,
+            &staged,
+            Some(source.clone()),
+            &test_context(false),
+            progress("installing", false),
+        )
+        .unwrap();
+        outcome.skill
+    };
+
+    let home = temp.path().join("home");
+    let agent_root = temp.path().join("agent-skills");
+    let copy = deploy_copy_to_agent(&repo, &store, &home, &local_source.id, &agent_root);
+    fs::write(
+        copy.join("SKILL.md"),
+        "---\nname: alpha\ndescription: Demo skill\n---\nuser edit in copy",
+    )
+    .unwrap();
+
+    for body in ["first", "second"] {
+        write_skill(&source_root, "alpha", body);
+        let metadata = crate::core::metadata::SkillMetadata {
+            name: "alpha".to_string(),
+            description: "Demo skill".to_string(),
+        };
+        let staged = crate::core::local_import::staging::stage_skill(
+            &repo.staging_dir(),
+            &source_root,
+            &metadata,
+            &test_context(false),
+        )
+        .unwrap();
+        let error = install::commit_prepared(
+            &repo,
+            &store,
+            &staged,
+            Some(source.clone()),
+            &test_context(false),
+            progress("installing", false),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(
+            error
+                .details
+                .as_ref()
+                .and_then(|value| value["reason"].as_str()),
+            Some("copy_modified")
+        );
+        assert!(
+            fs::read_to_string(copy.join("SKILL.md"))
+                .unwrap()
+                .contains("user edit in copy")
+        );
+    }
+}

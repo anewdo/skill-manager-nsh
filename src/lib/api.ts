@@ -53,6 +53,7 @@ import type {
   StagedSkill,
   TakeoverOrigin,
   UpdateConflictPolicy,
+  UpdateOutcome,
   ValidatedUpdate,
   UpdateState,
   UrlRootValidation,
@@ -236,7 +237,7 @@ export async function commitUpdate(
   progress: OperationProgress,
   taskId: string,
   onEvent: OperationEventCallback,
-): Promise<InstalledSkill> {
+): Promise<UpdateOutcome> {
   return await LibraryNative.commitUpdate(
     handleId,
     id,
@@ -245,7 +246,7 @@ export async function commitUpdate(
     progress,
     taskId,
     nativeEventCallback(onEvent),
-  ) as InstalledSkill;
+  ) as UpdateOutcome;
 }
 
 /** Fetches a GitHub URL snapshot and keeps it alive for one import session. */

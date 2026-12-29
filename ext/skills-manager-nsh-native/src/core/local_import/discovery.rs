@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use super::common::{
-    MAX_CANDIDATES, MAX_ENTRIES, check_ancestors, check_file_type, include_entry, read_metadata,
+    MAX_CANDIDATES, MAX_ENTRIES, check_ancestors, check_file_type, display_path, include_entry,
+    is_link, read_metadata,
 };
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::metadata::{SkillMetadata, relative_path};
@@ -27,7 +28,7 @@ pub(crate) struct SkillScan {
 }
 
 /// Walks one real directory tree and reads every SKILL.md candidate, skipping
-/// links and `.git`; invalid metadata is reported per candidate.
+/// `.git` and reporting links and invalid metadata as per-entry issues.
 pub(crate) fn scan_skill_root(root: &Path) -> Result<SkillScan> {
     check_ancestors(root)?;
     if !fs::symlink_metadata(root)?.is_dir() {
@@ -38,14 +39,16 @@ pub(crate) fn scan_skill_root(root: &Path) -> Result<SkillScan> {
     let mut candidates = Vec::new();
     let mut issues = Vec::new();
     let mut count = 0;
-    let walker = WalkDir::new(root)
+    let mut walker = WalkDir::new(root)
         .follow_links(false)
         .sort_by_file_name()
-        .into_iter()
-        .filter_entry(include_entry);
-    for entry in walker {
+        .into_iter();
+    while let Some(entry) = walker.next() {
         let entry = entry.map_err(|error| AppError::new(ErrorCode::Io, error.to_string()))?;
-        check_file_type(&fs::symlink_metadata(entry.path())?, entry.path())?;
+        if !include_entry(&entry) {
+            walker.skip_current_dir();
+            continue;
+        }
         if entry.depth() == 0 {
             continue;
         }
@@ -57,7 +60,21 @@ pub(crate) fn scan_skill_root(root: &Path) -> Result<SkillScan> {
         }
         let relative = relative_path(root, entry.path())?;
         safe_relative_path(&relative)?;
-        if entry.file_type().is_file() && entry.file_name() == "SKILL.md" {
+        let metadata = fs::symlink_metadata(entry.path())?;
+        if is_link(&metadata) {
+            let error = AppError::unsafe_path(format!(
+                "links and special files are not allowed: {}",
+                display_path(entry.path())
+            ));
+            walker.skip_current_dir();
+            issues.push(ScannedIssue {
+                relative_root: relative,
+                error,
+            });
+            continue;
+        }
+        check_file_type(&metadata, entry.path())?;
+        if metadata.is_file() && entry.file_name() == "SKILL.md" {
             if candidates.len() + issues.len() >= MAX_CANDIDATES {
                 return Err(AppError::invalid_input(
                     "source contains more than 256 SKILL.md candidates",

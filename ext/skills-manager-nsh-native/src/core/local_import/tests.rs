@@ -70,6 +70,34 @@ fn scans_nested_candidates_and_reports_invalid_metadata() {
 }
 
 #[test]
+fn scan_reports_links_as_issues_instead_of_silently_skipping_them() {
+    let temp = TempDir::new();
+    let root = temp.path().join("source");
+    write_skill(&root.join("alpha"), &manifest("alpha", "Alpha skill"));
+    let outside = temp.path().join("outside-target");
+    write_skill(&outside, &manifest("linked", "Linked skill"));
+    directory_link(&outside, &root.join("linked-dir")).unwrap();
+
+    let scan = scan_skill_root(&root).unwrap();
+    assert_eq!(scan.candidates.len(), 1);
+    assert_eq!(scan.candidates[0].relative_root, "alpha");
+    assert_eq!(scan.issues.len(), 1);
+    assert_eq!(scan.issues[0].relative_root, "linked-dir");
+    assert_eq!(scan.issues[0].error.code, ErrorCode::UnsafePath);
+}
+
+fn directory_link(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        junction::create(target, link)
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+}
+
+#[test]
 fn scan_rejects_a_missing_or_non_directory_root() {
     let temp = TempDir::new();
     let missing = temp.path().join("missing");

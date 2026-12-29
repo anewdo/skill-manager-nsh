@@ -23,6 +23,7 @@ import type {
   SkillSource,
   UpdateCheckItem,
   UpdateConflictPolicy,
+  UpdateOutcome,
   UpdateState,
 } from "./types";
 
@@ -405,7 +406,7 @@ export async function applyUpdate(
   id: string,
   policy: UpdateConflictPolicy,
   context: OperationContext,
-): Promise<InstalledSkill> {
+): Promise<UpdateOutcome> {
   const validated = await api.validateUpdate(id, policy, context.id, context.onEvent);
   emitProgress(context, { phase: "downloading", cancellable: true });
   const downloaded = await api.downloadSource(

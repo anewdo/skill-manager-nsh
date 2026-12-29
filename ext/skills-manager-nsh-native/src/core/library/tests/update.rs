@@ -30,6 +30,10 @@ fn apply_download(
         },
         context,
     )
+    .map(|outcome| {
+        assert!(outcome.copy_failures.is_empty());
+        outcome.skill
+    })
 }
 
 #[test]
@@ -146,11 +150,25 @@ fn validate_update_rejects_local_changes_until_they_are_overwritten() {
     assert_eq!(error.code, ErrorCode::LocalModified);
     assert!(error.details.is_some());
     assert!(read_skill_md(&repo, "demo").contains("edited"));
-    assert_eq!(stored(&store, "one").local_state, LocalState::Modified);
+    // validate_update is read-only: local_state is only persisted at commit.
+    assert_eq!(stored(&store, "one").local_state, LocalState::Clean);
     assert_eq!(
         stored(&store, "one").installed_revision,
         Some("b".repeat(40))
     );
+
+    let commit_error = apply_download(
+        &repo,
+        &store,
+        "one",
+        UpdateConflictPolicy::Reject,
+        || downloaded(&repo, "demo", "updated"),
+        &context,
+    )
+    .unwrap_err();
+    assert_eq!(commit_error.code, ErrorCode::LocalModified);
+    assert_eq!(stored(&store, "one").local_state, LocalState::Modified);
+    assert!(staging_entries(&repo).is_empty());
 
     let prepared = validate_update(
         &repo,
@@ -463,4 +481,116 @@ fn updating_a_deployed_skill_refreshes_its_copy() {
             .unwrap()
             .contains("committed")
     );
+}
+
+#[test]
+fn unchanged_update_refuses_a_modified_deployed_copy() {
+    let (temp, repo, store) = setup();
+    let before = add_existing(
+        &repo,
+        &store,
+        "one",
+        source("owner/repo"),
+        "demo",
+        "content",
+    );
+    let home = temp.path().join("home");
+    let agent_root = temp.path().join("agent-skills");
+    let copy = deploy_copy_to_agent(&repo, &store, &home, "one", &agent_root);
+    fs::write(
+        copy.join("SKILL.md"),
+        "---\nname: demo\ndescription: Demo skill\n---\nuser edit in copy",
+    )
+    .unwrap();
+    let context = test_context(false);
+
+    let error = apply_download(
+        &repo,
+        &store,
+        "one",
+        UpdateConflictPolicy::Reject,
+        || downloaded(&repo, "demo", "content"),
+        &context,
+    )
+    .unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(
+        error
+            .details
+            .as_ref()
+            .and_then(|value| value["reason"].as_str()),
+        Some("copy_modified")
+    );
+    assert!(
+        fs::read_to_string(copy.join("SKILL.md"))
+            .unwrap()
+            .contains("user edit in copy")
+    );
+    assert_eq!(stored(&store, "one"), before);
+    drop(error);
+    assert!(staging_entries(&repo).is_empty());
+}
+
+#[test]
+fn commit_update_returns_committed_skill_with_copy_failures() {
+    let (temp, repo, store) = setup();
+    add_existing(
+        &repo,
+        &store,
+        "one",
+        source("owner/repo"),
+        "demo",
+        "content",
+    );
+    let home = temp.path().join("home");
+    let agent_root = temp.path().join("agent-skills");
+    let copy = deploy_copy_to_agent(&repo, &store, &home, "one", &agent_root);
+
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink_events = events.clone();
+    let fault_path = copy.clone();
+    let fired = std::sync::atomic::AtomicBool::new(false);
+    let context = OperationContext::new(
+        crate::core::tasks::CancellationToken::new(),
+        std::sync::Arc::new(move |event| {
+            sink_events.lock().unwrap().push(event.clone());
+            if matches!(
+                event,
+                crate::core::operations::OperationEvent::LibraryChanged
+            ) && !fired.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                // Break the copy between the database commit and copy refresh.
+                fs::remove_dir_all(&fault_path).unwrap();
+                fs::write(&fault_path, b"not a directory").unwrap();
+            }
+        }),
+    );
+    let item = downloaded(&repo, "demo", "updated");
+    let root_relpath = stored(&store, "one").root_relpath;
+
+    let outcome = commit_update(
+        &repo,
+        &store,
+        &item,
+        UpdateCommit {
+            skill_id: "one".to_string(),
+            expected_root_relpath: root_relpath,
+            policy: UpdateConflictPolicy::Reject,
+            progress: progress("installing", false),
+        },
+        &context,
+    )
+    .unwrap();
+    drop(item);
+
+    assert_eq!(outcome.copy_failures.len(), 1);
+    assert_eq!(outcome.skill.local_state, LocalState::Clean);
+    assert!(read_skill_md(&repo, "demo").contains("updated"));
+    assert_eq!(stored(&store, "one"), outcome.skill);
+    assert!(events.lock().unwrap().iter().any(|event| matches!(
+        event,
+        crate::core::operations::OperationEvent::LibraryChanged
+    )));
+    assert!(staging_entries(&repo).is_empty());
 }

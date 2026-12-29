@@ -280,6 +280,24 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes a stale record only when its row has not changed since it was
+    /// inspected, inside one transaction with the check.
+    pub fn delete_stale_skill_record(&self, id: &str, expected_updated_at: i64) -> Result<bool> {
+        let conn = self.conn()?;
+        let transaction = conn.unchecked_transaction()?;
+        let current: Option<i64> = transaction
+            .query_row("SELECT updated_at FROM skills WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if current != Some(expected_updated_at) {
+            return Ok(false);
+        }
+        transaction.execute("DELETE FROM skills WHERE id = ?1", [id])?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
     pub fn skill(&self, id: &str) -> Result<Option<InstalledSkill>> {
         let conn = self.conn()?;
         conn.query_row(&format!("{SKILL_SELECT} WHERE id = ?1"), [id], map_skill)

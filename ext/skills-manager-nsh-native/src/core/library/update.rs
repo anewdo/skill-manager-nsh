@@ -1,7 +1,6 @@
 use std::fs;
 
 use chrono::Utc;
-use serde_json::json;
 use uuid::Uuid;
 
 use super::common::{
@@ -28,8 +27,9 @@ pub(crate) struct ValidatedUpdate {
     pub(crate) source: SkillSource,
 }
 
-/// Checks the local state before an update downloads anything and returns the
-/// canonical source to download.
+/// Read-only check before an update downloads anything, returning the
+/// canonical source to download. Persisting `local_state` belongs to the
+/// write-locked commit phase.
 pub(crate) fn validate_update(
     repo: &CentralRepo,
     store: &Store,
@@ -45,21 +45,21 @@ pub(crate) fn validate_update(
     ensure_copies_unmodified(store, id)?;
     let initial = inspect_local(repo, &skill)?;
     if initial.state == LocalState::Modified && policy == UpdateConflictPolicy::Reject {
-        store.update_local_state(
-            id,
-            initial
-                .summary
-                .as_ref()
-                .map(|summary| summary.hash.as_str()),
-            LocalState::Modified,
-            Utc::now().timestamp_millis(),
-        )?;
         return Err(local_modified_error(
             &skill,
             "local changes must be confirmed before updating this skill",
         ));
     }
     Ok(ValidatedUpdate { skill, source })
+}
+
+/// The committed Skill and any deployed copies that could not be refreshed.
+/// Once the library commit lands, copy sync issues are reported here rather
+/// than failing the whole update.
+#[derive(Debug, serde::Serialize)]
+pub struct UpdateOutcome {
+    pub skill: InstalledSkill,
+    pub copy_failures: Vec<CopySyncFailure>,
 }
 
 /// One staged update ready to replace a Skill under the write lock.
@@ -77,7 +77,7 @@ pub(crate) fn commit_update(
     downloaded: &DownloadedSkill,
     commit: UpdateCommit,
     context: &OperationContext,
-) -> Result<InstalledSkill> {
+) -> Result<UpdateOutcome> {
     context.check_cancelled()?;
     let hash = content_hash(&downloaded.skill_root)?;
     let remote_revision = downloaded
@@ -101,6 +101,7 @@ pub(crate) fn commit_update(
             LocalState::Modified,
             Utc::now().timestamp_millis(),
         )?;
+        context.library_changed();
         return Err(local_modified_error(
             &current,
             "local changes must be confirmed before updating this skill",
@@ -115,6 +116,7 @@ pub(crate) fn commit_update(
     let unchanged =
         local.state == LocalState::Clean && current.baseline_hash.as_deref() == Some(hash.as_str());
     if unchanged {
+        ensure_copies_unmodified(store, &commit.skill_id)?;
         store.update_skill_after_update(
             &commit.skill_id,
             remote_revision.as_deref(),
@@ -198,38 +200,16 @@ fn finish_update(
     repo: &CentralRepo,
     skill: &InstalledSkill,
     context: &OperationContext,
-) -> Result<InstalledSkill> {
+) -> Result<UpdateOutcome> {
     context.library_changed();
-    let failures = refresh_copies(store, repo, skill, context)?;
+    let copy_failures = refresh_copies(store, repo, skill, context)?;
     let updated = store
         .skill(&skill.id)?
         .ok_or_else(|| AppError::internal("skill disappeared after update"))?;
-    if failures.is_empty() {
-        Ok(updated)
-    } else {
-        Err(copy_sync_error(&failures))
-    }
-}
-
-/// The library and its links are current; these copies are not.
-pub(super) fn copy_sync_error(failures: &[CopySyncFailure]) -> AppError {
-    let paths: Vec<&str> = failures
-        .iter()
-        .map(|failure| failure.path.as_str())
-        .collect();
-    let details: Vec<serde_json::Value> = failures
-        .iter()
-        .map(|failure| json!({ "path": &failure.path, "message": &failure.message }))
-        .collect();
-    AppError::internal(format!(
-        "the Skill was updated, but {} deployed copies could not be refreshed; retract and add them again",
-        failures.len()
-    ))
-    .with_details(json!({
-        "reason": "copy_sync_failed",
-        "paths": paths,
-        "failures": details,
-    }))
+    Ok(UpdateOutcome {
+        skill: updated,
+        copy_failures,
+    })
 }
 
 fn remote_source(skill: &InstalledSkill) -> Result<SkillSource> {

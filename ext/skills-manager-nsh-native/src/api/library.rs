@@ -3,6 +3,7 @@ use serde::Serialize;
 
 use crate::api::handles;
 use crate::api::native::{app_state, js_error, run_on_worker_thread};
+use crate::core::deploy::service::CopySyncFailure;
 use crate::core::error::AppError;
 use crate::core::library::{install, manage, update};
 use crate::core::model::{InstalledSkill, OperationProgress, SkillSource, UpdateConflictPolicy};
@@ -49,6 +50,7 @@ struct CommitOutcome {
     reused: bool,
     updated: bool,
     unmanaged_copy: Option<String>,
+    copy_failures: Vec<CopySyncFailure>,
 }
 
 impl From<install::CommitOutcome> for CommitOutcome {
@@ -58,6 +60,7 @@ impl From<install::CommitOutcome> for CommitOutcome {
             reused: outcome.reused,
             updated: outcome.updated,
             unmanaged_copy: outcome.unmanaged_copy,
+            copy_failures: outcome.copy_failures,
         }
     }
 }
@@ -70,7 +73,7 @@ struct ValidatedUpdate {
 
 #[module]
 impl LibraryNative {
-    /// Canonicalizes an install source and rejects duplicates before downloading.
+    /// Read-only check that canonicalizes an install source and rejects live duplicates.
     pub async fn validate_install_source(
         source: JsonValue,
         task_id: String,
@@ -150,7 +153,7 @@ impl LibraryNative {
         .await
     }
 
-    /// Deletes one Skill atomically, retracting deployments first when needed.
+    /// Deletes one Skill, retracting deployments first; leftover cleanup is a warning.
     pub async fn delete_skill(
         id: String,
         confirm_modified: bool,
@@ -164,7 +167,7 @@ impl LibraryNative {
         .await
     }
 
-    /// Checks local update preconditions and returns the canonical source to download.
+    /// Read-only check of local update preconditions returning the source to download.
     pub async fn validate_update(
         id: String,
         conflict_policy: String,
@@ -184,7 +187,7 @@ impl LibraryNative {
         .await
     }
 
-    /// Replaces one Skill's files and record with a staged download.
+    /// Replaces one Skill's files and record, reporting any unsynced copies.
     pub async fn commit_update(
         handle_id: String,
         id: String,

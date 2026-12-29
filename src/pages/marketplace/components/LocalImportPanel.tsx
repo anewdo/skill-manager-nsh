@@ -277,7 +277,9 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                     label={text(`import.local.status.${item().status}`)}
                     tone={item().status === "failed"
                       ? "danger"
-                      : item().status === "cancelled" ? "neutral" : "success"}
+                      : item().status === "cancelled"
+                        ? "neutral"
+                        : (item().copy_failures?.length ?? 0) > 0 ? "warning" : "success"}
                   />
                 </View>
                 <Label variant="caption" tone="muted">{item().path}</Label>
@@ -290,6 +292,15 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                       {text("install.unmanagedCopy", {
                         copy: copy(),
                         installed: item().skill?.root_relpath ?? "",
+                      })}
+                    </Label>
+                  )}
+                </If>
+                <If when={(item().copy_failures?.length ?? 0) > 0 ? item().copy_failures ?? null : null}>
+                  {(failures) => (
+                    <Label variant="caption" tone="warning">
+                      {text("library.notice.updatedCopiesFailed", {
+                        paths: failures().map((failure) => failure.path).join(", "),
                       })}
                     </Label>
                   )}

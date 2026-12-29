@@ -282,6 +282,10 @@ pub struct SkillDetail {
 pub struct DeletedItem {
     pub id: String,
     pub display_name: String,
+    /// Set when the database row was removed but leftover files could not be
+    /// cleaned up; startup staging cleanup will retry the leftovers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

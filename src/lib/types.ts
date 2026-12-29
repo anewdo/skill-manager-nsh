@@ -157,6 +157,8 @@ export interface SkillDescription {
 export interface DeletedItem {
   id: string;
   display_name: string;
+  /** Present when the record was deleted but leftover files could not be removed. */
+  cleanup_warning?: string;
 }
 
 export interface BatchItemFailure {
@@ -363,6 +365,16 @@ export interface LocalDiscovery {
 
 export type ImportStatus = "added" | "existing" | "updated" | "failed" | "cancelled";
 
+export interface CopySyncFailure {
+  path: string;
+  message: string;
+}
+
+export interface UpdateOutcome {
+  skill: InstalledSkill;
+  copy_failures: CopySyncFailure[];
+}
+
 export interface LocalImportItem {
   candidate_id: string;
   name: string;
@@ -371,6 +383,7 @@ export interface LocalImportItem {
   skill: InstalledSkill | null;
   error: AppError | null;
   unmanaged_copy?: string | null;
+  copy_failures?: CopySyncFailure[];
 }
 
 export interface LocalImportReport {
@@ -400,6 +413,7 @@ export interface CommitOutcome {
   reused: boolean;
   updated: boolean;
   unmanaged_copy: string | null;
+  copy_failures: CopySyncFailure[];
 }
 
 export interface StagedSkill {

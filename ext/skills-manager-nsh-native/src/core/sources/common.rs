@@ -19,6 +19,9 @@ pub struct DownloadedSkill {
     pub revision: Option<String>,
     pub digest: Option<String>,
     pub git_identity: Option<github::common::GitIdentity>,
+    /// Baseline hash of the raw source directory captured before local staging
+    /// (including `.git`), compared against the source again at takeover commit.
+    pub source_baseline: Option<String>,
 }
 
 /// Bytes or entries transferred so far and, when the transport knows it, the
@@ -107,6 +110,7 @@ impl DownloadedSkill {
             revision,
             digest,
             git_identity: None,
+            source_baseline: None,
         })
     }
 }

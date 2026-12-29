@@ -888,7 +888,7 @@ fn remove_copy(
 }
 
 /// A deployed copy the app could not bring up to date.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CopySyncFailure {
     pub path: String,
     pub message: String,

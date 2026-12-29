@@ -182,6 +182,14 @@ export function createImportController(store: AppStore) {
       summarizeImport(report, text),
     );
     for (const item of report.items) {
+      if (item.copy_failures && item.copy_failures.length > 0 && item.skill) {
+        store.notify(
+          "warning",
+          text("library.notice.updatedCopiesFailed", {
+            paths: item.copy_failures.map((failure) => failure.path).join(", "),
+          }),
+        );
+      }
       if (item.unmanaged_copy && item.skill) {
         store.notify(
           "info",

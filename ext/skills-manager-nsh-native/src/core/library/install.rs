@@ -17,7 +17,9 @@ use crate::core::central_repo::CentralRepo;
 use crate::core::content_identity::{content_hash, files_identical};
 use crate::core::deploy::baseline;
 use crate::core::deploy::common::{BACKUP_PREFIX, STAGING_PREFIX};
-use crate::core::deploy::service as deploy_service;
+use crate::core::deploy::service::{
+    self as deploy_service, CopySyncFailure, ensure_copies_unmodified, refresh_copies,
+};
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{
     DeployMode, DeployScope, DeploymentRecord, InstalledSkill, LocalState, OperationProgress,
@@ -45,18 +47,33 @@ pub struct CommitOutcome {
     pub reused: bool,
     pub updated: bool,
     pub unmanaged_copy: Option<String>,
+    pub copy_failures: Vec<CopySyncFailure>,
 }
 
-/// Canonicalizes an install source and clears a stale lineage whose files are gone,
-/// rejecting a duplicate before any download starts.
+/// Canonicalizes an install source and rejects live duplicates before any
+/// download starts. Read-only: stale records are cleared at commit time.
 pub(crate) fn validate_install_source(
     repo: &CentralRepo,
     store: &Store,
     source: SkillSource,
     context: &OperationContext,
 ) -> Result<SkillSource> {
+    context.check_cancelled()?;
     let source = canonical_source(source)?;
-    clear_missing_lineage(repo, store, &source, context)?;
+    if let Some(skill) = store.skill_by_source(&source.source_key)? {
+        let path = repo.skill_path(&skill.root_relpath)?;
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                return Err(AppError::new(
+                    ErrorCode::Conflict,
+                    "this source is already installed; use update instead",
+                )
+                .with_details(serde_json::json!({ "skillId": skill.id })));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
     Ok(source)
 }
 
@@ -154,15 +171,14 @@ pub(crate) fn commit_prepared(
             && files_identical(&downloaded.skill_root, &library_path)?;
         if identical {
             context.check_cancelled()?;
-            let failures = deploy_service::overwrite_copies(store, repo, existing_skill, context)?;
-            if !failures.is_empty() {
-                return Err(super::update::copy_sync_error(&failures));
-            }
+            ensure_copies_unmodified(store, &existing_skill.id)?;
+            let copy_failures = refresh_copies(store, repo, existing_skill, context)?;
             return Ok(CommitOutcome {
                 skill: existing_skill.clone(),
                 reused: true,
                 updated: false,
                 unmanaged_copy: None,
+                copy_failures,
             });
         }
         return update_local_skill(LocalReimport {
@@ -192,6 +208,7 @@ pub(crate) fn commit_prepared(
             reused: true,
             updated: false,
             unmanaged_copy: None,
+            copy_failures: Vec::new(),
         });
     }
     let (unmanaged_copy, occupied) = inspect_library_roots(repo, &existing, &skill_name)?;
@@ -263,6 +280,7 @@ pub(crate) fn commit_prepared(
         reused: false,
         updated: false,
         unmanaged_copy,
+        copy_failures: Vec::new(),
     })
 }
 
@@ -289,6 +307,7 @@ fn update_local_skill(reimport: LocalReimport<'_>) -> Result<CommitOutcome> {
         commit_progress,
     } = reimport;
     context.check_cancelled()?;
+    ensure_copies_unmodified(store, &existing.id)?;
     context.progress(commit_progress)?;
     let target = repo.skill_path(&existing.root_relpath)?;
     let created_parents = create_parent_directories(&target)?;
@@ -371,17 +390,14 @@ fn update_local_skill(reimport: LocalReimport<'_>) -> Result<CommitOutcome> {
         ..existing.clone()
     };
     context.library_changed();
-    let failures = deploy_service::overwrite_copies(store, repo, &skill, context)?;
-    if failures.is_empty() {
-        Ok(CommitOutcome {
-            skill,
-            reused: false,
-            updated: true,
-            unmanaged_copy: None,
-        })
-    } else {
-        Err(super::update::copy_sync_error(&failures))
-    }
+    let copy_failures = refresh_copies(store, repo, &skill, context)?;
+    Ok(CommitOutcome {
+        skill,
+        reused: false,
+        updated: true,
+        unmanaged_copy: None,
+        copy_failures,
+    })
 }
 
 /// Reports the first unmanaged same-named library directory and every occupied
@@ -436,14 +452,15 @@ fn is_skill_name_variant(candidate: &str, skill_name: &str) -> bool {
 }
 
 /// A recorded lineage whose files disappeared is reinstalled from scratch: the
-/// stale record is dropped first, otherwise installing it again would be
-/// rejected as a duplicate source.
+/// stale record is dropped inside one database transaction before the new
+/// insert, and only while the write lock and an uncancelled commit are active.
 fn clear_missing_lineage(
     repo: &CentralRepo,
     store: &Store,
     source: &SkillSource,
     context: &OperationContext,
 ) -> Result<()> {
+    context.check_cancelled()?;
     let Some(skill) = store.skill_by_source(&source.source_key)? else {
         return Ok(());
     };
@@ -462,7 +479,14 @@ fn clear_missing_lineage(
     if store.skill_is_deployed(&skill.id)? {
         return Err(deployed_error(&skill.id, &skill.display_name));
     }
-    store.delete_skill_record(&skill.id)?;
+    context.check_cancelled()?;
+    if !store.delete_stale_skill_record(&skill.id, skill.updated_at)? {
+        return Err(AppError::new(
+            ErrorCode::Conflict,
+            "skill record changed while installing; retry",
+        )
+        .with_details(serde_json::json!({ "skillId": skill.id })));
+    }
     context.library_changed();
     Ok(())
 }
@@ -630,16 +654,19 @@ pub(crate) fn commit_takeover(
             "the source directory is not a real directory",
         ));
     }
-    let snapshot_hash = baseline::compute(&downloaded.skill_root).map_err(|error| {
+    baseline::compute(&downloaded.skill_root).map_err(|error| {
         takeover_source_changed(origin, &format!("the staged skill is unreadable: {error}"))
     })?;
-    let current_hash = baseline::compute(&source_root).map_err(|error| {
+    // Compare the raw source directory baseline captured at staging time with
+    // the source directory right now, so `.git` or other skipped entries never
+    // cause a false mismatch against the filtered staged tree.
+    let source_baseline = baseline::compute(&source_root).map_err(|error| {
         takeover_source_changed(
             origin,
             &format!("the source directory cannot be checked: {error}"),
         )
     })?;
-    if snapshot_hash != current_hash {
+    if downloaded.source_baseline.as_deref() != Some(source_baseline.as_str()) {
         return Err(takeover_source_changed(
             origin,
             "the source directory changed; rescan and select again",
@@ -725,7 +752,7 @@ pub(crate) fn commit_takeover(
         dir_name: dir_name.to_owned(),
         dir_key,
         mode: DeployMode::Copy,
-        deployed_hash: Some(snapshot_hash),
+        deployed_hash: Some(source_baseline),
     };
     let verification = if plan.inserts_record() {
         GitVerification::from_download(
@@ -769,5 +796,6 @@ pub(crate) fn commit_takeover(
         reused,
         updated: false,
         unmanaged_copy,
+        copy_failures: Vec::new(),
     })
 }

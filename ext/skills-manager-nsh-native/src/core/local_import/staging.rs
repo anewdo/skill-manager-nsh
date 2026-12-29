@@ -8,6 +8,7 @@ use super::common::{
     MAX_ENTRIES, MAX_SKILL_BYTES, check_ancestors, check_file_type, include_entry, open_regular,
     read_metadata,
 };
+use crate::core::deploy::baseline;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::metadata::{SkillCandidate, SkillMetadata, relative_path};
 use crate::core::skill_path::safe_relative_path;
@@ -34,6 +35,7 @@ pub(crate) fn stage_skill(
             "candidate contains the application's staging directory",
         ));
     }
+    let source_baseline = baseline::compute(source_root)?;
     let temp = tempfile::Builder::new()
         .prefix("local-import-")
         .tempdir_in(staging_dir)?;
@@ -93,8 +95,15 @@ pub(crate) fn stage_skill(
         )
         .with_details(serde_json::json!({ "path": source_root.display().to_string(), "rescanRequired": true })));
     }
+    if baseline::compute(source_root)? != source_baseline {
+        return Err(AppError::new(
+            ErrorCode::Conflict,
+            "candidate files changed while staging; rescan and select again",
+        )
+        .with_details(serde_json::json!({ "path": source_root.display().to_string(), "rescanRequired": true })));
+    }
     let base = temp.path().to_path_buf();
-    DownloadedSkill::from_candidate(
+    let mut downloaded = DownloadedSkill::from_candidate(
         temp,
         &base,
         SkillCandidate {
@@ -104,5 +113,7 @@ pub(crate) fn stage_skill(
         },
         None,
         None,
-    )
+    )?;
+    downloaded.source_baseline = Some(source_baseline);
+    Ok(downloaded)
 }

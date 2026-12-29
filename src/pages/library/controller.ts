@@ -12,6 +12,7 @@ import type {
   OperationSnapshot,
   SkillDetail,
   UpdateConflictPolicy,
+  UpdateOutcome,
 } from "../../lib/types";
 import type { AppStore } from "../../store";
 import {
@@ -373,20 +374,6 @@ export function createLibraryController(store: AppStore) {
     return typeof id === "string" ? skillById(skills(), id) : null;
   }
 
-  /** An update that committed but left deployed copies behind. */
-  function isCopySyncFailure(error: AppError): boolean {
-    return (
-      typeof error.details === "object" &&
-      error.details !== null &&
-      (error.details as { reason?: unknown }).reason === "copy_sync_failed"
-    );
-  }
-
-  function copySyncPaths(error: AppError): string[] {
-    const paths = (error.details as { paths?: unknown } | null)?.paths;
-    return Array.isArray(paths) ? paths.filter((path): path is string => typeof path === "string") : [];
-  }
-
   function report(snapshot: OperationSnapshot, singleCheckName?: string): void {
     if (snapshot.state === "cancelled") {
       store.notify("info", text("common.cancelled"));
@@ -398,13 +385,6 @@ export function createLibraryController(store: AppStore) {
         return;
       }
       const error = toAppError(snapshot.error);
-      if (isCopySyncFailure(error)) {
-        store.notify(
-          "warning",
-          text("library.notice.updatedCopiesFailed", { paths: copySyncPaths(error).join(", ") }),
-        );
-        return;
-      }
       const target = locallyModifiedSkill(error);
       if (target === null) {
         fail(error);
@@ -462,6 +442,16 @@ export function createLibraryController(store: AppStore) {
         clearSelection();
         selecting.set(false);
         if (failures.length === 0) {
+          const cleanupDetails = (result?.deleted ?? [])
+            .map((item) => item.cleanup_warning)
+            .filter((warning): warning is string => warning !== undefined && warning.length > 0);
+          if (cleanupDetails.length > 0) {
+            store.notify(
+              "warning",
+              text("library.notice.deleteCleanupWarning", { detail: cleanupDetails.join("; ") }),
+            );
+            return;
+          }
           store.notify("success", text("library.notice.deleteDone", { count: deleted }));
           return;
         }
@@ -481,8 +471,18 @@ export function createLibraryController(store: AppStore) {
         return;
       }
       case "apply_update": {
-        const result = snapshot.result as InstalledSkill | null;
-        store.notify("success", text("library.notice.updated", { name: result?.display_name ?? "" }));
+        const result = snapshot.result as UpdateOutcome | null;
+        const copyFailures = result?.copy_failures ?? [];
+        if (copyFailures.length > 0) {
+          store.notify(
+            "warning",
+            text("library.notice.updatedCopiesFailed", {
+              paths: copyFailures.map((failure) => failure.path).join(", "),
+            }),
+          );
+          return;
+        }
+        store.notify("success", text("library.notice.updated", { name: result?.skill.display_name ?? "" }));
         return;
       }
       default:

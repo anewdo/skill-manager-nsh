@@ -95,6 +95,37 @@ impl CentralRepo {
     pub fn staging_path(&self, relative: &str) -> Result<PathBuf> {
         resolve_within(&self.staging_dir(), relative)
     }
+
+    /// Removes leftover staging entries at startup, before any operation task
+    /// can hold a staged artifact or backup there. Returns how many entries
+    /// were removed; individual entries that fail to delete are left for the
+    /// next startup.
+    pub fn sweep_staging_orphans(&self) -> Result<usize> {
+        let entries = match fs::read_dir(self.staging_dir()) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        let mut removed = 0;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let result = if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                fs::remove_file(&path)
+            } else {
+                fs::remove_dir_all(&path)
+            };
+            if result.is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
 }
 
 pub fn resolve_within(base: &Path, relative: &str) -> Result<PathBuf> {
@@ -191,6 +222,23 @@ mod tests {
         let temp = TempDir::new();
         let path = resolve_within(temp.path(), "@owner/repo/skill").unwrap();
         assert_eq!(path, temp.path().join("@owner/repo/skill"));
+    }
+
+    #[test]
+    fn staging_orphan_sweep_removes_only_staging_children() {
+        let temp = TempDir::new();
+        let repo = CentralRepo::new(temp.path().join("repo"));
+        assert_eq!(repo.sweep_staging_orphans().unwrap(), 0);
+        repo.ensure().unwrap();
+        fs::create_dir_all(repo.staging_path("delete-1").unwrap().join("skill")).unwrap();
+        fs::create_dir_all(repo.staging_path("local-import-1").unwrap()).unwrap();
+        fs::write(repo.staging_path("stray-file").unwrap(), b"tmp").unwrap();
+        let library_file = repo.skills_root().join("keep.txt");
+        fs::write(&library_file, b"keep").unwrap();
+
+        assert_eq!(repo.sweep_staging_orphans().unwrap(), 3);
+        assert_eq!(fs::read_dir(repo.staging_dir()).unwrap().count(), 0);
+        assert!(library_file.is_file());
     }
 
     #[cfg(unix)]

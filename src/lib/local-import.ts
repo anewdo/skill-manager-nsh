@@ -7,6 +7,7 @@ import {
   agentCandidateIdentity,
   agentCandidatePath,
   agentSourceId,
+  beginRescan,
   emptyLocalState,
   folderCandidateIdentity,
   folderCandidatePath,
@@ -15,6 +16,7 @@ import {
   insertSource,
   joinRelative,
   localCandidateId,
+  localImportItemFromOutcome,
   localSnapshot,
   localSourceId,
   makeOrigin,
@@ -34,7 +36,6 @@ import type {
   AppError,
   ExtractedArchive,
   LocalDiscovery,
-  LocalImportItem,
   LocalImportReport,
   OperationContext,
   StagedSkill,
@@ -252,6 +253,11 @@ export function createLocalImportSession(): LocalImportSession {
       return failedSource(id, root, "agent", root, toAppError(error));
     }
     const info = scan.root;
+    if (info.error !== null) {
+      // lstat itself failed (e.g. permission denied); never swallow it as a
+      // missing root.
+      return failedSource(id, root, "agent", root, appError("IO", info.error));
+    }
     if (!info.target_exists) {
       if (info.target_error !== null) {
         return failedSource(id, root, "agent", root, appError("IO", info.target_error));
@@ -408,15 +414,12 @@ export function createLocalImportSession(): LocalImportSession {
     const folderPaths = state.sources
       .filter((source) => source.kind === "folder")
       .map((source) => source.path);
-    const removed: LocalCandidateRecord[] = [];
-    for (const existing of state.sources) {
-      removed.push(...existing.candidates);
-    }
-    state.sources = [];
-    await releaseUnused(removed.map((record) => record.archiveId));
+    // ZIP sources stay in state.sources so their extracted handles stay alive;
+    // release only once after all replacements are merged.
+    const removed = beginRescan(state);
     for (const path of folderPaths) {
       const source = await discoverFolder(path);
-      state.sources.push(source);
+      removed.push(...insertSource(state, source));
     }
     try {
       const agents = await resolvedAgents();
@@ -533,16 +536,7 @@ export function createLocalImportSession(): LocalImportSession {
                   context.onEvent,
                 ),
           );
-          const status = outcome.reused ? "existing" : outcome.updated ? "updated" : "added";
-          const item: LocalImportItem = {
-            candidate_id: candidate.id,
-            name: candidate.name,
-            path: candidate.path,
-            status,
-            skill: outcome.skill,
-            error: null,
-            unmanaged_copy: outcome.unmanaged_copy,
-          };
+          const item = localImportItemFromOutcome(candidate, outcome);
           report.items.push(item);
           const removed = forgetCandidates(state, new Set([candidate.id]));
           await releaseUnused(removed.map((entry) => entry.archiveId));

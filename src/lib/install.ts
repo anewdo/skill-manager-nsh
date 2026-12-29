@@ -7,8 +7,12 @@ export async function installFromSource(
   source: SkillSource,
   context: OperationContext,
 ): Promise<InstallResult> {
-  const validatedSource = await context.runWithWriteLock(() =>
-    api.validateInstallSource(source, context.id, context.onEvent),
+  // Validation is read-only; lineage conflicts and stale cleanup are checked
+  // again inside the write-locked commit.
+  const validatedSource = await api.validateInstallSource(
+    source,
+    context.id,
+    context.onEvent,
   );
   emitProgress(context, {
     phase: "downloading",
