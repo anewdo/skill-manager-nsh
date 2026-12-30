@@ -86,6 +86,7 @@ pub(super) fn add_existing(
         installed_revision: Some("b".repeat(40)),
         remote_revision: None,
         baseline_hash: Some(hash.clone()),
+        protection_hash: Some(hash.clone()),
         current_hash: Some(hash),
         local_state: LocalState::Clean,
         update_state: UpdateState::Unknown,

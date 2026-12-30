@@ -2,12 +2,14 @@ use std::path::Path;
 
 use nsh_core::prelude::*;
 
-use crate::api::native::{app_state, run_short_blocking};
+use crate::api::native::{app_state, js_error, run_short_blocking, run_task};
 use crate::api::store::AgentRecordView;
 use crate::core::agents::{config, paths, registry};
 use crate::core::deploy;
 use crate::core::deploy::common::PendingInspection;
+use crate::core::deploy::service::DeploymentScope;
 use crate::core::deploy::service::ReleaseFailure;
+use crate::core::operations::OperationEvent;
 
 /// Agent adapter metadata, inspection and configuration primitives.
 #[module]
@@ -44,6 +46,34 @@ pub struct AgentDeleteResult {
 
 #[module]
 impl AgentsNative {
+    /// Clears one dangling direct-child link in the Agent's current Skills directory.
+    pub async fn clear_dangling_link(
+        agent_key: String,
+        scope: DeploymentScope,
+        expected_root: String,
+        dir_name: String,
+        task_id: String,
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<Option<String>, JsError> {
+        let state = app_state().map_err(js_error)?;
+        run_task(task_id, on_event, move |context| {
+            let home = paths::home_directory()?;
+            deploy::cleanup::clear_dangling_link(
+                &state.store,
+                &state.repo,
+                &home,
+                deploy::cleanup::ClearDanglingRequest {
+                    agent_key: &agent_key,
+                    scope,
+                    expected_root: Path::new(&expected_root),
+                    dir_name: &dir_name,
+                },
+                &context,
+            )
+        })
+        .await
+    }
+
     /// Returns the built-in Agent adapter table.
     pub fn adapters() -> Vec<AgentAdapter> {
         registry::FIRST_BATCH

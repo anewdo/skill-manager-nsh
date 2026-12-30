@@ -16,8 +16,7 @@ pub(crate) fn progress(phase: &str, cancellable: bool) -> OperationProgress {
     }
 }
 
-/// Rename, and replacing the lineage of a Skill whose files disappeared, stay
-/// closed while the Skill is deployed anywhere.
+/// Deployed Skills must be retracted before renaming.
 pub(super) fn deployed_error(skill_id: &str, display_name: &str) -> AppError {
     AppError::new(
         ErrorCode::Conflict,
@@ -79,6 +78,17 @@ pub(super) fn last_component(relative: &str) -> &str {
 
 pub(super) fn skill_not_found() -> AppError {
     AppError::new(ErrorCode::NotFound, "skill was not found")
+}
+
+pub(super) fn missing_library_error(skill: &InstalledSkill) -> AppError {
+    AppError::new(
+        ErrorCode::NotFound,
+        "library directory is missing; delete the record in Library before reinstalling or importing",
+    )
+    .with_details(serde_json::json!({
+        "reason": "library_missing",
+        "skillId": skill.id,
+    }))
 }
 
 pub(super) fn local_modified_error(skill: &InstalledSkill, message: &str) -> AppError {

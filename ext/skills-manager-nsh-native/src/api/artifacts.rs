@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use nsh_core::element::Instance;
@@ -90,7 +91,7 @@ impl StagedSkill {
             .and_then(|downloaded| downloaded.digest.clone())
     }
 
-    /// Canonical source for downloads that were fetched from a remote lineage.
+    /// Source bound when the skill was staged or downloaded.
     #[getter]
     pub fn source(&self) -> Option<SkillSource> {
         self.source.clone()
@@ -120,6 +121,28 @@ impl RepositorySnapshot {
 
     pub(crate) fn core(&self) -> Arc<CoreRepositorySnapshot> {
         Arc::clone(&self.inner)
+    }
+
+    pub(crate) fn sources_for_roots(&self, roots: &[String]) -> Result<Vec<SkillSource>> {
+        let sources: BTreeMap<_, _> = self
+            .candidates
+            .iter()
+            .filter_map(|candidate| {
+                candidate
+                    .source
+                    .as_ref()
+                    .map(|source| (candidate.path.as_str(), source))
+            })
+            .collect();
+        roots
+            .iter()
+            .map(|root| {
+                let source = sources
+                    .get(root.as_str())
+                    .ok_or_else(|| AppError::invalid_input("URL root has no discovered source"))?;
+                Ok((*source).clone())
+            })
+            .collect()
     }
 }
 
@@ -283,7 +306,8 @@ mod tests {
         let staging = outer.path().join("staging");
         fs::create_dir(&staging).unwrap();
         let expected = parse_skill_md(&source).unwrap();
-        let downloaded = stage_skill(&staging, &source, &expected, &test_context(false)).unwrap();
+        let downloaded =
+            stage_skill(&staging, &source, &expected, None, &test_context(false)).unwrap();
         let temp_parent = downloaded.skill_root.parent().unwrap().to_path_buf();
         assert!(temp_parent.is_dir());
 
@@ -310,10 +334,22 @@ mod tests {
         let store = Store::open(&repo).unwrap();
         let staging = repo.staging_dir();
         let expected = parse_skill_md(&source).unwrap();
-        let downloaded = stage_skill(&staging, &source, &expected, &test_context(false)).unwrap();
+        let record_source = SkillSource::folder(&source);
+        let downloaded = stage_skill(
+            &staging,
+            &source,
+            &expected,
+            Some(&record_source),
+            &test_context(false),
+        )
+        .unwrap();
+        assert!(downloaded.source_baseline.is_none());
         let temp_parent = downloaded.skill_root.parent().unwrap().to_path_buf();
 
-        let instance = Instance::new(StagedSkill::from_downloaded(downloaded, None));
+        let instance = Instance::new(StagedSkill::from_downloaded(
+            downloaded,
+            Some(record_source.clone()),
+        ));
         let taken = instance
             .with_mut(StagedSkill::take_downloaded)
             .expect("first take succeeds");
@@ -321,7 +357,7 @@ mod tests {
             &repo,
             &store,
             taken.as_ref(),
-            None,
+            instance.with(StagedSkill::source),
             None,
             &test_context(false),
             common::progress("installing", false),
@@ -331,6 +367,10 @@ mod tests {
 
         assert!(!temp_parent.exists());
         assert_eq!(store.list_skills().unwrap().len(), 1);
+        assert_eq!(
+            outcome.skill.source.unwrap().source_key,
+            record_source.source_key
+        );
         assert!(
             repo.skill_path(&outcome.skill.root_relpath)
                 .unwrap()

@@ -89,6 +89,7 @@ fn add_skill(env: &Env, id: &str, name: &str) -> InstalledSkill {
         installed_revision: None,
         remote_revision: None,
         baseline_hash: Some(hash.clone()),
+        protection_hash: Some(hash.clone()),
         current_hash: Some(hash),
         local_state: LocalState::Clean,
         update_state: UpdateState::Unknown,
@@ -433,6 +434,52 @@ fn project_skills_root_matching_global_is_refused() {
 }
 
 #[test]
+fn shared_project_root_checks_all_global_agents_regardless_of_entry_or_visibility() {
+    let env = env(DeployMode::Copy);
+    let skill = add_skill(&env, "one", "demo");
+    let home = paths::display(&env.home);
+    for hidden in ["trae", "trae_cn"] {
+        let mut settings = env.store.settings().unwrap();
+        settings.hidden_agents = vec![hidden.to_owned()];
+        env.store.save_settings(&settings).unwrap();
+        for agent in ["trae_cn", "trae"] {
+            let before = env.store.deploy_targets().unwrap();
+            let error = deploy_project_for(&env, agent, &skill.id, true, &home).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidPath);
+            assert_eq!(error.details.as_ref().unwrap()["reason"], "overlaps_global");
+            assert_eq!(env.store.deploy_targets().unwrap(), before);
+            assert!(!env.home.join(".trae/skills/demo").exists());
+        }
+    }
+    let project = env._temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let shared = project.join(".trae/skills");
+    env.store
+        .insert_agent(&AgentRecord {
+            key: "hidden_custom".to_owned(),
+            display_name: "Hidden".to_owned(),
+            global_skills_path: paths::display(&shared),
+            project_skills_path: None,
+        })
+        .unwrap();
+    let mut settings = env.store.settings().unwrap();
+    settings.hidden_agents = vec!["hidden_custom".to_owned()];
+    env.store.save_settings(&settings).unwrap();
+    for agent in ["trae", "trae_cn"] {
+        let error = deploy_project_for(&env, agent, &skill.id, true, &paths::display(&project))
+            .unwrap_err();
+        assert_eq!(error.details.as_ref().unwrap()["reason"], "overlaps_global");
+    }
+    assert!(!shared.exists());
+    assert!(
+        env.store
+            .deployment_records_for_skill(&skill.id)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn reusing_a_root_in_another_scope_is_refused() {
     let env = project_env(DeployMode::Link);
     let project = env._temp.path().join("project");
@@ -621,6 +668,163 @@ fn adding_a_link_deploys_and_retracting_removes_only_the_link() {
     assert!(env.store.pending_deployments().unwrap().is_empty());
 }
 
+fn clear_dangling(env: &Env, name: &str) -> crate::core::error::Result<Option<String>> {
+    super::cleanup::clear_dangling_link(
+        &env.store,
+        &env.repo,
+        &env.home,
+        super::cleanup::ClearDanglingRequest {
+            agent_key: &env.agent,
+            scope: service::DeploymentScope::Global,
+            expected_root: &env.root,
+            dir_name: name,
+        },
+        &operations::test_context(false),
+    )
+}
+
+#[test]
+fn explicit_dangling_cleanup_keeps_other_entries_and_does_not_enable_automatic_overwrite() {
+    let env = env(DeployMode::Link);
+    let skill = add_skill(&env, "one", "broken");
+    fs::create_dir_all(&env.root).unwrap();
+    let target = env._temp.path().join("external");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("keep.txt"), b"external").unwrap();
+    let broken = env.root.join("broken");
+    super::link::create(&target, &broken).unwrap();
+    let moved = env._temp.path().join("moved");
+    fs::rename(&target, &moved).unwrap();
+    super::link::create(&moved, &env.root.join("valid")).unwrap();
+    fs::write(env.root.join("file.txt"), b"file").unwrap();
+    fs::create_dir(env.root.join("directory")).unwrap();
+    assert_eq!(
+        deploy(&env, &skill.id, true).unwrap_err().details.unwrap()["reason"],
+        "dangling_link"
+    );
+    assert!(clear_dangling(&env, "broken").unwrap().is_none());
+    assert!(fs::symlink_metadata(&broken).is_err());
+    for name in ["valid", "file.txt", "directory", "missing"] {
+        assert_eq!(
+            clear_dangling(&env, name).unwrap_err().details.unwrap()["reason"],
+            "link_not_dangling"
+        );
+    }
+    assert!(env.root.join("valid/keep.txt").is_file());
+    assert_eq!(fs::read(moved.join("keep.txt")).unwrap(), b"external");
+    assert_eq!(fs::read(env.root.join("file.txt")).unwrap(), b"file");
+    assert!(env.root.join("directory").is_dir());
+    deploy(&env, &skill.id, true).unwrap();
+    assert!(deployment_record(&env, &skill.id).is_some());
+}
+
+#[test]
+fn dangling_cleanup_rechecks_restored_links_scope_and_direct_child_ownership() {
+    let env = env(DeployMode::Link);
+    fs::create_dir_all(&env.root).unwrap();
+    let target = env._temp.path().join("external");
+    fs::create_dir(&target).unwrap();
+    let broken = env.root.join("broken");
+    super::link::create(&target, &broken).unwrap();
+    let moved = env._temp.path().join("moved");
+    fs::rename(&target, &moved).unwrap();
+    fs::rename(&moved, &target).unwrap();
+    assert_eq!(
+        clear_dangling(&env, "broken").unwrap_err().details.unwrap()["reason"],
+        "link_not_dangling"
+    );
+    for name in [
+        "",
+        ".",
+        "..",
+        "../broken",
+        "folder/broken",
+        "folder\\broken",
+        "C:\\broken",
+        "/broken",
+    ] {
+        assert_eq!(
+            clear_dangling(&env, name).unwrap_err().code,
+            ErrorCode::UnsafePath
+        );
+    }
+    let other_root = env._temp.path().join("new-skills");
+    env.store
+        .update_agent(&AgentRecord {
+            key: env.agent.clone(),
+            display_name: "Test Agent".to_owned(),
+            global_skills_path: paths::display(&other_root),
+            project_skills_path: None,
+        })
+        .unwrap();
+    assert_eq!(
+        clear_dangling(&env, "broken").unwrap_err().details.unwrap()["reason"],
+        "agent_root_changed"
+    );
+    assert!(is_link(&fs::symlink_metadata(&broken).unwrap()));
+}
+
+#[test]
+fn dangling_cleanup_clears_a_copy_record_only_on_explicit_request() {
+    let env = env(DeployMode::Copy);
+    let skill = add_skill(&env, "one", "demo");
+    deploy(&env, &skill.id, true).unwrap();
+    let deployed = env.root.join("demo");
+    fs::remove_dir_all(&deployed).unwrap();
+    let external = env._temp.path().join("external");
+    fs::create_dir(&external).unwrap();
+    super::link::create(&external, &deployed).unwrap();
+    fs::rename(&external, env._temp.path().join("moved")).unwrap();
+    let error = crate::core::library::manage::delete_skill(
+        &env.repo,
+        &env.store,
+        &skill.id,
+        false,
+        &operations::test_context(false),
+    )
+    .unwrap_err();
+    assert_eq!(error.details.unwrap()["reason"], "dangling_link");
+    assert!(env.store.skill(&skill.id).unwrap().is_some());
+    clear_dangling(&env, "demo").unwrap();
+    assert!(deployment_record(&env, &skill.id).is_none());
+    assert!(fs::symlink_metadata(&deployed).is_err());
+    assert!(
+        env.repo
+            .skill_path("demo")
+            .unwrap()
+            .join("SKILL.md")
+            .is_file()
+    );
+}
+
+#[test]
+fn dangling_cleanup_database_failure_restores_the_actual_external_target() {
+    let env = env(DeployMode::Link);
+    let skill = add_skill(&env, "one", "demo");
+    deploy(&env, &skill.id, true).unwrap();
+    let deployed = env.root.join("demo");
+    super::link::remove(&deployed).unwrap();
+    let external = env._temp.path().join("external");
+    fs::create_dir(&external).unwrap();
+    super::link::create(&external, &deployed).unwrap();
+    fs::rename(&external, env._temp.path().join("moved")).unwrap();
+    let actual_target = super::link::target_of(&deployed).unwrap();
+    env.store.execute_batch_for_test("CREATE TRIGGER refuse_remove BEFORE DELETE ON deployments BEGIN SELECT RAISE(ABORT, 'refused'); END;").unwrap();
+    assert_eq!(
+        clear_dangling(&env, "demo").unwrap_err().code,
+        ErrorCode::Database
+    );
+    assert_eq!(super::link::target_of(&deployed).unwrap(), actual_target);
+    assert!(deployment_record(&env, &skill.id).is_some());
+    assert!(env.store.pending_deployments().unwrap().is_empty());
+    env.store
+        .execute_batch_for_test("DROP TRIGGER refuse_remove;")
+        .unwrap();
+    clear_dangling(&env, "demo").unwrap();
+    assert!(deployment_record(&env, &skill.id).is_none());
+    assert!(fs::symlink_metadata(deployed).is_err());
+}
+
 #[test]
 fn adding_a_copy_saves_the_baseline_and_refuses_to_remove_a_changed_copy() {
     let env = env(DeployMode::Copy);
@@ -658,6 +862,58 @@ fn adding_a_copy_saves_the_baseline_and_refuses_to_remove_a_changed_copy() {
     assert!(outcome.changed);
     assert!(fs::symlink_metadata(&deployed).is_err());
     assert!(deployment_record(&env, "one").is_none());
+}
+
+#[test]
+fn resource_copy_protection_and_complete_version_refresh_survive_retry() {
+    let env = env(DeployMode::Copy);
+    let skill = add_skill(&env, "one", "demo");
+    let source = env.repo.skill_path("demo").unwrap();
+    fs::write(source.join("image.SVG"), b"first").unwrap();
+    fs::write(source.join("script.py"), b"first").unwrap();
+    deploy(&env, "one", true).unwrap();
+    let deployed = env.root.join("demo");
+    let initial = deployment_record(&env, "one").unwrap();
+    fs::write(deployed.join("image.SVG"), b"local").unwrap();
+    service::ensure_copies_unmodified(&env.store, "one").unwrap();
+    fs::rename(deployed.join("image.SVG"), deployed.join("renamed.SVG")).unwrap();
+    assert!(service::ensure_copies_unmodified(&env.store, "one").is_err());
+    fs::rename(deployed.join("renamed.SVG"), deployed.join("image.SVG")).unwrap();
+    fs::write(deployed.join("image.SVG"), b"larger").unwrap();
+    assert!(service::ensure_copies_unmodified(&env.store, "one").is_err());
+    fs::write(deployed.join("image.SVG"), b"local").unwrap();
+    fs::write(deployed.join("script.py"), b"other").unwrap();
+    assert!(service::ensure_copies_unmodified(&env.store, "one").is_err());
+    fs::write(deployed.join("script.py"), b"first").unwrap();
+    fs::write(source.join("image.SVG"), b"newer").unwrap();
+    env.store.execute_batch_for_test("CREATE TRIGGER refuse_copy BEFORE UPDATE ON deployments BEGIN SELECT RAISE(ABORT, 'refused'); END;").unwrap();
+    let context = operations::test_context(false);
+    assert_eq!(
+        service::refresh_copies(&env.store, &env.repo, &skill, &context)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(fs::read(deployed.join("image.SVG")).unwrap(), b"local");
+    assert_eq!(deployment_record(&env, "one").unwrap(), initial);
+    env.store
+        .execute_batch_for_test("DROP TRIGGER refuse_copy;")
+        .unwrap();
+    assert!(
+        service::refresh_copies(&env.store, &env.repo, &skill, &context)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fs::read(deployed.join("image.SVG")).unwrap(), b"newer");
+    let refreshed = deployment_record(&env, "one").unwrap();
+    assert_eq!(initial.deployed_hash, refreshed.deployed_hash);
+    assert_ne!(
+        initial.deployed_version_hash,
+        refreshed.deployed_version_hash
+    );
+    fs::write(deployed.join("image.SVG"), b"local").unwrap();
+    deploy(&env, "one", false).unwrap();
+    assert!(!deployed.exists());
 }
 
 #[test]

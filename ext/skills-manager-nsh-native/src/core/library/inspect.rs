@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::core::central_repo::CentralRepo;
-use crate::core::content_identity::{ContentSummary, content_summary};
+use crate::core::content_identity::{ContentSummary, protection_summary};
 use crate::core::error::{AppError, Result};
 use crate::core::model::{InstalledSkill, LocalState};
 
@@ -32,8 +32,8 @@ pub(super) fn inspect_local(repo: &CentralRepo, skill: &InstalledSkill) -> Resul
         )));
     }
 
-    let summary = content_summary(&path)?;
-    let state = match skill.baseline_hash.as_deref() {
+    let summary = protection_summary(&path)?;
+    let state = match skill.protection_hash.as_deref() {
         Some(baseline) if baseline == summary.hash => LocalState::Clean,
         Some(_) => LocalState::Modified,
         None => LocalState::Unknown,

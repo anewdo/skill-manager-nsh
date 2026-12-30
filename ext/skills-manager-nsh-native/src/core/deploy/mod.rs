@@ -1,5 +1,6 @@
 pub mod authorize;
 pub mod baseline;
+pub mod cleanup;
 pub mod common;
 pub mod copy;
 pub mod link;

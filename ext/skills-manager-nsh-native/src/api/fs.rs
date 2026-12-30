@@ -64,9 +64,18 @@ impl FsNative {
     }
 
     /// Computes a directory tree's content hash, file count and total bytes.
-    pub async fn content_summary(path: String) -> std::result::Result<ContentSummary, JsError> {
-        run_short_blocking(move || crate::core::content_identity::content_summary(Path::new(&path)))
-            .await
+    pub async fn content_summary(
+        path: String,
+        purpose: String,
+    ) -> std::result::Result<ContentSummary, JsError> {
+        run_short_blocking(move || match purpose.as_str() {
+            "version" => crate::core::content_identity::content_summary(Path::new(&path)),
+            "protection" => crate::core::content_identity::protection_summary(Path::new(&path)),
+            _ => Err(crate::core::error::AppError::invalid_input(
+                "unsupported content summary purpose",
+            )),
+        })
+        .await
     }
 
     /// Resolves a local import input into a canonical folder or ZIP file path.
@@ -146,18 +155,25 @@ impl FsNative {
     pub async fn stage_skill(
         source_root: String,
         metadata: SkillMetadata,
+        source: Option<crate::core::model::SkillSource>,
         task_id: String,
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<StagedSkill, JsError> {
         let state = app_state().map_err(js_error)?;
         run_task(task_id, on_event, move |context| {
+            if source.as_ref().is_some_and(|source| source.is_remote()) {
+                return Err(AppError::invalid_input(
+                    "local staging requires a folder or ZIP source",
+                ));
+            }
             let downloaded = stage_skill(
                 &state.repo.staging_dir(),
                 Path::new(&source_root),
                 &metadata,
+                source.as_ref(),
                 &context,
             )?;
-            Ok(StagedSkill::from_downloaded(downloaded, None))
+            Ok(StagedSkill::from_downloaded(downloaded, source))
         })
         .await
     }

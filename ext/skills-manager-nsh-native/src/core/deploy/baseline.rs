@@ -5,15 +5,26 @@ use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
 use crate::core::agents::common::is_link;
+use crate::core::content_identity::is_resource;
 use crate::core::error::{AppError, ErrorCode, Result};
 
 /// The digest a deployed copy is allowed to be removed or replaced against.
 ///
-/// Every entry of the directory counts, whatever its name: empty folders,
-/// hidden files and files a skill's ignore rules would skip. A newline change
-/// is a change too; the library's text identity does not apply here. Links and
-/// special files cannot be baseline content, so meeting one refuses the tree.
+/// 包含空目录、隐藏文件与 Skill 忽略规则跳过的文件。资源核对路径和大小，
+/// 其他文件按原始字节核对。拒绝链接与特殊文件。
 pub fn compute(root: &Path) -> Result<String> {
+    Ok(summarize(root, false)?.0)
+}
+
+pub fn full(root: &Path) -> Result<String> {
+    Ok(summarize(root, true)?.1)
+}
+
+pub fn compute_both(root: &Path) -> Result<(String, String)> {
+    summarize(root, true)
+}
+
+fn summarize(root: &Path, full: bool) -> Result<(String, String)> {
     let metadata = fs::symlink_metadata(root)?;
     if is_link(&metadata) || !metadata.is_dir() {
         return Err(AppError::unsafe_path(format!(
@@ -48,21 +59,49 @@ pub fn compute(root: &Path) -> Result<String> {
             relative_path(root, entry.path())?,
             type_tag,
             entry.path().to_path_buf(),
+            metadata.len(),
         ));
     }
     entries.sort_by(|left, right| left.0.cmp(&right.0));
 
     let mut hasher = Sha256::new();
-    for (relative, type_tag, path) in entries {
+    let mut version = Sha256::new();
+    for (relative, type_tag, path, size) in entries {
         hasher.update([type_tag]);
         write_frame(&mut hasher, relative.as_bytes());
+        if full {
+            version.update([type_tag]);
+            write_frame(&mut version, relative.as_bytes());
+        }
         if type_tag == b'f' {
+            // 副本撤回与刷新沿用库内资源规则，减少大量小文件的打开开销。
+            // 同路径、同大小资源的修改有意不识别；接管源检查和同步版本仍完整读取。
+            let resource = is_resource(&path);
+            if resource {
+                hasher.update(size.to_le_bytes());
+                if !full {
+                    continue;
+                }
+            }
             let content = fs::read(&path)?;
-            hasher.update((content.len() as u64).to_le_bytes());
-            hasher.update(&content);
+            if !resource {
+                hasher.update((content.len() as u64).to_le_bytes());
+                hasher.update(&content);
+            }
+            if full {
+                version.update((content.len() as u64).to_le_bytes());
+                version.update(&content);
+            }
         }
     }
-    Ok(hex::encode(hasher.finalize()))
+    Ok((
+        hex::encode(hasher.finalize()),
+        if full {
+            hex::encode(version.finalize())
+        } else {
+            String::new()
+        },
+    ))
 }
 
 pub fn matches(root: &Path, expected: &str) -> Result<bool> {

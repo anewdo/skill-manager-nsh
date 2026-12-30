@@ -157,8 +157,10 @@ pub struct DeploymentRecord {
     pub dir_name: String,
     pub dir_key: String,
     pub mode: DeployMode,
-    /// The full-tree digest of a copy deployment; null for a link.
+    /// 副本修改保护摘要：资源核对路径和大小，其余文件核对原始字节；链接为空。
     pub deployed_hash: Option<String>,
+    /// 上次成功发布副本的完整原始内容版本，用于判断是否需要同步。
+    pub deployed_version_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,7 +246,7 @@ pub struct SkillSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[prop(skip_none)]
     pub repository: Option<String>,
-    /// URL 来源保存完整 refs/heads 或 refs/tags；市场来源为空，跟随当前默认分支。
+    /// 非默认分支或标签保存完整引用；为空时跟随当前默认分支。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[prop(skip_none)]
     pub git_ref: Option<String>,
@@ -318,6 +320,8 @@ pub struct InstalledSkill {
     pub remote_revision: Option<String>,
     #[prop(nullable)]
     pub baseline_hash: Option<String>,
+    #[prop(nullable)]
+    pub protection_hash: Option<String>,
     #[prop(nullable)]
     pub current_hash: Option<String>,
     pub local_state: LocalState,

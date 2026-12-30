@@ -37,6 +37,55 @@ fn apply_download(
 }
 
 #[test]
+fn same_size_resource_update_replaces_library_and_deployed_copy() {
+    let (temp, repo, store) = setup();
+    let before = add_existing(&repo, &store, "one", source("owner/repo"), "demo", "body");
+    let staged = || {
+        let download = downloaded(&repo, "demo", "body");
+        fs::write(download.skill_root.join("image.SVG"), b"first").unwrap();
+        download
+    };
+    let context = test_context(false);
+    apply_download(
+        &repo,
+        &store,
+        "one",
+        UpdateConflictPolicy::Reject,
+        staged,
+        &context,
+    )
+    .unwrap();
+    let installed = stored(&store, &before.id);
+    let root = repo.skill_path("demo").unwrap();
+    let copy = deploy_copy_to_agent(
+        &repo,
+        &store,
+        &temp.path().join("home"),
+        "one",
+        &temp.path().join("agent"),
+    );
+    fs::write(root.join("image.SVG"), b"local").unwrap();
+    fs::write(copy.join("image.SVG"), b"local").unwrap();
+    let updated = apply_download(
+        &repo,
+        &store,
+        "one",
+        UpdateConflictPolicy::Reject,
+        || {
+            let download = staged();
+            fs::write(download.skill_root.join("image.SVG"), b"newer").unwrap();
+            download
+        },
+        &context,
+    )
+    .unwrap();
+    assert_ne!(installed.baseline_hash, updated.baseline_hash);
+    assert_eq!(installed.protection_hash, updated.protection_hash);
+    assert_eq!(fs::read(root.join("image.SVG")).unwrap(), b"newer");
+    assert_eq!(fs::read(copy.join("image.SVG")).unwrap(), b"newer");
+}
+
+#[test]
 fn validate_update_returns_the_canonical_remote_source() {
     let (_temp, repo, store) = setup();
     add_existing(
@@ -276,7 +325,7 @@ fn apply_update_refuses_a_skill_renamed_during_download() {
 #[test]
 fn apply_update_restores_the_previous_files_when_the_database_update_fails() {
     let (_temp, repo, store) = setup();
-    add_existing(
+    let before = add_existing(
         &repo,
         &store,
         "one",
@@ -306,18 +355,22 @@ fn apply_update_restores_the_previous_files_when_the_database_update_fails() {
 
     assert_eq!(error.code, ErrorCode::Database);
     assert!(read_skill_md(&repo, "demo").contains("content"));
+    assert_eq!(stored(&store, "one"), before);
     assert_eq!(
-        stored(&store, "one").installed_revision,
-        Some("b".repeat(40))
+        Some(content_hash(&skill_path(&repo, "demo")).unwrap()),
+        before.baseline_hash
     );
-    assert_eq!(stored(&store, "one").local_state, LocalState::Clean);
+    assert_eq!(
+        fs::read_dir(repo.root().join("recovery")).unwrap().count(),
+        0
+    );
     assert!(staging_entries(&repo).is_empty());
 }
 
 #[test]
-fn apply_update_restores_missing_local_files() {
+fn update_keeps_missing_local_files_and_record_unchanged() {
     let (_temp, repo, store) = setup();
-    add_existing(
+    let existing = add_existing(
         &repo,
         &store,
         "one",
@@ -328,7 +381,11 @@ fn apply_update_restores_missing_local_files() {
     fs::remove_dir_all(skill_path(&repo, "demo")).unwrap();
     let context = test_context(false);
 
-    let updated = apply_download(
+    let error =
+        validate_update(&repo, &store, "one", UpdateConflictPolicy::Reject, &context).unwrap_err();
+    assert_eq!(error.details.unwrap()["reason"], "library_missing");
+
+    let error = apply_download(
         &repo,
         &store,
         "one",
@@ -336,10 +393,11 @@ fn apply_update_restores_missing_local_files() {
         || downloaded(&repo, "demo", "updated"),
         &context,
     )
-    .unwrap();
+    .unwrap_err();
 
-    assert!(read_skill_md(&repo, "demo").contains("updated"));
-    assert_eq!(updated.local_state, LocalState::Clean);
+    assert_eq!(error.details.unwrap()["reason"], "library_missing");
+    assert!(!skill_path(&repo, "demo").exists());
+    assert_eq!(stored(&store, "one"), existing);
     assert!(staging_entries(&repo).is_empty());
 }
 
@@ -459,7 +517,7 @@ fn updating_a_deployed_skill_refreshes_its_copy() {
     let committed_hash =
         crate::core::content_identity::content_hash(&repo.skill_path("demo").unwrap()).unwrap();
     store
-        .update_skill_after_update("one", None, None, &committed_hash, 2, None)
+        .update_skill_after_update("one", None, &committed_hash, &committed_hash, 2, None)
         .unwrap();
     assert!(
         fs::read_to_string(copy.join("SKILL.md"))

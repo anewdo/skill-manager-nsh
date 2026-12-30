@@ -69,7 +69,7 @@ pub fn set(
     context: &OperationContext,
 ) -> Result<DeploymentOutcome> {
     let agent = agent_service::resolve(store, request.agent_key, home)?;
-    let resolved = scope_root(&agent, home, &request.scope, request.enabled)?;
+    let resolved = scope_root(store, &agent, home, &request.scope, request.enabled)?;
     let target = find_target(store, &resolved.skills_dir, request.scope.deploy_scope())?;
     if let Some(target) = &target {
         ensure_target_writable(store, repo, &target.id)?;
@@ -105,6 +105,7 @@ pub(crate) struct ScopeRoot {
 /// A project root is checked against the disk only when `require_exists` is set,
 /// so disabling an item whose project folder was removed still clears its records.
 pub(crate) fn scope_root(
+    store: &Store,
     agent: &ResolvedAgent,
     home: &Path,
     scope: &DeploymentScope,
@@ -129,12 +130,8 @@ pub(crate) fn scope_root(
                 home,
             )?;
             let skills_dir = paths::project_skills_root(&project_root, &relative);
-            if require_exists && paths::same_path(&skills_dir, &agent.skills_path) {
-                return Err(AppError::invalid_path(format!(
-                    "the project Skills directory matches the global one: {}",
-                    paths::display(&skills_dir)
-                ))
-                .with_details(json!({ "field": "project_root", "reason": "overlaps_global" })));
+            if require_exists {
+                store.ensure_target_root_available(&skills_dir, DeployScope::Project)?;
             }
             Ok(ScopeRoot {
                 skills_dir,
@@ -168,6 +165,7 @@ struct Placement<'a> {
 }
 
 /// Sets or retracts one Skill on a known Deploy Target, without resolving an Agent's path.
+/// 调用方在目标批次开始前统一核对目录归属。
 pub fn set_on_target(
     store: &Store,
     repo: &CentralRepo,
@@ -397,6 +395,7 @@ fn add_link(request: &AddRequest<'_>) -> Result<DeploymentOutcome> {
         dir_key: paths::name_key(dir_name),
         mode: DeployMode::Link,
         deployed_hash: None,
+        deployed_version_hash: None,
     };
     if let Err(error) = store.commit_deployment_add(&record, &pending.id) {
         return Err(rollback_add_link(
@@ -431,7 +430,7 @@ fn add_copy(request: &AddRequest<'_>) -> Result<DeploymentOutcome> {
         .tempdir_in(root)?;
     let staging_root = staging.path().join("skill");
     copy::stage(source, &staging_root)?;
-    let hash = baseline::compute(&staging_root)?;
+    let (hash, version_hash) = baseline::compute_both(&staging_root)?;
 
     let pending = new_pending(PendingSpec {
         operation: PendingOperation::Add,
@@ -466,6 +465,7 @@ fn add_copy(request: &AddRequest<'_>) -> Result<DeploymentOutcome> {
         dir_key: paths::name_key(dir_name),
         mode: DeployMode::Copy,
         deployed_hash: Some(hash),
+        deployed_version_hash: Some(version_hash),
     };
     if let Err(error) = store.commit_deployment_add(&record, &pending.id) {
         if let Err(rollback) = copy::remove_tree(final_path) {
@@ -570,8 +570,15 @@ fn remove_record(
                 warning_path: None,
             })
         }
-        (DeployMode::Link, EntryState::LinkToSkill) => {
-            remove_link(store, agent_key, record, &final_path, source, context)
+        (DeployMode::Link, EntryState::LinkToSkill | EntryState::DanglingLink { .. }) => {
+            remove_record_files(
+                store,
+                agent_key,
+                record,
+                &final_path,
+                matches!(state, EntryState::DanglingLink { .. }),
+                context,
+            )
         }
         (DeployMode::Copy, EntryState::RealDirectory) => {
             remove_copy(store, agent_key, record, &final_path, context)
@@ -628,7 +635,8 @@ fn ensure_removable(
     let final_path = Path::new(&record.target_root).join(&record.dir_name);
     let state = authorize::classify(&final_path, source);
     match (record.mode, &state) {
-        (_, EntryState::Missing) | (DeployMode::Link, EntryState::LinkToSkill) => Ok(()),
+        (_, EntryState::Missing)
+        | (DeployMode::Link, EntryState::LinkToSkill | EntryState::DanglingLink { .. }) => Ok(()),
         (DeployMode::Copy, EntryState::RealDirectory) => {
             let Some(expected) = record.deployed_hash.as_deref() else {
                 return Err(refusal(
@@ -671,71 +679,6 @@ fn ensure_removable(
             state,
         )),
     }
-}
-
-fn remove_link(
-    store: &Store,
-    agent_key: &str,
-    record: &DeploymentRecord,
-    final_path: &Path,
-    source: Option<&Path>,
-    context: &OperationContext,
-) -> Result<DeploymentOutcome> {
-    let pending = new_pending(PendingSpec {
-        operation: PendingOperation::Remove,
-        agent_key,
-        target_id: &record.target_id,
-        skill_id: &record.skill_id,
-        dir_name: &record.dir_name,
-        mode: record.mode,
-        final_path,
-        backup_path: None,
-    });
-    let _live = insert_tracked_pending(store, &pending)?;
-
-    if let Err(error) = link::remove(final_path) {
-        let _ = store.delete_pending(&pending.id);
-        return Err(refusal(
-            "remove_failed",
-            Some(final_path),
-            agent_key,
-            &record.skill_id,
-            DeployMode::Link,
-            Some(DeployMode::Link),
-            format!("the link could not be removed: {error}"),
-        ));
-    }
-
-    if let Err(error) =
-        store.commit_deployment_remove(&record.target_id, &record.skill_id, &pending.id)
-    {
-        if let Some(source) = source
-            && link::create(source, final_path).is_ok()
-        {
-            let _ = store.delete_pending(&pending.id);
-            return Err(error);
-        }
-        return Err(keep_site(
-            store,
-            &pending,
-            &format!(
-                "database commit failed ({error}); restoring the link also failed; the link was removed from {}",
-                final_path.display()
-            ),
-            vec![final_path.to_path_buf()],
-        ));
-    }
-
-    context.deployment_changed();
-    Ok(DeploymentOutcome {
-        agent_key: agent_key.to_owned(),
-        skill_id: record.skill_id.clone(),
-        enabled: false,
-        mode: Some(DeployMode::Link),
-        changed: true,
-        warning: None,
-        warning_path: None,
-    })
 }
 
 fn remove_copy(
@@ -782,6 +725,17 @@ fn remove_copy(
         }
     }
 
+    remove_record_files(store, agent_key, record, final_path, false, context)
+}
+
+pub(crate) fn remove_record_files(
+    store: &Store,
+    agent_key: &str,
+    record: &DeploymentRecord,
+    final_path: &Path,
+    dangling_only: bool,
+    context: &OperationContext,
+) -> Result<DeploymentOutcome> {
     let backup_path = final_path
         .parent()
         .ok_or_else(|| AppError::unsafe_path("the deployment path has no parent"))
@@ -798,6 +752,11 @@ fn remove_copy(
     });
     let _live = insert_tracked_pending(store, &pending)?;
 
+    // 先原样移走目录项，数据库失败时直接移回，保留外部链接的实际目标和类型。
+    if dangling_only && let Err(error) = super::cleanup::ensure_dangling(final_path) {
+        let _ = store.delete_pending(&pending.id);
+        return Err(error);
+    }
     if let Err(error) = copy::move_to_backup(final_path, &backup_path) {
         let _ = store.delete_pending(&pending.id);
         return Err(refusal(
@@ -805,9 +764,9 @@ fn remove_copy(
             Some(final_path),
             agent_key,
             &record.skill_id,
-            DeployMode::Copy,
-            Some(DeployMode::Copy),
-            format!("the copy could not be moved aside: {error}"),
+            record.mode,
+            Some(record.mode),
+            format!("the deployment entry could not be moved aside: {error}"),
         ));
     }
 
@@ -822,7 +781,7 @@ fn remove_copy(
             store,
             &pending,
             &format!(
-                "database commit failed ({error}); restoring the copy also failed; the copy remains at {}",
+                "database commit failed ({error}); restoring the deployment entry also failed; it remains at {}",
                 backup_path.display()
             ),
             vec![backup_path.clone(), final_path.to_path_buf()],
@@ -830,7 +789,12 @@ fn remove_copy(
     }
 
     context.deployment_changed();
-    let warning = match copy::remove_tree(&backup_path) {
+    let cleanup = if dangling_only || record.mode == DeployMode::Link {
+        link::remove(&backup_path)
+    } else {
+        copy::remove_tree(&backup_path)
+    };
+    let warning = match cleanup {
         Ok(()) => None,
         Err(_) => Some("backup_cleanup_failed".to_owned()),
     };
@@ -839,7 +803,7 @@ fn remove_copy(
         agent_key: agent_key.to_owned(),
         skill_id: record.skill_id.clone(),
         enabled: false,
-        mode: Some(DeployMode::Copy),
+        mode: Some(record.mode),
         changed: true,
         warning,
         warning_path,
@@ -926,15 +890,27 @@ fn refresh_copies_with(
     context: &OperationContext,
     allow_modified: bool,
 ) -> Result<Vec<CopySyncFailure>> {
+    let records: Vec<_> = store
+        .deployment_records_for_skill(&skill.id)?
+        .into_iter()
+        .filter(|record| record.mode == DeployMode::Copy)
+        .collect();
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
     let source = repo.skill_path(&skill.root_relpath)?;
-    let source_hash = baseline::compute(&source)?;
+    let (source_hash, source_version) = baseline::compute_both(&source)?;
     let mut failures = Vec::new();
     let mut changed = false;
-    for record in store.deployment_records_for_skill(&skill.id)? {
-        if record.mode != DeployMode::Copy {
-            continue;
-        }
-        match refresh_copy(store, &source, &source_hash, &record, allow_modified) {
+    for record in records {
+        match refresh_copy(
+            store,
+            &source,
+            &source_hash,
+            &source_version,
+            &record,
+            allow_modified,
+        ) {
             Ok(true) => changed = true,
             Ok(false) => {}
             Err(failure) => failures.push(failure),
@@ -951,6 +927,7 @@ fn refresh_copy(
     store: &Store,
     source: &Path,
     source_hash: &str,
+    source_version: &str,
     record: &DeploymentRecord,
     allow_modified: bool,
 ) -> std::result::Result<bool, CopySyncFailure> {
@@ -965,7 +942,9 @@ fn refresh_copy(
             ));
         }
     }
-    if record.deployed_hash.as_deref() == Some(source_hash)
+    // 保护摘要允许同大小资源变更；同步必须比较上次成功发布的完整版本。
+    // 发布失败不更新版本，下一次刷新仍会重试。
+    if record.deployed_version_hash.as_deref() == Some(source_version)
         && (!allow_modified || baseline::matches(&final_path, source_hash).unwrap_or(false))
     {
         return Ok(false);
@@ -1003,7 +982,7 @@ fn refresh_copy(
     let staging_root = staging.path().join("skill");
     copy::stage(source, &staging_root)
         .map_err(|error| sync_failure(&final_path, format!("staging failed: {error}")))?;
-    let hash = baseline::compute(&staging_root).map_err(|error| {
+    let (hash, version_hash) = baseline::compute_both(&staging_root).map_err(|error| {
         sync_failure(
             &final_path,
             format!("hashing the new files failed: {error}"),
@@ -1060,6 +1039,7 @@ fn refresh_copy(
 
     let updated = DeploymentRecord {
         deployed_hash: Some(hash),
+        deployed_version_hash: Some(version_hash),
         ..record.clone()
     };
     if let Err(error) = store.commit_deployment_add(&updated, &pending.id) {

@@ -26,8 +26,7 @@ pub enum EntryState {
 
 /// Classifies one deployment name under a Skills root.
 ///
-/// A missing `skill_root` (the library files are gone) judges a link as
-/// foreign without trying to resolve it.
+/// 没有库路径时，有效链接归为外部链接；失效与读取失败仍按磁盘事实区分。
 pub fn classify(path: &Path, skill_root: Option<&Path>) -> EntryState {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -42,9 +41,6 @@ pub fn classify(path: &Path, skill_root: Option<&Path>) -> EntryState {
     if is_link(&metadata) {
         let detail = super::link::read_target(path)
             .unwrap_or_else(|| "the link target could not be read".to_owned());
-        let Some(skill_root) = skill_root else {
-            return EntryState::LinkElsewhere { detail };
-        };
         return match fs::metadata(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 EntryState::DanglingLink { detail }
@@ -52,9 +48,12 @@ pub fn classify(path: &Path, skill_root: Option<&Path>) -> EntryState {
             Err(error) => EntryState::Unreadable {
                 message: error.to_string(),
             },
-            Ok(_) => match super::link::points_to(path, skill_root) {
-                Ok(true) => EntryState::LinkToSkill,
-                Ok(false) => EntryState::LinkElsewhere { detail },
+            Ok(_) => match skill_root
+                .map(|root| super::link::points_to(path, root))
+                .transpose()
+            {
+                Ok(Some(true)) => EntryState::LinkToSkill,
+                Ok(_) => EntryState::LinkElsewhere { detail },
                 Err(error) => EntryState::Unreadable {
                     message: error.to_string(),
                 },

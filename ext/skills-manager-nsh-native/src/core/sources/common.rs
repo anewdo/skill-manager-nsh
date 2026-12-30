@@ -150,6 +150,51 @@ pub(crate) fn canonical_source(source: SkillSource) -> Result<SkillSource> {
     }
 }
 
+pub(crate) fn same_source(left: &SkillSource, right: &SkillSource) -> bool {
+    if left.source_type != right.source_type {
+        return false;
+    }
+    if left.source_type != SourceType::GitHub {
+        return left.source_key == right.source_key;
+    }
+    if left.repository != right.repository || left.git_ref != right.git_ref {
+        return false;
+    }
+    (left.subpath.is_some() && left.subpath == right.subpath)
+        || (left.git_ref.is_none()
+            && left.marketplace_skill_id.is_some()
+            && left.marketplace_skill_id == right.marketplace_skill_id)
+}
+
+pub(crate) fn downloaded_source(
+    source: SkillSource,
+    downloaded: &DownloadedSkill,
+) -> Result<SkillSource> {
+    if source.source_type != SourceType::GitHub {
+        return Ok(source);
+    }
+    let root = if downloaded.relative_root == "." {
+        ""
+    } else {
+        &downloaded.relative_root
+    };
+    if source.subpath.as_deref().is_some_and(|path| path != root) {
+        return Err(AppError::invalid_input(
+            "GitHub source subpath does not match the staged skill root",
+        ));
+    }
+    if source.subpath.is_some() {
+        return Ok(source);
+    }
+    let mut resolved = github::input::source(
+        source.repository.as_deref().unwrap(),
+        source.git_ref.as_deref(),
+        root,
+    )?;
+    resolved.marketplace_skill_id = source.marketplace_skill_id;
+    Ok(resolved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +240,45 @@ mod tests {
             canonical_source(source).unwrap_err().code,
             ErrorCode::InvalidInput
         );
+    }
+
+    #[test]
+    fn source_identity_separates_market_ids_directories_and_explicit_refs() {
+        let market = skills_sh::marketplace_source("owner/repo", "market-name").unwrap();
+        let mut installed = github::input::source("owner/repo", None, "skills/actual").unwrap();
+        installed.marketplace_skill_id = Some("market-name".to_string());
+        assert!(same_source(&market, &installed));
+        assert!(same_source(
+            &installed,
+            &github::input::source("owner/repo", None, "skills/actual").unwrap(),
+        ));
+        assert!(!same_source(
+            &market,
+            &github::input::source("owner/repo", None, "market-name").unwrap(),
+        ));
+        assert!(!same_source(
+            &installed,
+            &skills_sh::marketplace_source("other/repo", "market-name").unwrap(),
+        ));
+        for reference in ["refs/heads/main", "refs/heads/next", "refs/tags/main"] {
+            let mut explicit =
+                github::input::source("owner/repo", Some(reference), "skills/actual").unwrap();
+            explicit.marketplace_skill_id = Some("market-name".to_string());
+            assert!(!same_source(&market, &explicit));
+            assert!(!same_source(&installed, &explicit));
+            assert!(same_source(&explicit, &explicit));
+            assert!(!same_source(
+                &explicit,
+                &github::input::source("owner/repo", Some("refs/tags/next"), "skills/actual")
+                    .unwrap(),
+            ));
+        }
+        let website = skills_sh::marketplace_source("example.com", "market-name").unwrap();
+        assert!(same_source(&website, &website));
+        assert!(!same_source(&website, &market));
+        assert!(!same_source(
+            &website,
+            &skills_sh::marketplace_source("other.com", "market-name").unwrap(),
+        ));
     }
 }

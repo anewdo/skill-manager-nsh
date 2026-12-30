@@ -32,6 +32,7 @@ fn installed_skill(id: &str, root: &str) -> InstalledSkill {
         installed_revision: None,
         remote_revision: None,
         baseline_hash: None,
+        protection_hash: None,
         current_hash: None,
         local_state: LocalState::Clean,
         update_state: UpdateState::Unknown,

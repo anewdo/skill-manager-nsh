@@ -76,6 +76,7 @@ fn add_skill(env: &Env, id: &str, name: &str) -> InstalledSkill {
         installed_revision: None,
         remote_revision: None,
         baseline_hash: Some(hash.clone()),
+        protection_hash: Some(hash.clone()),
         current_hash: Some(hash),
         local_state: LocalState::Clean,
         update_state: UpdateState::Unknown,
@@ -340,6 +341,62 @@ fn preset_supports_project_scope_and_disabling_clears_records_when_folder_is_gon
             .is_empty()
     );
     assert!(env.store.preset_targets(&preset.id).unwrap().is_empty());
+}
+
+#[test]
+fn trae_project_presets_check_all_global_roots_before_writing_and_share_normal_projects() {
+    let env = env();
+    let mut settings = env.store.settings().unwrap();
+    settings.deploy_mode = DeployMode::Copy;
+    settings.hidden_agents = vec!["trae".to_owned()];
+    env.store.save_settings(&settings).unwrap();
+    add_skill(&env, "one", "one");
+    add_skill(&env, "two", "two");
+    let preset = service::create_preset(&env.store, "Project").unwrap();
+    set_member(&env, &preset.id, "one", true);
+    set_member(&env, &preset.id, "two", true);
+    let toggle = |agent_key, project_root, enabled| {
+        service::set_preset_enabled(
+            &env.store,
+            &env.repo,
+            &env.home,
+            PresetDeploymentRequest {
+                agent_key,
+                preset_id: &preset.id,
+                scope: DeploymentScope::Project { project_root },
+                enabled,
+            },
+            &operations::test_context(false),
+        )
+    };
+    for agent in ["trae_cn", "trae"] {
+        let before = env.store.deploy_targets().unwrap();
+        let error = toggle(agent, paths::display(&env.home), true).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidPath);
+        assert_eq!(error.details.as_ref().unwrap()["reason"], "overlaps_global");
+        assert_eq!(env.store.deploy_targets().unwrap(), before);
+        assert!(env.store.preset_targets(&preset.id).unwrap().is_empty());
+        assert!(!env.home.join(".trae/skills").exists());
+    }
+    let project = env._temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    for (first, second) in [("trae_cn", "trae"), ("trae", "trae_cn")] {
+        let enabled = toggle(first, paths::display(&project), true).unwrap();
+        assert_eq!(enabled.changed, 2);
+        let same = toggle(second, paths::display(&project), true).unwrap();
+        assert_eq!(same.changed, 0);
+        assert_eq!(same.skipped, 2);
+        assert_eq!(env.store.preset_targets(&preset.id).unwrap().len(), 1);
+        assert!(project.join(".trae/skills/one/SKILL.md").is_file());
+        assert!(project.join(".trae/skills/two/SKILL.md").is_file());
+        assert_eq!(
+            toggle(second, paths::display(&project), false)
+                .unwrap()
+                .changed,
+            2
+        );
+        assert!(env.store.preset_targets(&preset.id).unwrap().is_empty());
+    }
 }
 
 #[test]

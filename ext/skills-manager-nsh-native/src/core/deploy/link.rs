@@ -39,7 +39,12 @@ pub fn remove(link: &Path) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        fs::remove_dir(link)?;
+        use std::os::windows::fs::FileTypeExt;
+        if metadata.is_dir() || metadata.file_type().is_symlink_dir() {
+            fs::remove_dir(link)?;
+        } else {
+            fs::remove_file(link)?;
+        }
     }
     #[cfg(not(windows))]
     {

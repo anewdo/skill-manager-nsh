@@ -44,12 +44,12 @@ impl LibraryNative {
     /// Commits and consumes one staged skill into the library.
     pub async fn commit_prepared(
         staged: Instance<StagedSkill>,
-        source: Option<SkillSource>,
         confirmed_local: Option<install::LocalReimportConfirmation>,
         task_id: String,
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<install::CommitOutcome, JsError> {
         let downloaded = take_staged_instance(&staged)?;
+        let source = staged.with(StagedSkill::source);
         let state = app_state().map_err(js_error)?;
         run_task(task_id, on_event, move |context| {
             install::commit_prepared(

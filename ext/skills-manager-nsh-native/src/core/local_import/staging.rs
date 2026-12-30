@@ -11,6 +11,7 @@ use super::common::{
 use crate::core::deploy::baseline;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::metadata::{SkillCandidate, SkillMetadata, relative_path};
+use crate::core::model::SkillSource;
 use crate::core::skill_path::safe_relative_path;
 use crate::core::sources::common::{DownloadObserver, DownloadProgress, DownloadedSkill};
 
@@ -18,6 +19,7 @@ pub(crate) fn stage_skill(
     staging_dir: &Path,
     source_root: &Path,
     expected: &SkillMetadata,
+    source: Option<&SkillSource>,
     context: &dyn DownloadObserver,
 ) -> Result<DownloadedSkill> {
     check_ancestors(source_root)?;
@@ -34,12 +36,11 @@ pub(crate) fn stage_skill(
             "candidate contains the application's staging directory",
         ));
     }
-    let source_baseline = baseline::compute(source_root)?;
-    let total_entries = WalkDir::new(source_root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(include_entry)
-        .count() as u64;
+    context.check_cancelled()?;
+    let source_baseline = source
+        .is_none()
+        .then(|| baseline::full(source_root))
+        .transpose()?;
     let temp = tempfile::Builder::new()
         .prefix("local-import-")
         .tempdir_in(staging_dir)?;
@@ -50,12 +51,14 @@ pub(crate) fn stage_skill(
         .into_iter()
         .filter_entry(include_entry);
     let mut remaining = MAX_SKILL_BYTES;
+    let mut total_entries = 0;
     for (count, entry) in walker.enumerate() {
         context.check_cancelled()?;
-        if count % 128 == 0 || total_entries == count as u64 + 1 {
+        total_entries = count as u64 + 1;
+        if count % 128 == 0 {
             context.report(DownloadProgress {
                 current: count as u64,
-                total: Some(total_entries),
+                total: None,
                 bytes: None,
                 bytes_total: None,
                 detail: Some("staging files".to_string()),
@@ -67,7 +70,6 @@ pub(crate) fn stage_skill(
             )));
         }
         let entry = entry.map_err(|error| AppError::new(ErrorCode::Io, error.to_string()))?;
-        check_ancestors(entry.path())?;
         let metadata = fs::symlink_metadata(entry.path())?;
         check_file_type(&metadata, entry.path())?;
         if entry.depth() == 0 {
@@ -76,6 +78,7 @@ pub(crate) fn stage_skill(
         let relative = relative_path(source_root, entry.path())?;
         let target = root.join(safe_relative_path(&relative)?);
         if metadata.is_dir() {
+            check_ancestors(entry.path())?;
             fs::create_dir_all(target)?;
         } else {
             let mut input = open_regular(entry.path())?;
@@ -113,7 +116,9 @@ pub(crate) fn stage_skill(
         )
         .with_details(serde_json::json!({ "path": source_root.display().to_string(), "rescanRequired": true })));
     }
-    if baseline::compute(source_root)? != source_baseline {
+    if let Some(expected) = &source_baseline
+        && &baseline::full(source_root)? != expected
+    {
         return Err(AppError::new(
             ErrorCode::Conflict,
             "candidate files changed while staging; rescan and select again",
@@ -139,7 +144,7 @@ pub(crate) fn stage_skill(
         None,
         None,
     )?;
-    downloaded.source_baseline = Some(source_baseline);
+    downloaded.source_baseline = source_baseline;
     Ok(downloaded)
 }
 
@@ -186,7 +191,8 @@ mod tests {
         let expected = crate::core::metadata::parse_skill_md(source.path()).unwrap();
         let observer = RecordingObserver::default();
 
-        let staged = stage_skill(staging.path(), source.path(), &expected, &observer).unwrap();
+        let staged =
+            stage_skill(staging.path(), source.path(), &expected, None, &observer).unwrap();
 
         assert!(staged.source_baseline.is_some());
         assert!(staged.skill_root.join("assets/a299.svg").is_file());

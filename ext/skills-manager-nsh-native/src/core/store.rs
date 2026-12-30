@@ -28,7 +28,7 @@ const SKILL_SELECT: &str = "
     SELECT id, display_name, root_relpath, root_key,
            source_type, source_key, source_json, installed_revision, remote_revision,
            baseline_hash, current_hash, local_state, update_state, update_checked_at,
-           created_at, updated_at, last_error
+           created_at, updated_at, last_error, protection_hash
     FROM skills
 ";
 
@@ -138,31 +138,13 @@ impl Store {
         Ok(())
     }
 
-    pub fn update_skill_source(
-        &self,
-        id: &str,
-        source: Option<&SkillSource>,
-        updated_at: i64,
-    ) -> Result<()> {
-        let (source_type, source_key, source_json) = source_columns(source)?;
-        let affected = self.conn()?.execute(
-            "UPDATE skills
-             SET source_type = ?1, source_key = ?2, source_json = ?3, updated_at = ?4
-             WHERE id = ?5",
-            params![source_type, source_key, source_json, updated_at, id],
-        )?;
-        if affected == 0 {
-            return Err(skill_not_found());
-        }
-        Ok(())
-    }
-
     pub fn update_skill_local_reimport(
         &self,
         id: &str,
         source: &SkillSource,
         installed_revision: Option<&str>,
         content_hash: &str,
+        protection_hash: &str,
         updated_at: i64,
     ) -> Result<()> {
         let (source_type, source_key, source_json) = source_columns(Some(source))?;
@@ -170,7 +152,7 @@ impl Store {
             "UPDATE skills
              SET source_type = ?1, source_key = ?2, source_json = ?3,
                  installed_revision = ?4, remote_revision = NULL,
-                 baseline_hash = ?5, current_hash = ?5, local_state = ?6,
+                 baseline_hash = ?5, protection_hash = ?10, current_hash = ?10, local_state = ?6,
                  update_state = ?7, update_checked_at = NULL, last_error = NULL,
                  updated_at = ?8, git_verification = NULL
              WHERE id = ?9",
@@ -184,6 +166,7 @@ impl Store {
                 UpdateState::Unknown.as_str(),
                 updated_at,
                 id,
+                protection_hash,
             ],
         )?;
         if affected == 0 {
@@ -253,27 +236,28 @@ impl Store {
         &self,
         id: &str,
         installed_revision: Option<&str>,
-        remote_revision: Option<&str>,
         content_hash: &str,
+        protection_hash: &str,
         updated_at: i64,
         verification: Option<&GitVerification>,
     ) -> Result<()> {
         let affected = self.conn()?.execute(
             "UPDATE skills
              SET installed_revision = ?1, remote_revision = ?2, baseline_hash = ?3,
-                 current_hash = ?3, local_state = ?4, update_state = ?5,
+                 protection_hash = ?9, current_hash = ?9, local_state = ?4, update_state = ?5,
                  update_checked_at = ?6, last_error = NULL, updated_at = ?6,
                  git_verification = ?8
              WHERE id = ?7",
             params![
                 installed_revision,
-                remote_revision,
+                installed_revision,
                 content_hash,
                 LocalState::Clean.as_str(),
                 UpdateState::UpToDate.as_str(),
                 updated_at,
                 id,
-                verification.map(serde_json::to_string).transpose()?
+                verification.map(serde_json::to_string).transpose()?,
+                protection_hash,
             ],
         )?;
         if affected == 0 {
@@ -292,40 +276,11 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes a stale record only when its row has not changed since it was
-    /// inspected, inside one transaction with the check.
-    pub fn delete_stale_skill_record(&self, id: &str, expected_updated_at: i64) -> Result<bool> {
-        let conn = self.conn()?;
-        let transaction = conn.unchecked_transaction()?;
-        let current: Option<i64> = transaction
-            .query_row("SELECT updated_at FROM skills WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        if current != Some(expected_updated_at) {
-            return Ok(false);
-        }
-        transaction.execute("DELETE FROM skills WHERE id = ?1", [id])?;
-        transaction.commit()?;
-        Ok(true)
-    }
-
     pub fn skill(&self, id: &str) -> Result<Option<InstalledSkill>> {
         let conn = self.conn()?;
         conn.query_row(&format!("{SKILL_SELECT} WHERE id = ?1"), [id], map_skill)
             .optional()
             .map_err(Into::into)
-    }
-
-    pub fn skill_by_source(&self, source_key: &str) -> Result<Option<InstalledSkill>> {
-        let conn = self.conn()?;
-        conn.query_row(
-            &format!("{SKILL_SELECT} WHERE source_key = ?1"),
-            [source_key],
-            map_skill,
-        )
-        .optional()
-        .map_err(Into::into)
     }
 
     pub fn list_skills(&self) -> Result<Vec<InstalledSkill>> {
@@ -731,6 +686,29 @@ impl Store {
         Ok(target)
     }
 
+    pub(crate) fn ensure_target_root_available(
+        &self,
+        root: &Path,
+        scope: DeployScope,
+    ) -> Result<()> {
+        // 隐藏只影响界面展示，目录归属由完整配置决定，与共享目录的入口成员无关。
+        if scope == DeployScope::Project
+            && self
+                .configured_agents()?
+                .iter()
+                .any(|agent| paths::same_path(root, Path::new(&agent.global_skills_path)))
+        {
+            return Err(AppError::invalid_path(format!(
+                "the project Skills directory matches a global one: {}",
+                paths::display(root)
+            ))
+            .with_details(
+                serde_json::json!({ "field": "project_root", "reason": "overlaps_global" }),
+            ));
+        }
+        Ok(())
+    }
+
     /// Every project Target matching the Agent's current paths, in id order.
     pub fn project_targets_for_agent(&self, agent_key: &str) -> Result<Vec<DeployTargetRecord>> {
         let Some(agent) = self
@@ -754,7 +732,7 @@ impl Store {
         let conn = self.conn()?;
         let mut statement = conn.prepare(
             "SELECT d.target_id, t.root_path, d.skill_id, d.dir_name, d.dir_key, d.mode,
-                    d.deployed_hash
+                    d.deployed_hash, d.deployed_version_hash
              FROM deployments d
              JOIN deploy_targets t ON t.id = d.target_id
              WHERE d.target_id = ?1
@@ -770,7 +748,7 @@ impl Store {
         let conn = self.conn()?;
         let mut statement = conn.prepare(
             "SELECT d.target_id, t.root_path, d.skill_id, d.dir_name, d.dir_key, d.mode,
-                    d.deployed_hash
+                    d.deployed_hash, d.deployed_version_hash
              FROM deployments d
              JOIN deploy_targets t ON t.id = d.target_id
              WHERE d.skill_id = ?1
@@ -791,7 +769,7 @@ impl Store {
         let record = conn
             .query_row(
                 "SELECT d.target_id, t.root_path, d.skill_id, d.dir_name, d.dir_key, d.mode,
-                        d.deployed_hash
+                        d.deployed_hash, d.deployed_version_hash
                  FROM deployments d
                  JOIN deploy_targets t ON t.id = d.target_id
                  WHERE d.target_id = ?1 AND d.skill_id = ?2",
@@ -846,13 +824,14 @@ impl Store {
         let transaction = conn.unchecked_transaction()?;
         transaction.execute(
             "INSERT INTO deployments
-                (target_id, skill_id, dir_name, dir_key, mode, deployed_hash, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                (target_id, skill_id, dir_name, dir_key, mode, deployed_hash, deployed_version_hash, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, ?7, ?7)
              ON CONFLICT(target_id, skill_id) DO UPDATE SET
                 dir_name = excluded.dir_name,
                 dir_key = excluded.dir_key,
                 mode = excluded.mode,
                 deployed_hash = excluded.deployed_hash,
+                deployed_version_hash = excluded.deployed_version_hash,
                 updated_at = excluded.updated_at",
             params![
                 record.target_id,
@@ -862,6 +841,7 @@ impl Store {
                 record.mode.as_str(),
                 record.deployed_hash,
                 now_millis(),
+                record.deployed_version_hash,
             ],
         )?;
         transaction.execute(
@@ -872,22 +852,15 @@ impl Store {
         Ok(())
     }
 
-    /// Commits a taken-over Skill (when new) and its Deployment record in one
-    /// local transaction.
-    pub fn commit_takeover(
-        &self,
-        skill: Option<(&InstalledSkill, Option<&GitVerification>)>,
-        record: &DeploymentRecord,
-    ) -> Result<()> {
+    /// Commits a taken-over Skill and its Deployment record in one local transaction.
+    pub fn commit_takeover(&self, skill: &InstalledSkill, record: &DeploymentRecord) -> Result<()> {
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
-        if let Some((skill, verification)) = skill {
-            insert_skill_on(&transaction, skill, verification)?;
-        }
+        insert_skill_on(&transaction, skill, None)?;
         transaction.execute(
             "INSERT INTO deployments
-                (target_id, skill_id, dir_name, dir_key, mode, deployed_hash, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                (target_id, skill_id, dir_name, dir_key, mode, deployed_hash, deployed_version_hash, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, ?7, ?7)",
             params![
                 record.target_id,
                 record.skill_id,
@@ -896,6 +869,7 @@ impl Store {
                 record.mode.as_str(),
                 record.deployed_hash,
                 now_millis(),
+                record.deployed_version_hash,
             ],
         )?;
         transaction.commit()?;
@@ -1024,10 +998,10 @@ fn insert_skill_on(
             id, display_name, root_relpath, root_key,
             source_type, source_key, source_json, installed_revision, remote_revision,
             baseline_hash, current_hash, local_state, update_state, update_checked_at,
-            created_at, updated_at, last_error, git_verification
+            created_at, updated_at, last_error, git_verification, protection_hash
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18
+            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19
         )",
         params![
             skill.id,
@@ -1048,6 +1022,7 @@ fn insert_skill_on(
             skill.updated_at,
             skill.last_error,
             verification.map(serde_json::to_string).transpose()?,
+            skill.protection_hash,
         ],
     )?;
     Ok(())
@@ -1088,6 +1063,7 @@ fn map_deployment(row: &Row<'_>) -> rusqlite::Result<DeploymentRecord> {
         dir_key: row.get(4)?,
         mode: DeployMode::parse(&mode).map_err(|error| invalid_text_column(5, error))?,
         deployed_hash: row.get(6)?,
+        deployed_version_hash: row.get(7)?,
     })
 }
 
@@ -1288,6 +1264,7 @@ fn map_skill(row: &Row<'_>) -> rusqlite::Result<InstalledSkill> {
         installed_revision: row.get(7)?,
         remote_revision: row.get(8)?,
         baseline_hash: row.get(9)?,
+        protection_hash: row.get(17)?,
         current_hash: row.get(10)?,
         local_state: LocalState::parse(&local_state)
             .map_err(|error| invalid_text_column(11, error))?,
@@ -1338,6 +1315,7 @@ mod tests {
             installed_revision: Some("abc123".to_owned()),
             remote_revision: None,
             baseline_hash: Some("hash".to_owned()),
+            protection_hash: Some("hash".to_owned()),
             current_hash: Some("hash".to_owned()),
             local_state: LocalState::Clean,
             update_state: UpdateState::Unknown,
@@ -1502,8 +1480,8 @@ mod tests {
             .update_skill_after_update(
                 "one",
                 Some("remote-rev"),
-                Some("remote-rev"),
                 "next",
+                "protected-next",
                 700,
                 None,
             )
@@ -1512,7 +1490,8 @@ mod tests {
         assert_eq!(updated.installed_revision.as_deref(), Some("remote-rev"));
         assert_eq!(updated.remote_revision.as_deref(), Some("remote-rev"));
         assert_eq!(updated.baseline_hash.as_deref(), Some("next"));
-        assert_eq!(updated.current_hash.as_deref(), Some("next"));
+        assert_eq!(updated.protection_hash.as_deref(), Some("protected-next"));
+        assert_eq!(updated.current_hash.as_deref(), Some("protected-next"));
         assert_eq!(updated.local_state, LocalState::Clean);
         assert_eq!(updated.update_state, UpdateState::UpToDate);
         assert_eq!(updated.update_checked_at, Some(700));

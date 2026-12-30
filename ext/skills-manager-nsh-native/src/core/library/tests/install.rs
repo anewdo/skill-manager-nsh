@@ -69,6 +69,95 @@ fn marketplace_install_persists_the_resolved_directory_and_original_entry_id() {
 }
 
 #[test]
+fn resolved_marketplace_lineage_is_checked_before_download_and_again_before_commit() {
+    let (_temp, repo, store) = setup();
+    let market =
+        crate::core::sources::skills_sh::marketplace_source("owner/repo", "market-name").unwrap();
+    let validated =
+        install::validate_install_source(&repo, &store, market.clone(), &test_context(false))
+            .unwrap();
+    let mut actual =
+        crate::core::sources::github::input::source("owner/repo", None, "skills/actual").unwrap();
+    actual.marketplace_skill_id = Some("market-name".to_string());
+    let existing = add_existing(
+        &repo,
+        &store,
+        "existing",
+        actual.clone(),
+        "demo",
+        "original",
+    );
+    for source in [market, actual] {
+        let error = install::validate_install_source(&repo, &store, source, &test_context(false))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(error.details.unwrap()["skillId"], existing.id);
+    }
+    let mut content = downloaded(&repo, "demo", "new");
+    content.relative_root = "skills/actual".to_string();
+    let error = install::commit_prepared(
+        &repo,
+        &store,
+        &content,
+        Some(validated),
+        None,
+        &test_context(false),
+        progress("installing", false),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(store.skill(&existing.id).unwrap(), Some(existing));
+    assert!(
+        fs::read_to_string(skill_path(&repo, "demo").join("SKILL.md"))
+            .unwrap()
+            .contains("original")
+    );
+}
+
+#[test]
+fn marketplace_id_does_not_alias_a_url_directory_and_explicit_refs_remain_distinct() {
+    let (_temp, repo, store) = setup();
+    let market =
+        crate::core::sources::skills_sh::marketplace_source("owner/repo", "market-name").unwrap();
+    let url =
+        crate::core::sources::github::input::source("owner/repo", None, "market-name").unwrap();
+    add_existing(&repo, &store, "url", url, "market-name", "url content");
+    install::validate_install_source(&repo, &store, market.clone(), &test_context(false)).unwrap();
+    let mut content = downloaded(&repo, "demo", "market content");
+    content.relative_root = "skills/actual".to_string();
+    run_install(&repo, &store, market.clone(), content).unwrap();
+    for (index, reference) in ["refs/heads/main", "refs/heads/next", "refs/tags/main"]
+        .iter()
+        .enumerate()
+    {
+        let explicit = crate::core::sources::github::input::source(
+            "owner/repo",
+            Some(reference),
+            "skills/actual",
+        )
+        .unwrap();
+        let mut content = downloaded(&repo, "demo", &format!("explicit {index}"));
+        content.relative_root = "skills/actual".to_string();
+        let installed = run_install(&repo, &store, explicit, content).unwrap().skill;
+        assert_eq!(
+            installed.source.unwrap().git_ref.as_deref(),
+            Some(*reference)
+        );
+    }
+    assert_eq!(store.list_skills().unwrap().len(), 5);
+}
+
+#[test]
+fn commit_rejects_a_source_that_claims_a_different_staged_directory() {
+    let (_temp, repo, store) = setup();
+    let source = crate::core::sources::github::input::source("owner/repo", None, "other").unwrap();
+    let error = run_install(&repo, &store, source, downloaded(&repo, "demo", "fresh")).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(store.list_skills().unwrap().is_empty());
+    assert!(!skill_path(&repo, "demo").exists());
+}
+
+#[test]
 fn same_lineage_conflicts_before_download_without_overwriting_files() {
     let (_temp, repo, store) = setup();
     let existing = add_existing(
@@ -114,8 +203,8 @@ fn installs_with_a_suffix_and_reports_an_unmanaged_same_named_directory() {
 }
 
 #[test]
-fn reinstalls_a_lineage_whose_local_files_were_deleted() {
-    let (_temp, repo, store) = setup();
+fn missing_lineage_requires_deletion_before_a_fresh_install() {
+    let (temp, repo, store) = setup();
     let existing = add_existing(
         &repo,
         &store,
@@ -124,7 +213,41 @@ fn reinstalls_a_lineage_whose_local_files_were_deleted() {
         "demo",
         "original",
     );
-    fs::remove_dir_all(skill_path(&repo, "demo")).unwrap();
+    let moved = temp.path().join("moved-skill");
+    fs::rename(skill_path(&repo, "demo"), &moved).unwrap();
+    let preset = store.insert_preset("Demo", "demo").unwrap();
+    store.add_preset_skill(&preset.id, &existing.id).unwrap();
+
+    let error =
+        install::validate_install_source(&repo, &store, source("owner/repo"), &test_context(false))
+            .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(error.details.unwrap()["reason"], "library_missing");
+
+    let error = install::commit_prepared(
+        &repo,
+        &store,
+        &downloaded(&repo, "demo", "restored"),
+        Some(source("owner/repo")),
+        None,
+        &test_context(false),
+        progress("installing", false),
+    )
+    .unwrap_err();
+    assert_eq!(error.details.unwrap()["reason"], "library_missing");
+    assert_eq!(stored(&store, "existing"), existing);
+    assert_eq!(store.preset_skill_ids(&preset.id).unwrap(), ["existing"]);
+    assert!(!skill_path(&repo, "demo").exists());
+
+    crate::core::library::manage::delete_skill(
+        &repo,
+        &store,
+        "existing",
+        false,
+        &test_context(false),
+    )
+    .unwrap();
+    assert!(store.preset_skill_ids(&preset.id).unwrap().is_empty());
 
     let restored = run_install(
         &repo,
@@ -142,31 +265,64 @@ fn reinstalls_a_lineage_whose_local_files_were_deleted() {
     assert_eq!(store.skill(&restored.id).unwrap(), Some(restored.clone()));
     let content = fs::read_to_string(skill_path(&repo, "demo").join("SKILL.md")).unwrap();
     assert!(content.contains("restored"));
+    assert!(
+        fs::read_to_string(moved.join("SKILL.md"))
+            .unwrap()
+            .contains("original")
+    );
+    assert!(store.preset_skill_ids(&preset.id).unwrap().is_empty());
 }
 
 #[test]
-fn identical_content_from_another_source_reuses_the_existing_record() {
+fn remote_sources_install_identical_content_independently_and_preserve_renames() {
+    use crate::core::sources::{github, skills_sh};
+
     let (_temp, repo, store) = setup();
-    let existing = add_existing(
+    let mut installed = Vec::new();
+    for source in [
+        source("market/repo"),
+        github::input::source("url/repo", None, "skill").unwrap(),
+        skills_sh::marketplace_source("example.com", "demo").unwrap(),
+    ] {
+        let outcome =
+            run_install(&repo, &store, source, downloaded(&repo, "demo", "same")).unwrap();
+        assert!(!outcome.reused);
+        installed.push(outcome.skill);
+    }
+    for (skill, expected) in installed.iter().zip(["demo", "demo-2", "demo-3"]) {
+        assert_eq!(skill.root_relpath, expected);
+        assert_eq!(skill.baseline_hash, installed[0].baseline_hash);
+        assert_eq!(
+            fs::read(skill_path(&repo, expected).join("SKILL.md")).unwrap(),
+            fs::read(skill_path(&repo, "demo").join("SKILL.md")).unwrap()
+        );
+    }
+
+    let renamed = crate::core::library::manage::rename_skill(
         &repo,
         &store,
-        "existing",
-        source("owner/repo"),
-        "demo",
-        "same",
-    );
-    let reused = run_install(
+        &installed[0].id,
+        "renamed",
+        &test_context(false),
+    )
+    .unwrap();
+    let separate = run_install(
         &repo,
         &store,
-        source("other/repo"),
+        source("another/repo"),
         downloaded(&repo, "demo", "same"),
     )
     .unwrap()
     .skill;
-
-    assert_eq!(reused, existing);
-    assert_eq!(store.list_skills().unwrap().len(), 1);
-    assert!(!repo.skill_path("demo-2").unwrap().exists());
+    assert_eq!(separate.root_relpath, "demo");
+    assert_ne!(separate.id, renamed.id);
+    assert_eq!(separate.baseline_hash, renamed.baseline_hash);
+    assert_eq!(stored(&store, &renamed.id), renamed);
+    assert_eq!(
+        fs::read(skill_path(&repo, "renamed").join("SKILL.md")).unwrap(),
+        fs::read(skill_path(&repo, "demo").join("SKILL.md")).unwrap()
+    );
+    assert_eq!(store.list_skills().unwrap().len(), 4);
 }
 
 #[test]
@@ -252,7 +408,7 @@ fn database_failure_rolls_the_moved_directory_back_to_staging() {
 }
 
 #[test]
-fn cancelled_reinstall_keeps_a_stale_lineage_record_until_commit() {
+fn cancelled_install_keeps_a_missing_lineage_record() {
     let (_temp, repo, store) = setup();
     let existing = add_existing(
         &repo,
@@ -263,14 +419,6 @@ fn cancelled_reinstall_keeps_a_stale_lineage_record_until_commit() {
         "original",
     );
     fs::remove_dir_all(skill_path(&repo, "demo")).unwrap();
-
-    // Validation is read-only: the stale record survives validation and a
-    // download cancellation (represented by a cancelled commit context).
-    let validated =
-        install::validate_install_source(&repo, &store, source("owner/repo"), &test_context(false))
-            .unwrap();
-    assert_eq!(validated.source_key, source("owner/repo").source_key);
-    assert_eq!(store.skill("existing").unwrap(), Some(existing.clone()));
 
     let cancelled = install::commit_prepared(
         &repo,
@@ -285,16 +433,7 @@ fn cancelled_reinstall_keeps_a_stale_lineage_record_until_commit() {
     assert_eq!(cancelled.code, ErrorCode::Cancelled);
     assert_eq!(store.skill("existing").unwrap(), Some(existing));
 
-    let restored = run_install(
-        &repo,
-        &store,
-        source("owner/repo"),
-        downloaded(&repo, "demo", "restored"),
-    )
-    .unwrap()
-    .skill;
-    assert_ne!(restored.id, "existing");
-    assert!(store.skill("existing").unwrap().is_none());
+    assert!(!skill_path(&repo, "demo").exists());
 }
 
 #[test]
@@ -328,6 +467,7 @@ fn local_reimport_refuses_to_overwrite_modified_copies() {
             &repo.staging_dir(),
             &source_root,
             &metadata,
+            None,
             &test_context(false),
         )
         .unwrap();
@@ -371,6 +511,7 @@ fn local_reimport_refuses_to_overwrite_modified_copies() {
             &repo.staging_dir(),
             &source_root,
             &metadata,
+            None,
             &test_context(false),
         )
         .unwrap();

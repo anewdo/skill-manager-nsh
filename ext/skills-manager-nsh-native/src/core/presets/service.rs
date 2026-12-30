@@ -120,7 +120,7 @@ pub fn set_preset_enabled(
     let preset = store.preset(preset_id)?.ok_or_else(preset_not_found)?;
     let agent = agent_service::resolve(store, agent_key, home)?;
     let skill_ids = store.preset_skill_ids(preset_id)?;
-    let resolved = deploy_service::scope_root(&agent, home, &request.scope, enabled)?;
+    let resolved = deploy_service::scope_root(store, &agent, home, &request.scope, enabled)?;
     let target = if enabled {
         Some(store.ensure_target(
             &resolved.skills_dir,
@@ -214,7 +214,14 @@ fn sync_targets(
             skipped += 1;
             continue;
         };
-        match sync_skill_on_target(store, repo, &target, skill_id, enabled, context) {
+        let available = if enabled {
+            store.ensure_target_root_available(Path::new(&target.root_path), target.scope)
+        } else {
+            Ok(())
+        };
+        match available
+            .and_then(|()| sync_skill_on_target(store, repo, &target, skill_id, enabled, context))
+        {
             Ok(true) => changed += 1,
             Ok(false) => skipped += 1,
             Err(error) if error.code == ErrorCode::Cancelled => {

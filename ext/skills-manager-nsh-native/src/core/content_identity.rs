@@ -7,6 +7,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
+use super::agents::common::is_link;
 use super::error::{AppError, ErrorCode, Result};
 
 const IGNORED_NAMES: &[&str] = &[".git", ".DS_Store", "Thumbs.db"];
@@ -15,6 +16,7 @@ const IGNORED_NAMES: &[&str] = &[".git", ".DS_Store", "Thumbs.db"];
 pub struct ContentEntry {
     pub relative_path: String,
     pub path: PathBuf,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsObject)]
@@ -24,53 +26,90 @@ pub struct ContentSummary {
     pub total_bytes: u64,
 }
 
+pub struct ContentBaselines {
+    pub version_hash: String,
+    pub protection: ContentSummary,
+}
+
+pub fn is_resource(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "svg" | "png" | "jpg" | "jpeg" | "webp" | "gif" | "wav" | "mp3" | "mp4"
+            )
+        })
+}
+
 pub fn content_hash(root: &Path) -> Result<String> {
     Ok(content_summary(root)?.hash)
 }
 
 pub fn content_summary(root: &Path) -> Result<ContentSummary> {
-    let entries = content_entries(root)?;
-    let mut hasher = Sha256::new();
-    let mut total_bytes = 0_u64;
-    for entry in &entries {
-        write_frame(&mut hasher, entry.relative_path.as_bytes());
-        let content = fs::read(&entry.path)?;
-        total_bytes += content.len() as u64;
-        let normalized = normalize_content(&content);
-        write_frame(&mut hasher, normalized.as_ref());
-    }
+    let baselines = summarize(root, true)?;
     Ok(ContentSummary {
-        hash: hex::encode(hasher.finalize()),
-        file_count: entries.len() as u64,
-        total_bytes,
+        hash: baselines.version_hash,
+        ..baselines.protection
     })
 }
 
-pub fn files_identical(left: &Path, right: &Path) -> Result<bool> {
-    let left_entries = content_entries(left)?;
-    let right_entries = content_entries(right)?;
-    if left_entries.len() != right_entries.len()
-        || left_entries
-            .iter()
-            .zip(&right_entries)
-            .any(|(left, right)| left.relative_path != right.relative_path)
-    {
-        return Ok(false);
-    }
+pub fn protection_summary(root: &Path) -> Result<ContentSummary> {
+    Ok(summarize(root, false)?.protection)
+}
 
-    for (left, right) in left_entries.iter().zip(&right_entries) {
-        let left_content = fs::read(&left.path)?;
-        let right_content = fs::read(&right.path)?;
-        if normalize_content(&left_content) != normalize_content(&right_content) {
-            return Ok(false);
+pub fn content_baselines(root: &Path) -> Result<ContentBaselines> {
+    summarize(root, true)
+}
+
+fn summarize(root: &Path, full: bool) -> Result<ContentBaselines> {
+    let entries = content_entries(root)?;
+    let mut hasher = Sha256::new();
+    let mut protection = Sha256::new();
+    let mut total_bytes = 0_u64;
+    for entry in &entries {
+        if full {
+            write_frame(&mut hasher, entry.relative_path.as_bytes());
+        }
+        write_frame(&mut protection, entry.relative_path.as_bytes());
+        let resource = is_resource(&entry.path);
+        // 大量小资源逐一打开成本高，库内覆盖、删除与确认只核对路径和大小。
+        // 同路径、同大小的资源修改有意不识别；完整新版判定仍读取全部内容，复用本次读取。
+        if resource {
+            let size = entry.size;
+            write_frame(&mut protection, &size.to_le_bytes());
+            if !full {
+                total_bytes += size;
+                continue;
+            }
+        }
+        let content = fs::read(&entry.path)?;
+        total_bytes += content.len() as u64;
+        let normalized = normalize_content(&content);
+        if full {
+            write_frame(&mut hasher, normalized.as_ref());
+        }
+        if !resource {
+            write_frame(&mut protection, normalized.as_ref());
         }
     }
-    Ok(true)
+    Ok(ContentBaselines {
+        version_hash: if full {
+            hex::encode(hasher.finalize())
+        } else {
+            String::new()
+        },
+        protection: ContentSummary {
+            hash: hex::encode(protection.finalize()),
+            file_count: entries.len() as u64,
+            total_bytes,
+        },
+    })
 }
 
 pub fn content_entries(root: &Path) -> Result<Vec<ContentEntry>> {
     let metadata = fs::symlink_metadata(root)?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    if is_link(&metadata) || !metadata.is_dir() {
         return Err(AppError::unsafe_path(format!(
             "content root must be a real directory: {}",
             root.display()
@@ -88,7 +127,11 @@ pub fn content_entries(root: &Path) -> Result<Vec<ContentEntry>> {
     for entry in walker {
         let entry = entry.map_err(|error| AppError::new(ErrorCode::Io, error.to_string()))?;
         let file_type = entry.file_type();
-        if file_type.is_symlink() {
+        let metadata = entry
+            .metadata()
+            .map_err(|error| AppError::new(ErrorCode::Io, error.to_string()))?;
+        let linked = is_link(&metadata);
+        if linked {
             return Err(AppError::unsafe_path(format!(
                 "symbolic links are not allowed: {}",
                 entry.path().display()
@@ -105,6 +148,7 @@ pub fn content_entries(root: &Path) -> Result<Vec<ContentEntry>> {
         }
         entries.push(ContentEntry {
             relative_path: relative_path(root, entry.path())?,
+            size: metadata.len(),
             path: entry.into_path(),
         });
     }
@@ -171,6 +215,57 @@ mod tests {
     }
 
     #[test]
+    fn resource_protection_checks_paths_and_sizes_while_versions_read_content() {
+        for extension in [
+            "SVG", "png", "JpG", "jpeg", "webp", "gif", "wav", "mp3", "mp4",
+        ] {
+            assert!(is_resource(Path::new(&format!("asset.{extension}"))));
+        }
+        let root = TempDir::new();
+        write(root.path(), "image.SVG", b"first");
+        let before = content_baselines(root.path()).unwrap();
+        assert_eq!(before.protection, protection_summary(root.path()).unwrap());
+        write(root.path(), "image.SVG", b"other");
+        assert_eq!(
+            before.protection.hash,
+            protection_summary(root.path()).unwrap().hash
+        );
+        assert_ne!(before.version_hash, content_hash(root.path()).unwrap());
+        fs::rename(
+            root.path().join("image.SVG"),
+            root.path().join("renamed.SVG"),
+        )
+        .unwrap();
+        assert_ne!(
+            before.protection.hash,
+            protection_summary(root.path()).unwrap().hash
+        );
+        fs::rename(
+            root.path().join("renamed.SVG"),
+            root.path().join("image.SVG"),
+        )
+        .unwrap();
+        write(root.path(), "image.SVG", b"larger");
+        assert_ne!(
+            before.protection.hash,
+            protection_summary(root.path()).unwrap().hash
+        );
+        write(root.path(), "image.SVG", b"first");
+        for name in [
+            "script.py",
+            "config.json",
+            "README.md",
+            "unknown.bin",
+            "noextension",
+        ] {
+            write(root.path(), name, b"first");
+            let original = protection_summary(root.path()).unwrap();
+            write(root.path(), name, b"other");
+            assert_ne!(original.hash, protection_summary(root.path()).unwrap().hash);
+        }
+    }
+
+    #[test]
     fn identical_trees_have_deterministic_hashes() {
         let left = TempDir::new();
         let right = TempDir::new();
@@ -188,7 +283,6 @@ mod tests {
             content_hash(left.path()).unwrap(),
             content_hash(right.path()).unwrap()
         );
-        assert!(files_identical(left.path(), right.path()).unwrap());
     }
 
     #[test]
@@ -202,7 +296,6 @@ mod tests {
             content_hash(left.path()).unwrap(),
             content_hash(right.path()).unwrap()
         );
-        assert!(files_identical(left.path(), right.path()).unwrap());
     }
 
     #[test]
@@ -218,7 +311,10 @@ mod tests {
 
         write(left.path(), "SKILL.md", b"first\nsecond");
         write(right.path(), "SKILL.md", b"first\nchanged");
-        assert!(!files_identical(left.path(), right.path()).unwrap());
+        assert_ne!(
+            content_hash(left.path()).unwrap(),
+            content_hash(right.path()).unwrap()
+        );
     }
 
     #[test]
@@ -232,7 +328,6 @@ mod tests {
             content_hash(left.path()).unwrap(),
             content_hash(right.path()).unwrap()
         );
-        assert!(!files_identical(left.path(), right.path()).unwrap());
     }
 
     #[test]

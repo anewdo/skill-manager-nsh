@@ -49,6 +49,7 @@ fn create_schema(conn: &Connection) -> Result<()> {
             installed_revision TEXT,
             remote_revision TEXT,
             baseline_hash TEXT,
+            protection_hash TEXT,
             current_hash TEXT,
             local_state TEXT NOT NULL DEFAULT 'unknown'
                 CHECK (local_state IN ('unknown', 'clean', 'modified', 'missing')),
@@ -69,7 +70,6 @@ fn create_schema(conn: &Connection) -> Result<()> {
         CREATE UNIQUE INDEX idx_skills_source
             ON skills(source_key)
             WHERE source_key IS NOT NULL;
-        CREATE INDEX idx_skills_content ON skills(baseline_hash);
 
         -- Custom agents only: a built-in one has no row, because both of its
         -- paths come from the registry and cannot be configured. The key is
@@ -134,6 +134,7 @@ fn create_schema(conn: &Connection) -> Result<()> {
             dir_key TEXT NOT NULL,
             mode TEXT NOT NULL CHECK (mode IN ('link', 'copy')),
             deployed_hash TEXT,
+            deployed_version_hash TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
             last_error TEXT,

@@ -35,6 +35,93 @@ fn delete_removes_the_local_copy_and_the_record_immediately() {
 }
 
 #[test]
+fn missing_library_deletion_retracts_dangling_links_and_allows_a_fresh_install() {
+    let (temp, repo, store) = setup();
+    let skill = add_existing(
+        &repo,
+        &store,
+        "one",
+        source("owner/repo"),
+        "demo",
+        "original",
+    );
+    let home = temp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let root = temp.path().join("agent");
+    store
+        .insert_agent(&crate::core::model::AgentRecord {
+            key: "test_agent".to_owned(),
+            display_name: "Test Agent".to_owned(),
+            global_skills_path: crate::core::agents::paths::display(&root),
+            project_skills_path: None,
+        })
+        .unwrap();
+    let toggle = |enabled| {
+        crate::core::deploy::service::set(
+            &store,
+            &repo,
+            &home,
+            crate::core::deploy::service::DeploymentRequest {
+                agent_key: "test_agent",
+                skill_id: &skill.id,
+                enabled,
+                mode: Some(crate::core::model::DeployMode::Link),
+                scope: crate::core::deploy::service::DeploymentScope::Global,
+            },
+            &test_context(false),
+        )
+    };
+    toggle(true).unwrap();
+    let library = repo.skill_path("demo").unwrap();
+    let moved = temp.path().join("moved");
+    fs::rename(&library, &moved).unwrap();
+    toggle(false).unwrap();
+    assert!(fs::symlink_metadata(root.join("demo")).is_err());
+    fs::rename(&moved, &library).unwrap();
+    toggle(true).unwrap();
+    fs::rename(&library, &moved).unwrap();
+    run_delete(&repo, &store, &skill.id, false).unwrap();
+    assert!(fs::symlink_metadata(root.join("demo")).is_err());
+    assert!(
+        store
+            .deployment_records_for_skill(&skill.id)
+            .unwrap()
+            .is_empty()
+    );
+    let staged = downloaded(&repo, "demo", "fresh");
+    let source = crate::core::library::install::validate_install_source(
+        &repo,
+        &store,
+        source("owner/repo"),
+        &test_context(false),
+    )
+    .unwrap();
+    let installed = crate::core::library::install::commit_prepared(
+        &repo,
+        &store,
+        &staged,
+        Some(source),
+        None,
+        &test_context(false),
+        crate::core::library::common::progress("installing", false),
+    )
+    .unwrap()
+    .skill;
+    assert_ne!(installed.id, skill.id);
+    assert_eq!(installed.root_relpath, "demo");
+    assert!(
+        fs::read_to_string(library.join("SKILL.md"))
+            .unwrap()
+            .contains("fresh")
+    );
+    assert!(
+        fs::read_to_string(moved.join("SKILL.md"))
+            .unwrap()
+            .contains("original")
+    );
+}
+
+#[test]
 fn delete_requires_confirmation_before_discarding_local_changes() {
     let (_temp, repo, store) = setup();
     add_existing(
@@ -96,8 +183,8 @@ fn delete_restores_the_directory_when_the_database_delete_fails() {
 }
 
 #[test]
-fn delete_of_missing_files_only_removes_the_record() {
-    let (_temp, repo, store) = setup();
+fn delete_of_missing_files_protects_deployed_copies_and_releases_presets() {
+    let (temp, repo, store) = setup();
     add_existing(
         &repo,
         &store,
@@ -106,12 +193,37 @@ fn delete_of_missing_files_only_removes_the_record() {
         "demo",
         "content",
     );
-    fs::remove_dir_all(skill_path(&repo, "demo")).unwrap();
+    let preset = store.insert_preset("Demo", "demo").unwrap();
+    store.add_preset_skill(&preset.id, "one").unwrap();
+    let copy = deploy_copy_to_agent(
+        &repo,
+        &store,
+        &temp.path().join("home"),
+        "one",
+        &temp.path().join("agent-skills"),
+    );
+    let original = fs::read_to_string(copy.join("SKILL.md")).unwrap();
+    let moved = temp.path().join("moved-demo");
+    fs::rename(skill_path(&repo, "demo"), &moved).unwrap();
+    fs::write(copy.join("SKILL.md"), "user-edited copy").unwrap();
+
+    let error = run_delete(&repo, &store, "one", false).unwrap_err();
+    assert_eq!(error.details.unwrap()["reason"], "copy_modified");
+    assert!(store.skill("one").unwrap().is_some());
+    assert_eq!(store.preset_skill_ids(&preset.id).unwrap(), ["one"]);
+    assert_eq!(
+        fs::read_to_string(copy.join("SKILL.md")).unwrap(),
+        "user-edited copy"
+    );
+    fs::write(copy.join("SKILL.md"), original).unwrap();
 
     let item = run_delete(&repo, &store, "one", false).unwrap();
 
     assert_eq!(item.id, "one");
     assert!(store.skill("one").unwrap().is_none());
+    assert!(store.preset_skill_ids(&preset.id).unwrap().is_empty());
+    assert!(!copy.exists());
+    assert!(moved.join("SKILL.md").is_file());
     assert!(staging_entries(&repo).is_empty());
 }
 
