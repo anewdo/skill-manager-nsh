@@ -114,7 +114,7 @@ export function operationDetail(
   }
   const parts = [phaseLabel(t, progress.phase)];
   if (progress.phase === "downloading") {
-    if (progress.detail !== undefined) {
+    if (progress.detail != null) {
       parts.push(stepLabel(t, progress.detail));
     } else {
       const percent = progressPercent(progress);
@@ -122,18 +122,18 @@ export function operationDetail(
         parts.push(`${Math.round(percent)}%`);
       }
     }
-    if (progress.bytes !== undefined && progress.bytes_total !== undefined) {
-      parts.push(`${formatBytes(progress.bytes)} / ${formatBytes(progress.bytes_total)}`);
+    if (progress.bytes != null && progress.bytesTotal != null) {
+      parts.push(`${formatBytes(progress.bytes)} / ${formatBytes(progress.bytesTotal)}`);
     }
     if (speed !== undefined && speed > 0) {
       parts.push(`${formatBytes(speed)}/s`);
     }
     return parts.join(" · ");
   }
-  if (progress.current !== undefined && progress.total !== undefined) {
+  if (progress.current != null && progress.total != null) {
     parts.push(`${progress.current}/${progress.total}`);
   }
-  if (progress.detail !== undefined) {
+  if (progress.detail != null) {
     parts.push(stepLabel(t, progress.detail));
   }
   return parts.join(" · ");

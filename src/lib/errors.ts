@@ -28,7 +28,7 @@ function isErrorCode(value: unknown): value is ErrorCode {
 export function appError(
   code: ErrorCode,
   message: string,
-  options: { retryable?: boolean; details?: unknown } = {},
+  options: { retryable?: boolean; details?: object } = {},
 ): AppError {
   return {
     code,
@@ -54,7 +54,10 @@ export function toAppError(error: unknown): AppError {
       code: isErrorCode(fields.code) ? fields.code : "INTERNAL",
       message,
       retryable: fields.retryable === true,
-      details: fields.details,
+      details:
+        typeof fields.details === "object" && fields.details !== null
+          ? fields.details
+          : undefined,
     };
   }
   return {

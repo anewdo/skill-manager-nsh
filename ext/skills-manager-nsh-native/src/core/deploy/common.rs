@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+use nsh_core::prelude::JsObject;
 use serde::Serialize;
 
 use crate::core::model::DeployMode;
@@ -19,24 +20,27 @@ pub fn library_dir_name(root_relpath: &str) -> &str {
         .unwrap_or(root_relpath)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsObject)]
 pub struct DeploymentOutcome {
     pub agent_key: String,
     pub skill_id: String,
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub mode: Option<DeployMode>,
     /// False when the entry was already in the requested state.
     pub changed: bool,
     /// A change that committed, followed by a cleanup that did not.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub warning: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub warning_path: Option<String>,
 }
 
 /// What a marker inspection found for one Agent.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsObject)]
 pub struct PendingInspection {
     pub paused: bool,
     pub notes: Vec<String>,

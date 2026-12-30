@@ -1,38 +1,56 @@
+use nsh_core::prelude::{JsObject, PropEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
 pub type Result<T> = std::result::Result<T, AppError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
+    #[prop(rename = "INVALID_INPUT")]
     InvalidInput,
+    #[prop(rename = "UNSAFE_PATH")]
     UnsafePath,
+    #[prop(rename = "DATABASE")]
     Database,
+    #[prop(rename = "IO")]
     Io,
+    #[prop(rename = "NOT_FOUND")]
     NotFound,
+    #[prop(rename = "CONFLICT")]
     Conflict,
+    #[prop(rename = "NETWORK")]
     Network,
+    #[prop(rename = "GIT")]
     Git,
+    #[prop(rename = "INVALID_SKILL")]
     InvalidSkill,
+    #[prop(rename = "AMBIGUOUS_SKILL")]
     AmbiguousSkill,
+    #[prop(rename = "LOCAL_MODIFIED")]
     LocalModified,
     /// A path cannot be used as an Agent's Skills directory.
+    #[prop(rename = "INVALID_PATH")]
     InvalidPath,
     /// A path collides with another Agent's or the library's Skills directory.
+    #[prop(rename = "PATH_CONFLICT")]
     PathConflict,
+    #[prop(rename = "CANCELLED")]
     Cancelled,
+    #[prop(rename = "UNSUPPORTED")]
     Unsupported,
+    #[prop(rename = "INTERNAL")]
     Internal,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
 pub struct AppError {
     pub code: ErrorCode,
     pub message: String,
     pub retryable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none, ts = "object")]
     pub details: Option<Value>,
 }
 

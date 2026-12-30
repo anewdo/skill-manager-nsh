@@ -29,7 +29,6 @@ export async function installFromSource(
       api.commitPrepared(
         downloaded.id,
         validatedSource,
-        { phase: "installing", cancellable: false },
         context.id,
         context.onEvent,
       ),
@@ -37,7 +36,7 @@ export async function installFromSource(
     );
     return {
       ...outcome.skill,
-      unmanaged_copy: outcome.unmanaged_copy,
+      unmanaged_copy: outcome.unmanagedCopy,
     };
   } finally {
     try {

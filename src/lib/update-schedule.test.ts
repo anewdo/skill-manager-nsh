@@ -8,8 +8,8 @@ const NOW = 100 * HOUR_MS;
 
 function source(overrides: Partial<SkillSource> = {}): SkillSource {
   return {
-    source_type: "github",
-    source_key: "github:owner/repo/skills/one",
+    sourceType: "github",
+    sourceKey: "github:owner/repo/skills/one",
     repository: "owner/repo",
     subpath: "skills/one",
     url: "https://github.com/owner/repo.git",
@@ -20,20 +20,20 @@ function source(overrides: Partial<SkillSource> = {}): SkillSource {
 function skill(overrides: Partial<InstalledSkill> = {}): InstalledSkill {
   return {
     id: "one",
-    display_name: "one",
-    root_relpath: "one",
-    root_key: "one",
+    displayName: "one",
+    rootRelpath: "one",
+    rootKey: "one",
     source: source(),
-    installed_revision: null,
-    remote_revision: null,
-    baseline_hash: "hash",
-    current_hash: "hash",
-    local_state: "clean",
-    update_state: "unknown",
-    update_checked_at: null,
-    created_at: 1,
-    updated_at: 1,
-    last_error: null,
+    installedRevision: null,
+    remoteRevision: null,
+    baselineHash: "hash",
+    currentHash: "hash",
+    localState: "clean",
+    updateState: "unknown",
+    updateCheckedAt: null,
+    createdAt: 1,
+    updatedAt: 1,
+    lastError: null,
     ...overrides,
   };
 }
@@ -41,18 +41,18 @@ function skill(overrides: Partial<InstalledSkill> = {}): InstalledSkill {
 test("selects remote Skills whose check is missing or older than the interval", () => {
   const ids = dueUpdateCheckIds(
     [
-      skill({ id: "fresh", update_checked_at: NOW - 2 * HOUR_MS }),
-      skill({ id: "stale", update_checked_at: NOW - 4 * HOUR_MS }),
-      skill({ id: "never", update_checked_at: null }),
+      skill({ id: "fresh", updateCheckedAt: NOW - 2 * HOUR_MS }),
+      skill({ id: "stale", updateCheckedAt: NOW - 4 * HOUR_MS }),
+      skill({ id: "never", updateCheckedAt: null }),
       skill({
         id: "local",
-        source: { source_type: "folder", source_key: "folder:/tmp/one", path: "/tmp/one" },
-        update_checked_at: null,
+        source: { sourceType: "folder", sourceKey: "folder:/tmp/one", path: "/tmp/one" },
+        updateCheckedAt: null,
       }),
       skill({
         id: "well-known",
-        source: { source_type: "well_known", source_key: "well-known:example.com/one" },
-        update_checked_at: null,
+        source: { sourceType: "well_known", sourceKey: "well-known:example.com/one" },
+        updateCheckedAt: null,
       }),
     ],
     3,
@@ -68,14 +68,14 @@ test("an interval boundary counts as due and unsupported values fall back to thr
   expect(normalizeUpdateCheckInterval(-1)).toBe(3);
 
   const boundary = dueUpdateCheckIds(
-    [skill({ id: "boundary", update_checked_at: NOW - 3 * HOUR_MS })],
+    [skill({ id: "boundary", updateCheckedAt: NOW - 3 * HOUR_MS })],
     3,
     NOW,
   );
   expect(boundary).toEqual(["boundary"]);
 
   const fallback = dueUpdateCheckIds(
-    [skill({ id: "old", update_checked_at: NOW - 4 * HOUR_MS })],
+    [skill({ id: "old", updateCheckedAt: NOW - 4 * HOUR_MS })],
     0,
     NOW,
   );
@@ -96,9 +96,9 @@ test("plans due checks with session attempts, failure backoff and a startup dela
   ]);
   const plan = planUpdateChecks(
     [
-      skill({ id: "backoff", update_checked_at: null }),
-      skill({ id: "fresh", update_checked_at: null }),
-      skill({ id: "never", update_checked_at: null }),
+      skill({ id: "backoff", updateCheckedAt: null }),
+      skill({ id: "fresh", updateCheckedAt: null }),
+      skill({ id: "never", updateCheckedAt: null }),
     ],
     3,
     NOW,
@@ -110,8 +110,8 @@ test("plans due checks with session attempts, failure backoff and a startup dela
 
   const immediate = planUpdateChecks(
     [
-      skill({ id: "backoff", update_checked_at: null }),
-      skill({ id: "stale", update_checked_at: NOW - 5 * HOUR_MS }),
+      skill({ id: "backoff", updateCheckedAt: null }),
+      skill({ id: "stale", updateCheckedAt: NOW - 5 * HOUR_MS }),
     ],
     3,
     NOW,
@@ -131,9 +131,9 @@ test("orders due Skills by their latest attempt so failures do not starve others
   ]);
   const plan = planUpdateChecks(
     [
-      skill({ id: "failing", display_name: "failing", update_checked_at: null }),
-      skill({ id: "stale", display_name: "stale", update_checked_at: NOW - 5 * HOUR_MS }),
-      skill({ id: "never", display_name: "never", update_checked_at: null }),
+      skill({ id: "failing", displayName: "failing", updateCheckedAt: null }),
+      skill({ id: "stale", displayName: "stale", updateCheckedAt: NOW - 5 * HOUR_MS }),
+      skill({ id: "never", displayName: "never", updateCheckedAt: null }),
     ],
     3,
     NOW,

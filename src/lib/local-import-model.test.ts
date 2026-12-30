@@ -71,21 +71,21 @@ test("source ids distinguish paths and fold case only on Windows", () => {
 
 test("record sources keep unique keys for nested folders and zip entries", () => {
   const folder = folderRecordSource("C:\\skills\\alpha");
-  expect(folder.source_type).toBe("folder");
+  expect(folder.sourceType).toBe("folder");
   expect(folder.path).toBe("C:\\skills\\alpha");
-  expect(folder.source_key).toContain("folder:");
+  expect(folder.sourceKey).toContain("folder:");
   expect(folder.subpath).toBeUndefined();
 
   const zip = zipRecordSource("C:\\archives\\pack.zip", "skills/beta");
-  expect(zip.source_type).toBe("zip");
+  expect(zip.sourceType).toBe("zip");
   expect(zip.path).toBe("C:\\archives\\pack.zip");
   expect(zip.subpath).toBe("skills/beta");
-  expect(zip.source_key.startsWith("zip:")).toBe(true);
-  expect(zip.source_key.endsWith("#skills/beta")).toBe(true);
+  expect(zip.sourceKey.startsWith("zip:")).toBe(true);
+  expect(zip.sourceKey.endsWith("#skills/beta")).toBe(true);
 
   const rootZip = zipRecordSource("C:\\archives\\pack.zip", ".");
   expect(rootZip.subpath).toBe(".");
-  expect(rootZip.source_key.endsWith("#.")).toBe(true);
+  expect(rootZip.sourceKey.endsWith("#.")).toBe(true);
 });
 
 test("inserting overlapping roots drops older candidates and keeps source order", () => {
@@ -245,20 +245,20 @@ test("beginRescan keeps zip sources and candidates while clearing folder and age
 function installedSkillFixture(): InstalledSkill {
   return {
     id: "skill-1",
-    display_name: "Demo",
-    root_relpath: "demo",
-    root_key: "demo",
+    displayName: "Demo",
+    rootRelpath: "demo",
+    rootKey: "demo",
     source: null,
-    installed_revision: null,
-    remote_revision: null,
-    baseline_hash: null,
-    current_hash: null,
-    local_state: "clean",
-    update_state: "up_to_date",
-    update_checked_at: null,
-    created_at: 1,
-    updated_at: 2,
-    last_error: null,
+    installedRevision: null,
+    remoteRevision: null,
+    baselineHash: null,
+    currentHash: null,
+    localState: "clean",
+    updateState: "up_to_date",
+    updateCheckedAt: null,
+    createdAt: 1,
+    updatedAt: 2,
+    lastError: null,
   };
 }
 
@@ -272,8 +272,8 @@ test("local import outcome mapping keeps committed skill with copy failures as n
     skill,
     reused: false,
     updated: true,
-    unmanaged_copy: null,
-    copy_failures: [{ path: "C:\\agents\\demo", message: "locked" }],
+    unmanagedCopy: null,
+    copyFailures: [{ path: "C:\\agents\\demo", message: "locked" }],
   };
 
   const item = localImportItemFromOutcome(candidate, outcome);
@@ -286,7 +286,7 @@ test("local import outcome mapping keeps committed skill with copy failures as n
     ...outcome,
     reused: true,
     updated: false,
-    copy_failures: [],
+    copyFailures: [],
   });
   expect(clean.status).toBe("existing");
   expect(clean.copy_failures).toEqual([]);

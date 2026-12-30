@@ -18,7 +18,7 @@ export function PresetSkillCard(props: {
       onPress={() => props.onOpen(props.skill)}
       testID={`preset-skill-${props.skill.id}`}
     >
-      <Label lines={1}>{props.skill.display_name}</Label>
+      <Label lines={1}>{props.skill.displayName}</Label>
       <Label variant="caption" tone="muted" lines={2}>
         {props.description ?? "\u00A0"}
       </Label>

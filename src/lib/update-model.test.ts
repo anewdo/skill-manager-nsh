@@ -12,8 +12,8 @@ import type { GitIdentity, GitVerification, InstalledSkill, SkillSource } from "
 
 function source(overrides: Partial<SkillSource> = {}): SkillSource {
   return {
-    source_type: "github",
-    source_key: "github:owner/repo/skills/one",
+    sourceType: "github",
+    sourceKey: "github:owner/repo/skills/one",
     repository: "owner/repo",
     subpath: "skills/one",
     url: "https://github.com/owner/repo.git",
@@ -24,20 +24,20 @@ function source(overrides: Partial<SkillSource> = {}): SkillSource {
 function skill(overrides: Partial<InstalledSkill> = {}): InstalledSkill {
   return {
     id: "one",
-    display_name: "one",
-    root_relpath: "one",
-    root_key: "one",
+    displayName: "one",
+    rootRelpath: "one",
+    rootKey: "one",
     source: source(),
-    installed_revision: "a".repeat(40),
-    remote_revision: "a".repeat(40),
-    baseline_hash: "hash-one",
-    current_hash: "hash-one",
-    local_state: "clean",
-    update_state: "unknown",
-    update_checked_at: null,
-    created_at: 1,
-    updated_at: 1,
-    last_error: null,
+    installedRevision: "a".repeat(40),
+    remoteRevision: "a".repeat(40),
+    baselineHash: "hash-one",
+    currentHash: "hash-one",
+    localState: "clean",
+    updateState: "unknown",
+    updateCheckedAt: null,
+    createdAt: 1,
+    updatedAt: 1,
+    lastError: null,
     ...overrides,
   };
 }
@@ -56,8 +56,8 @@ function verification(overrides: Partial<GitVerification> = {}): GitVerification
   return {
     source: source(),
     identity: identity(),
-    baseline_hash: "hash-one",
-    content_hash: "remote-hash",
+    baselineHash: "hash-one",
+    contentHash: "remote-hash",
     ...overrides,
   };
 }
@@ -72,7 +72,7 @@ test("verification matches only the same canonical source, baseline and referenc
   expect(
     verificationMatches(
       stored,
-      skill({ baseline_hash: "other-baseline" }),
+      skill({ baselineHash: "other-baseline" }),
       canonical,
       "refs/heads/main",
     ),
@@ -89,7 +89,7 @@ test("verification matches only the same canonical source, baseline and referenc
     verificationMatches(
       stored,
       skillRecord,
-      source({ subpath: "skills/two", source_key: "github:owner/repo/skills/two" }),
+      source({ subpath: "skills/two", sourceKey: "github:owner/repo/skills/two" }),
       "refs/heads/main",
     ),
   ).toBe(false);
@@ -98,9 +98,9 @@ test("verification matches only the same canonical source, baseline and referenc
 test("a subpath-free source accepts a verification for any recorded root", () => {
   const marketplace = source({
     subpath: undefined,
-    git_ref: undefined,
-    marketplace_skill_id: "one",
-    source_key: "github:owner/repo",
+    gitRef: undefined,
+    marketplaceSkillId: "one",
+    sourceKey: "github:owner/repo",
   });
   const stored = verification({
     source: marketplace,
@@ -120,7 +120,7 @@ test("reusable verification rejects stale records and missing baseline matches",
   expect(
     reusableVerification(
       stored,
-      skill({ baseline_hash: null }),
+      skill({ baselineHash: null }),
       source(),
       "refs/heads/main",
     ),
@@ -152,7 +152,7 @@ test("an unchanged tree under a new revision reuses the content hash with its ne
   expect(reused?.hash).toBe("remote-hash");
   expect(reused?.revision).toBe("b".repeat(40));
   expect(reused?.verification?.identity).toEqual(updated);
-  expect(reused?.verification?.content_hash).toBe("remote-hash");
+  expect(reused?.verification?.contentHash).toBe("remote-hash");
   expect(reusedByTree(stored, "skills/one", identity({ tree: "changed" }))).toBeNull();
   expect(reusedByTree(stored, "skills/two", updated)).toBeNull();
   expect(reusedByTree(null, "skills/one", updated)).toBeNull();
@@ -168,8 +168,8 @@ test("downloaded content records Git verification only when identity exists", ()
   expect(content.verification).toEqual({
     source: canonical,
     identity: gitIdentity,
-    baseline_hash: "hash-one",
-    content_hash: "fresh-hash",
+    baselineHash: "hash-one",
+    contentHash: "fresh-hash",
   });
 
   const plain = downloadedRemoteContent("plain-hash", "digest-1");
@@ -177,7 +177,7 @@ test("downloaded content records Git verification only when identity exists", ()
 });
 
 test("update state compares the remote hash against the installed baseline", () => {
-  expect(updateStateFor(skill({ baseline_hash: "same" }), "same")).toBe("up_to_date");
-  expect(updateStateFor(skill({ baseline_hash: "old" }), "new")).toBe("available");
-  expect(updateStateFor(skill({ baseline_hash: null }), "new")).toBe("available");
+  expect(updateStateFor(skill({ baselineHash: "same" }), "same")).toBe("up_to_date");
+  expect(updateStateFor(skill({ baselineHash: "old" }), "new")).toBe("available");
+  expect(updateStateFor(skill({ baselineHash: null }), "new")).toBe("available");
 });

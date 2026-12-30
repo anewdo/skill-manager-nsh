@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 use reqwest::blocking::{Client, Response};
 
 use super::error::{AppError, ErrorCode, Result};
-use super::model::{ConnectivityCheck, ProxyMode, ProxySettings};
+use super::model::{ConnectivityCheck, ConnectivityTarget, ProxyMode, ProxySettings};
 
-const CONNECTIVITY_TARGETS: [(&str, &str); 2] = [
-    ("github", "https://github.com/"),
-    ("skills_sh", "https://skills.sh/"),
+const CONNECTIVITY_TARGETS: [(ConnectivityTarget, &str); 2] = [
+    (ConnectivityTarget::GitHub, "https://github.com/"),
+    (ConnectivityTarget::SkillsSh, "https://skills.sh/"),
 ];
 
 pub fn build_client(proxy: &ProxySettings, timeout: Duration) -> Result<Client> {
@@ -102,14 +102,14 @@ pub fn test_connectivity(proxy: &ProxySettings) -> Result<Vec<ConnectivityCheck>
             Ok(response) => {
                 let status = response.status();
                 ConnectivityCheck {
-                    target: target.to_string(),
+                    target,
                     ok: status.is_success(),
                     latency_ms: started.elapsed().as_millis() as u64,
                     error: (!status.is_success()).then(|| format!("HTTP {}", status.as_u16())),
                 }
             }
             Err(error) => ConnectivityCheck {
-                target: target.to_string(),
+                target,
                 ok: false,
                 latency_ms: started.elapsed().as_millis() as u64,
                 error: Some(error.to_string()),

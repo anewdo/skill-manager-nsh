@@ -12,7 +12,7 @@ export function SkillPreviewModal(props: { store: AppStore; controller: LibraryC
     <SkillDetailModal
       store={props.store}
       open={c.detailOpen()}
-      title={skill()?.display_name ?? text("library.detail.title")}
+      title={skill()?.displayName ?? text("library.detail.title")}
       subtitle={
         hasRemoteSource(skill()?.source ?? null)
           ? sourceLabel(skill()?.source ?? null)

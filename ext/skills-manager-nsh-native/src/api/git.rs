@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use nsh_core::{JsonValue, prelude::*};
-use serde::Serialize;
+use nsh_core::prelude::*;
 
 use crate::api::fs::StagedSkill;
 use crate::api::handles;
@@ -13,6 +12,7 @@ use crate::core::error::AppError;
 use crate::core::local_import::staging::stage_skill;
 use crate::core::metadata::SkillMetadata;
 use crate::core::model::SkillSource;
+use crate::core::operations::OperationEvent;
 use crate::core::skill_path::safe_relative_path;
 use crate::core::sources::github::common::GitIdentity;
 use crate::core::sources::github::input as github_input;
@@ -24,75 +24,58 @@ use crate::core::sources::github::updates;
 #[module]
 pub struct GitNative;
 
-#[derive(Serialize)]
-struct SnapshotCandidate {
-    path: String,
-    metadata: Option<SkillMetadata>,
+#[derive(Debug, JsObject)]
+pub struct SnapshotCandidate {
+    pub path: String,
+    #[prop(nullable)]
+    pub metadata: Option<SkillMetadata>,
 }
 
-#[derive(Serialize)]
-struct UrlSnapshotDiscovery {
-    id: String,
-    repository: String,
-    git_ref: String,
-    revision: String,
-    candidates: Vec<SnapshotCandidate>,
+#[derive(Debug, JsObject)]
+pub struct UrlSnapshotDiscovery {
+    pub id: String,
+    pub repository: String,
+    pub git_ref: String,
+    pub revision: String,
+    pub candidates: Vec<SnapshotCandidate>,
 }
 
-#[derive(Serialize)]
-struct UrlRootValidation {
-    root: String,
-    error: Option<AppError>,
+#[derive(Debug, JsObject)]
+pub struct UrlRootValidation {
+    pub root: String,
+    #[prop(nullable)]
+    pub error: Option<AppError>,
 }
 
-#[derive(Serialize)]
-struct GitRemoteTarget {
-    url: String,
-    reference: String,
-    revision: String,
+#[derive(Debug, JsObject)]
+pub struct GitRemoteTarget {
+    pub url: String,
+    pub reference: String,
+    pub revision: String,
 }
 
-#[derive(Serialize)]
-struct GitSnapshot {
-    id: String,
-    reference: String,
-    revision: String,
+#[derive(Debug, JsObject)]
+pub struct GitSnapshot {
+    pub id: String,
+    pub reference: String,
+    pub revision: String,
 }
 
-#[derive(Serialize)]
-struct SnapshotSkill {
-    root: String,
-    identity: GitIdentity,
+#[derive(Debug, JsObject)]
+pub struct SnapshotSkill {
+    pub root: String,
+    pub identity: GitIdentity,
 }
 
-#[derive(Serialize)]
-struct SnapshotDownload {
-    id: String,
-    root: String,
-    relative_root: String,
-    revision: Option<String>,
-    digest: Option<String>,
-}
-
-fn parse_source(value: JsonValue) -> Result<SkillSource, JsError> {
-    serde_json::from_value(value).map_err(|error| {
-        js_error(AppError::invalid_input(format!(
-            "invalid skill source: {error}"
-        )))
-    })
-}
-
-fn parse_roots(value: JsonValue) -> Result<Vec<String>, JsError> {
-    serde_json::from_value(value)
-        .map_err(|error| js_error(AppError::invalid_input(format!("invalid roots: {error}"))))
-}
-
-fn parse_metadata(value: JsonValue) -> Result<SkillMetadata, JsError> {
-    serde_json::from_value(value).map_err(|error| {
-        js_error(AppError::invalid_input(format!(
-            "invalid skill metadata: {error}"
-        )))
-    })
+#[derive(Debug, JsObject)]
+pub struct SnapshotDownload {
+    pub id: String,
+    pub root: String,
+    pub relative_root: String,
+    #[prop(nullable)]
+    pub revision: Option<String>,
+    #[prop(nullable)]
+    pub digest: Option<String>,
 }
 
 #[module]
@@ -101,7 +84,7 @@ impl GitNative {
     pub async fn discover(
         input: String,
         task_id: String,
-    ) -> std::result::Result<JsonValue, JsError> {
+    ) -> std::result::Result<UrlSnapshotDiscovery, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_silently(task_id, move |context| {
             let parsed = github_input::parse(&input)?;
@@ -134,11 +117,10 @@ impl GitNative {
     /// Validates selected paths against the snapshot tree before materializing.
     pub async fn validate_roots(
         snapshot_id: String,
-        roots: JsonValue,
+        roots: Vec<String>,
         task_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let roots = parse_roots(roots)?;
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<Vec<UrlRootValidation>, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
             let snapshot = handles::snapshot(&snapshot_id)?;
@@ -169,17 +151,15 @@ impl GitNative {
     /// Materializes selected snapshot paths in the shared checkout.
     pub async fn materialize(
         snapshot_id: String,
-        roots: JsonValue,
+        roots: Vec<String>,
         task_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let roots = parse_roots(roots)?;
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<(), JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
             let snapshot = handles::snapshot(&snapshot_id)?;
             let proxy = state.store.settings()?.proxy;
-            snapshot.materialize(&roots, &proxy, &context)?;
-            Ok(())
+            snapshot.materialize(&roots, &proxy, &context)
         })
         .await
     }
@@ -188,10 +168,9 @@ impl GitNative {
     pub async fn stage_skill(
         snapshot_id: String,
         root: String,
-        metadata: JsonValue,
+        metadata: SkillMetadata,
         task_id: String,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let metadata = parse_metadata(metadata)?;
+    ) -> std::result::Result<StagedSkill, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_silently(task_id, move |context| {
             let snapshot = handles::snapshot(&snapshot_id)?;
@@ -221,8 +200,8 @@ impl GitNative {
         url: String,
         git_ref: Option<String>,
         task_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<GitRemoteTarget, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
             context.check_cancelled()?;
@@ -243,8 +222,8 @@ impl GitNative {
         reference: String,
         revision: String,
         task_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<GitSnapshot, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
             context.check_cancelled()?;
@@ -272,11 +251,10 @@ impl GitNative {
     /// Resolves one snapshot Skill root and its Git identity.
     pub async fn inspect_snapshot_skill(
         snapshot_id: String,
-        source: JsonValue,
+        source: SkillSource,
         task_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let source = parse_source(source)?;
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<SnapshotSkill, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
             context.check_cancelled()?;
@@ -294,8 +272,8 @@ impl GitNative {
         snapshot_id: String,
         root: String,
         task_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<SnapshotDownload, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
             context.check_cancelled()?;

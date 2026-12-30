@@ -3,20 +3,20 @@ import { safeRelativePath, urlSource } from "./url-source";
 
 test("URL sources match the native qualified Git reference key", () => {
   const source = urlSource("owner/repo", "refs/heads/main", "skills/demo");
-  expect(source.source_type).toBe("github");
+  expect(source.sourceType).toBe("github");
   expect(source.repository).toBe("owner/repo");
-  expect(source.git_ref).toBe("refs/heads/main");
+  expect(source.gitRef).toBe("refs/heads/main");
   expect(source.subpath).toBe("skills/demo");
-  expect(source.source_key).toBe(
+  expect(source.sourceKey).toBe(
     `github:${JSON.stringify(["owner/repo", "refs/heads/main", "skills/demo"])}`,
   );
-  expect(source.marketplace_skill_id).toBeUndefined();
+  expect(source.marketplaceSkillId).toBeUndefined();
 });
 
 test("URL sources keep an empty root distinct in the source key", () => {
   const root = urlSource("owner/repo", "refs/tags/v1.0.0", "");
   expect(root.subpath).toBe("");
-  expect(root.source_key).toBe(
+  expect(root.sourceKey).toBe(
     `github:${JSON.stringify(["owner/repo", "refs/tags/v1.0.0", ""])}`,
   );
 });

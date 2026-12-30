@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use nsh_core::prelude::JsObject;
 use serde::Serialize;
 
 use super::error::{AppError, ErrorCode, Result};
@@ -9,11 +10,16 @@ use super::tasks::CancellationToken;
 pub type OperationEventSink = Arc<dyn Fn(OperationEvent) + Send + Sync + 'static>;
 
 /// What a running native primitive reports for its operation.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsObject)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[prop(tag = "type")]
 pub enum OperationEvent {
-    Progress { progress: OperationProgress },
+    Progress {
+        progress: OperationProgress,
+    },
+    #[prop(rename = "library-changed")]
     LibraryChanged,
+    #[prop(rename = "deployment-changed")]
     DeploymentChanged,
 }
 

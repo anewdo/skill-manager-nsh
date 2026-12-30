@@ -23,7 +23,7 @@ export interface UpdateCheckPlan {
 function hasRemoteSource(skill: InstalledSkill): boolean {
   return (
     skill.source !== null &&
-    (skill.source.source_type === "github" || skill.source.source_type === "well_known")
+    (skill.source.sourceType === "github" || skill.source.sourceType === "well_known")
   );
 }
 
@@ -31,7 +31,7 @@ function checkedAtFor(
   skill: InstalledSkill,
   attempt: UpdateCheckAttempt | undefined,
 ): number | null {
-  const recorded = skill.update_checked_at;
+  const recorded = skill.updateCheckedAt;
   const session = attempt?.checkedAt ?? null;
   if (recorded === null) {
     return session;
@@ -81,7 +81,7 @@ export function planUpdateChecks(
       due.push({
         id: skill.id,
         attemptedAt: attempt?.lastAttemptAt ?? schedule.checkedAt ?? 0,
-        name: skill.display_name,
+        name: skill.displayName,
       });
     } else if (nextAt === null || schedule.dueAt < nextAt) {
       nextAt = schedule.dueAt;

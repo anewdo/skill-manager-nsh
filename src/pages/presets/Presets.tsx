@@ -30,7 +30,7 @@ function PresetSkillRow(props: {
   return (
     <View class="flex-row items-center gap-3 px-1 py-2.5">
       <View class="flex-1 gap-0.5">
-        <Label lines={1}>{props.row.skill.display_name}</Label>
+        <Label lines={1}>{props.row.skill.displayName}</Label>
         <If when={props.description}>
           {(description) => (
             <Label variant="caption" tone="muted" lines={1}>
@@ -43,7 +43,7 @@ function PresetSkillRow(props: {
         checked={props.row.included}
         disabled={props.row.pending}
         size="sm"
-        label={props.row.skill.display_name}
+        label={props.row.skill.displayName}
         onChange={(checked) => props.onToggle(props.row.skill, checked)}
         testID={`preset-skill-switch-${props.row.skill.id}`}
       />

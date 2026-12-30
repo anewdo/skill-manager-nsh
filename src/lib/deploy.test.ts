@@ -16,21 +16,21 @@ import type {
 function pathInfo(overrides: Partial<PathInfo> = {}): PathInfo {
   return {
     exists: false,
-    is_link: false,
-    is_dir: false,
-    is_file: false,
+    isLink: false,
+    isDir: false,
+    isFile: false,
     size: null,
-    link_target: null,
+    linkTarget: null,
     canonical: null,
     dangling: false,
-    target_exists: false,
-    target_is_dir: false,
-    target_is_file: false,
-    target_size: null,
-    target_error: null,
+    targetExists: false,
+    targetIsDir: false,
+    targetIsFile: false,
+    targetSize: null,
+    targetError: null,
     error: null,
-    link_error: null,
-    canonical_error: null,
+    linkError: null,
+    canonicalError: null,
     ...overrides,
   };
 }
@@ -40,7 +40,7 @@ function pathOf(...parts: string[]): string {
 }
 
 function sourceInfoAt(path: string): PathInfo {
-  return pathInfo({ exists: true, is_dir: true, canonical: path });
+  return pathInfo({ exists: true, isDir: true, canonical: path });
 }
 
 const ROOT = pathOf("/home/user/.agent/skills");
@@ -57,20 +57,20 @@ function finalPath(name: string): string {
 function skill(id: string, displayName: string, rootRelpath = id): InstalledSkill {
   return {
     id,
-    display_name: displayName,
-    root_relpath: rootRelpath,
-    root_key: rootRelpath,
+    displayName: displayName,
+    rootRelpath: rootRelpath,
+    rootKey: rootRelpath,
     source: null,
-    installed_revision: null,
-    remote_revision: null,
-    baseline_hash: "hash",
-    current_hash: "hash",
-    local_state: "clean",
-    update_state: "unknown",
-    update_checked_at: null,
-    created_at: 1,
-    updated_at: 1,
-    last_error: null,
+    installedRevision: null,
+    remoteRevision: null,
+    baselineHash: "hash",
+    currentHash: "hash",
+    localState: "clean",
+    updateState: "unknown",
+    updateCheckedAt: null,
+    createdAt: 1,
+    updatedAt: 1,
+    lastError: null,
   };
 }
 
@@ -91,7 +91,7 @@ function agent(skillsPath = ROOT): AgentSummary {
 }
 
 function record(skillId: string, dirName: string, mode: AgentDeploymentRecord["mode"]): AgentDeploymentRecord {
-  return { skill_id: skillId, dir_name: dirName, dir_key: dirName, mode };
+  return { skillId: skillId, dirName: dirName, dirKey: dirName, mode };
 }
 
 test("builds drawer candidates from library, records and inspected paths", () => {
@@ -113,43 +113,43 @@ test("builds drawer candidates from library, records and inspected paths", () =>
     [sourcePath("fourteen"), sourceInfoAt(sourcePath("fourteen"))],
     [sourcePath("fifteen"), sourceInfoAt(sourcePath("fifteen"))],
     [sourcePath("sixteen"), sourceInfoAt(sourcePath("sixteen"))],
-    [sourcePath("seventeen"), pathInfo({ exists: true, is_dir: true })],
+    [sourcePath("seventeen"), pathInfo({ exists: true, isDir: true })],
     [sourcePath("scope/nested"), sourceInfoAt(sourcePath("scope/nested"))],
     [
       finalPath("one"),
       pathInfo({
         exists: true,
-        is_link: true,
-        target_exists: true,
+        isLink: true,
+        targetExists: true,
         canonical: sourcePath("one"),
       }),
     ],
-    [finalPath("two"), pathInfo({ exists: true, is_dir: true })],
+    [finalPath("two"), pathInfo({ exists: true, isDir: true })],
     [finalPath("three"), pathInfo()],
-    [finalPath("five"), pathInfo({ exists: true, is_dir: true })],
+    [finalPath("five"), pathInfo({ exists: true, isDir: true })],
     [finalPath("six"), pathInfo()],
     [finalPath("taken"), pathInfo()],
-    [finalPath("nine"), pathInfo({ exists: true, is_dir: true })],
-    [finalPath("ten"), pathInfo({ exists: true, is_file: true })],
+    [finalPath("nine"), pathInfo({ exists: true, isDir: true })],
+    [finalPath("ten"), pathInfo({ exists: true, isFile: true })],
     [finalPath("eleven"), pathInfo({ exists: true })],
     [
       finalPath("twelve"),
       pathInfo({
         exists: true,
-        is_link: true,
-        target_exists: true,
+        isLink: true,
+        targetExists: true,
         canonical: elsewhere,
-        link_target: elsewhere,
+        linkTarget: elsewhere,
       }),
     ],
     [
       finalPath("thirteen"),
       pathInfo({
         exists: true,
-        is_link: true,
-        target_exists: false,
+        isLink: true,
+        targetExists: false,
         dangling: true,
-        link_target: missingPath,
+        linkTarget: missingPath,
       }),
     ],
     [finalPath("fourteen"), pathInfo({ error: "denied" })],
@@ -157,18 +157,18 @@ test("builds drawer candidates from library, records and inspected paths", () =>
       finalPath("fifteen"),
       pathInfo({
         exists: true,
-        is_link: true,
-        target_exists: false,
-        target_error: "denied",
+        isLink: true,
+        targetExists: false,
+        targetError: "denied",
       }),
     ],
     [
       finalPath("seventeen"),
       pathInfo({
         exists: true,
-        is_link: true,
-        target_exists: true,
-        link_target: sourcePath("seventeen"),
+        isLink: true,
+        targetExists: true,
+        linkTarget: sourcePath("seventeen"),
       }),
     ],
     [finalPath("nested"), pathInfo()],
@@ -318,26 +318,26 @@ test("groups deployment pairs with Agent display names", () => {
   const adapters: AgentAdapter[] = [
     {
       key: "claude_code",
-      display_name: "Claude Code",
-      skills_dir: ".claude/skills",
-      detection_dir: ".claude",
-      project_skills_dir: ".claude/skills",
+      displayName: "Claude Code",
+      skillsDir: ".claude/skills",
+      detectionDir: ".claude",
+      projectSkillsDir: ".claude/skills",
     },
   ];
   const records: AgentRecord[] = [
     {
       key: "custom",
-      display_name: "My Agent",
-      global_skills_path: "/custom/skills",
-      project_skills_path: null,
-      project_skills_relative: null,
+      displayName: "My Agent",
+      globalSkillsPath: "/custom/skills",
+      projectSkillsPath: null,
+      projectSkillsRelative: null,
     },
   ];
   const summary = groupDeploymentSummary(
     [
-      { skill_id: "one", agent_key: "claude_code" },
-      { skill_id: "one", agent_key: "custom" },
-      { skill_id: "two", agent_key: "missing" },
+      { skillId: "one", agentKey: "claude_code" },
+      { skillId: "one", agentKey: "custom" },
+      { skillId: "two", agentKey: "missing" },
     ],
     adapters,
     records,

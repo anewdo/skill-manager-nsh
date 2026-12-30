@@ -46,7 +46,7 @@ export function createMarketplaceController(store: AppStore) {
   const installed = computed(() => installedLineages(store.skills()));
   const filtered = computed(() => filterBySource(entries() ?? [], sourceFilter()));
   const searching = computed(() => appliedQuery() !== "");
-  const showAvatars = computed(() => store.settings()?.show_market_avatars !== false);
+  const showAvatars = computed(() => store.settings()?.showMarketAvatars !== false);
 
   let loadSequence = 0;
   let previewSequence = 0;
@@ -126,11 +126,11 @@ export function createMarketplaceController(store: AppStore) {
   }
 
   function status(entry: MarketplaceSkill): EntryStatus {
-    const tracker = store.installs().find((item) => item.sourceKey === entry.lineage.source_key);
+    const tracker = store.installs().find((item) => item.sourceKey === entry.lineage.sourceKey);
     if (tracker !== undefined) {
       return store.operation(tracker.operationId)?.state === "running" ? "installing" : "queued";
     }
-    return installed().has(entry.lineage.source_key) ? "installed" : "available";
+    return installed().has(entry.lineage.sourceKey) ? "installed" : "available";
   }
 
   function install(entry: MarketplaceSkill): void {

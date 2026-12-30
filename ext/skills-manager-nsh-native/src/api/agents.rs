@@ -1,53 +1,67 @@
 use std::collections::HashMap;
 
-use nsh_core::{JsonValue, prelude::*};
-use serde::Serialize;
-use serde_json::json;
+use nsh_core::prelude::*;
 
-use crate::api::native::{app_state, js_error, run_blocking, to_json};
+use crate::api::native::{app_state, run_blocking};
 use crate::api::store::AgentRecordView;
 use crate::core::agents::{config, paths, registry};
 use crate::core::deploy;
-use crate::core::error::AppError;
+use crate::core::deploy::common::PendingInspection;
+use crate::core::deploy::service::ReleaseFailure;
 
 /// Agent adapter metadata, inspection and configuration primitives.
 #[module]
 pub struct AgentsNative;
 
-#[derive(Serialize)]
+#[derive(Debug, JsObject)]
 pub struct AgentAdapter {
-    pub key: &'static str,
-    pub display_name: &'static str,
-    pub skills_dir: &'static str,
-    pub detection_dir: &'static str,
-    pub project_skills_dir: &'static str,
+    pub key: String,
+    pub display_name: String,
+    pub skills_dir: String,
+    pub detection_dir: String,
+    pub project_skills_dir: String,
+}
+
+/// A custom Agent's changes; an omitted field stays, null clears the project path.
+#[derive(Debug, JsObject)]
+#[prop(rename = "AgentPatch")]
+pub struct AgentPatchFields {
+    display_name: Option<String>,
+    global_skills_path: Option<String>,
+    project_skills_path: Option<String>,
+}
+
+#[derive(Debug, JsObject)]
+pub struct AgentUpdateResult {
+    pub agent: AgentRecordView,
+    pub warnings: Vec<ReleaseFailure>,
+}
+
+#[derive(Debug, JsObject)]
+pub struct AgentDeleteResult {
+    pub warnings: Vec<ReleaseFailure>,
 }
 
 #[module]
 impl AgentsNative {
     /// Returns the built-in Agent adapter table.
-    pub async fn adapters() -> std::result::Result<JsonValue, JsError> {
-        run_blocking(|| {
-            let adapters: Vec<AgentAdapter> = registry::FIRST_BATCH
-                .iter()
-                .map(|adapter| AgentAdapter {
-                    key: adapter.key,
-                    display_name: adapter.display_name,
-                    skills_dir: adapter.skills_dir,
-                    detection_dir: adapter.detection_dir,
-                    project_skills_dir: adapter.project_skills_dir,
-                })
-                .collect();
-            Ok(adapters)
-        })
-        .await
-        .and_then(to_json)
+    pub fn adapters() -> Vec<AgentAdapter> {
+        registry::FIRST_BATCH
+            .iter()
+            .map(|adapter| AgentAdapter {
+                key: adapter.key.to_owned(),
+                display_name: adapter.display_name.to_owned(),
+                skills_dir: adapter.skills_dir.to_owned(),
+                detection_dir: adapter.detection_dir.to_owned(),
+                project_skills_dir: adapter.project_skills_dir.to_owned(),
+            })
+            .collect()
     }
 
     /// Inspects unfinished deployments for the given Agents.
     pub async fn inspect_pending(
         agent_keys: Vec<String>,
-    ) -> std::result::Result<JsonValue, JsError> {
+    ) -> std::result::Result<HashMap<String, PendingInspection>, JsError> {
         run_blocking(move || {
             let state = app_state()?;
             let mut inspections = HashMap::new();
@@ -60,16 +74,12 @@ impl AgentsNative {
             Ok(inspections)
         })
         .await
-        .and_then(to_json)
     }
 
     /// Creates a custom Agent.
-    pub async fn create(draft: JsonValue) -> std::result::Result<JsonValue, JsError> {
-        let draft: config::AgentDraft = serde_json::from_value(draft).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid agent draft: {error}"
-            )))
-        })?;
+    pub async fn create(
+        draft: config::AgentDraft,
+    ) -> std::result::Result<AgentRecordView, JsError> {
         run_blocking(move || {
             let state = app_state()?;
             let home = paths::home_directory()?;
@@ -77,41 +87,45 @@ impl AgentsNative {
                 .map(|record| AgentRecordView::new(record, &home))
         })
         .await
-        .and_then(to_json)
     }
 
     /// Applies a patch to a custom Agent and releases the old Skills directory.
     pub async fn update(
         agent_key: String,
-        patch: JsonValue,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let patch: config::AgentPatch = serde_json::from_value(patch).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid agent patch: {error}"
-            )))
-        })?;
+        patch: AgentPatchFields,
+        clear_project_skills_path: bool,
+    ) -> std::result::Result<AgentUpdateResult, JsError> {
         run_blocking(move || {
             let state = app_state()?;
             let home = paths::home_directory()?;
+            let patch = config::AgentPatch {
+                display_name: patch.display_name,
+                global_skills_path: patch.global_skills_path,
+                project_skills_path: if clear_project_skills_path {
+                    Some(None)
+                } else {
+                    patch.project_skills_path.map(Some)
+                },
+            };
             let (agent, release) =
                 config::update(&state.store, &state.repo, &home, &agent_key, patch)?;
-            Ok(json!({
-                "agent": AgentRecordView::new(agent, &home),
-                "warnings": release.failures,
-            }))
+            Ok(AgentUpdateResult {
+                agent: AgentRecordView::new(agent, &home),
+                warnings: release.failures,
+            })
         })
         .await
-        .and_then(to_json)
     }
 
     /// Removes a custom Agent and releases its Skills directory.
-    pub async fn delete(agent_key: String) -> std::result::Result<JsonValue, JsError> {
+    pub async fn delete(agent_key: String) -> std::result::Result<AgentDeleteResult, JsError> {
         run_blocking(move || {
             let state = app_state()?;
             let release = config::delete(&state.store, &state.repo, &agent_key)?;
-            Ok(json!({ "warnings": release.failures }))
+            Ok(AgentDeleteResult {
+                warnings: release.failures,
+            })
         })
         .await
-        .and_then(to_json)
     }
 }

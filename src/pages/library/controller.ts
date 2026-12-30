@@ -221,7 +221,7 @@ export function createLibraryController(store: AppStore) {
   function openRename(skill: InstalledSkill): void {
     closeDetail();
     renameError.set(null);
-    renameValue.set(skill.display_name);
+    renameValue.set(skill.displayName);
     renameTarget.set(skill);
   }
 
@@ -245,7 +245,7 @@ export function createLibraryController(store: AppStore) {
       renameError.set(text("common.nameRequired"));
       return;
     }
-    if (name === target.display_name) {
+    if (name === target.displayName) {
       closeRename();
       return;
     }
@@ -278,7 +278,7 @@ export function createLibraryController(store: AppStore) {
     if (items.length === 0) {
       return;
     }
-    const confirmModified = items.some((skill) => skill.local_state === "modified");
+    const confirmModified = items.some((skill) => skill.localState === "modified");
     const ids = items.map((skill) => skill.id);
     store.startOperation({
       kind: "delete",
@@ -312,7 +312,7 @@ export function createLibraryController(store: AppStore) {
       return;
     }
     closeDetail();
-    if (skill.local_state === "modified") {
+    if (skill.localState === "modified") {
       overwriteTarget.set(skill);
       return;
     }
@@ -365,7 +365,7 @@ export function createLibraryController(store: AppStore) {
         const remaining = new Set(checkingIds());
         remaining.delete(skill.id);
         checkingIds.set(remaining);
-        const name = skillById(skills(), skill.id)?.display_name ?? skill.id;
+        const name = skillById(skills(), skill.id)?.displayName ?? skill.id;
         report(snapshot, name);
       },
     });
@@ -451,8 +451,8 @@ export function createLibraryController(store: AppStore) {
         selecting.set(false);
         if (failures.length === 0) {
           const cleanupDetails = (result?.deleted ?? [])
-            .map((item) => item.cleanup_warning)
-            .filter((warning): warning is string => warning !== undefined && warning.length > 0);
+            .map((item) => item.cleanupWarning)
+            .filter((warning): warning is string => warning != null && warning.length > 0);
           if (cleanupDetails.length > 0) {
             store.notify(
               "warning",
@@ -475,12 +475,12 @@ export function createLibraryController(store: AppStore) {
       }
       case "rename": {
         const result = snapshot.result as InstalledSkill | null;
-        store.notify("success", text("library.notice.renamed", { name: result?.display_name ?? "" }));
+        store.notify("success", text("library.notice.renamed", { name: result?.displayName ?? "" }));
         return;
       }
       case "apply_update": {
         const result = snapshot.result as UpdateOutcome | null;
-        const copyFailures = result?.copy_failures ?? [];
+        const copyFailures = result?.copyFailures ?? [];
         if (copyFailures.length > 0) {
           store.notify(
             "warning",
@@ -490,7 +490,7 @@ export function createLibraryController(store: AppStore) {
           );
           return;
         }
-        store.notify("success", text("library.notice.updated", { name: result?.skill.display_name ?? "" }));
+        store.notify("success", text("library.notice.updated", { name: result?.skill.displayName ?? "" }));
         return;
       }
       default:

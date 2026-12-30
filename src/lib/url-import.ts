@@ -43,7 +43,7 @@ async function installedBySource(): Promise<Map<string, InstalledSkill>> {
   const bySource = new Map<string, InstalledSkill>();
   for (const skill of await api.storeSkills()) {
     if (skill.source !== null) {
-      bySource.set(skill.source.source_key, skill);
+      bySource.set(skill.source.sourceKey, skill);
     }
   }
   return bySource;
@@ -152,12 +152,12 @@ export function createUrlImportSession(): UrlImportSession {
         }
         let source;
         try {
-          source = urlSource(snapshot.repository, snapshot.git_ref, item.path);
+          source = urlSource(snapshot.repository, snapshot.gitRef, item.path);
         } catch (error) {
           issues.push({ path: item.path, error: toAppError(error) });
           continue;
         }
-        const existing = bySource.get(source.source_key) ?? null;
+        const existing = bySource.get(source.sourceKey) ?? null;
         const candidate: UrlCandidate = {
           id: randomUUID(),
           name: item.metadata.name,
@@ -174,7 +174,7 @@ export function createUrlImportSession(): UrlImportSession {
       const view: UrlDiscovery = {
         session_id: randomUUID(),
         repository: snapshot.repository,
-        git_ref: snapshot.git_ref,
+        git_ref: snapshot.gitRef,
         revision: snapshot.revision,
         candidates: entries.map((candidate) => candidate.candidate),
         issues,
@@ -251,7 +251,7 @@ export function createUrlImportSession(): UrlImportSession {
       const bySource = await installedBySource();
       const roots: string[] = [];
       for (const entry of selected) {
-        if (!bySource.has(entry.candidate.source.source_key)) {
+        if (!bySource.has(entry.candidate.source.sourceKey)) {
           roots.push(entry.candidate.path);
         }
       }
@@ -302,7 +302,7 @@ export function createUrlImportSession(): UrlImportSession {
             detail: candidate.name,
             cancellable: true,
           });
-          const existing = bySource.get(candidate.source.source_key) ?? null;
+          const existing = bySource.get(candidate.source.sourceKey) ?? null;
           if (existing !== null) {
             const item: LocalImportItem = {
               candidate_id: candidate.id,
@@ -338,24 +338,16 @@ export function createUrlImportSession(): UrlImportSession {
             context.id,
           );
           const handleId = staged.id;
-          const installing = {
-            phase: "installing",
-            current: itemPosition,
-            total,
-            detail: candidate.name,
-            cancellable: false,
-          };
           const outcome = await context.runWithWriteLock(() =>
             api.commitPrepared(
               handleId,
               candidate.source,
-              installing,
               context.id,
               context.onEvent,
             ),
             { exclusive: [LIBRARY_WRITE_KEY] },
           );
-          bySource.set(candidate.source.source_key, outcome.skill);
+          bySource.set(candidate.source.sourceKey, outcome.skill);
           const status = outcome.reused ? "existing" : "added";
           const item: LocalImportItem = {
             candidate_id: candidate.id,

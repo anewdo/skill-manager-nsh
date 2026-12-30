@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{InstalledSkill, OperationProgress};
 
-pub(super) fn progress(phase: &str, cancellable: bool) -> OperationProgress {
+pub(crate) fn progress(phase: &str, cancellable: bool) -> OperationProgress {
     OperationProgress {
         phase: phase.to_string(),
         current: None,

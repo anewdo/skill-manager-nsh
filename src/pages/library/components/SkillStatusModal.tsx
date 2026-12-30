@@ -23,7 +23,7 @@ export function SkillStatusModal(props: { store: AppStore; controller: LibraryCo
     <Modal
       open={c.statusOpen()}
       size="lg"
-      title={c.detailSkill()?.display_name ?? text("library.detail.title")}
+      title={c.detailSkill()?.displayName ?? text("library.detail.title")}
       subtitle={
         hasRemoteSource(c.detailSkill()?.source ?? null)
           ? sourceLabel(c.detailSkill()?.source ?? null)
@@ -53,10 +53,10 @@ export function SkillStatusModal(props: { store: AppStore; controller: LibraryCo
           <Scroll class="max-h-[460px]" contentClass="gap-3">
             <Card class="gap-2 p-3">
               <Field label={text("library.detail.state")}>
-                <Label class="flex-1">{text(localStateKeys[value().skill.local_state])}</Label>
+                <Label class="flex-1">{text(localStateKeys[value().skill.localState])}</Label>
               </Field>
               <Field label={text("library.detail.update")}>
-                <Label class="flex-1">{text(updateStateKeys[value().skill.update_state])}</Label>
+                <Label class="flex-1">{text(updateStateKeys[value().skill.updateState])}</Label>
               </Field>
               <Field label={text("library.detail.path")}>
                 <Label class="flex-1" selectable>
@@ -67,17 +67,17 @@ export function SkillStatusModal(props: { store: AppStore; controller: LibraryCo
                 {(source) => (
                   <Field label={text("library.detail.source")}>
                     <Label class="flex-1" selectable>
-                      {hasRemoteSource(source()) ? source().source_key : sourceLabel(source())}
+                      {hasRemoteSource(source()) ? source().sourceKey : sourceLabel(source())}
                     </Label>
                   </Field>
                 )}
               </If>
-              <If when={value().skill.source?.source_type === "github"}>
+              <If when={value().skill.source?.sourceType === "github"}>
                 {() => (
                   <>
                     <Field label={text("library.detail.reference")}>
                       <Label class="flex-1" selectable>
-                        {value().skill.source?.git_ref ?? text("library.detail.defaultBranch")}
+                        {value().skill.source?.gitRef ?? text("library.detail.defaultBranch")}
                       </Label>
                     </Field>
                     <Field label={text("library.detail.repositoryPath")}>
@@ -87,7 +87,7 @@ export function SkillStatusModal(props: { store: AppStore; controller: LibraryCo
                     </Field>
                     <Field label={text("library.detail.revision")}>
                       <Label class="flex-1" selectable>
-                        {value().skill.installed_revision ?? "—"}
+                        {value().skill.installedRevision ?? "—"}
                       </Label>
                     </Field>
                   </>

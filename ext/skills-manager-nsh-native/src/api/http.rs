@@ -1,9 +1,10 @@
 use std::time::Duration;
 
-use nsh_core::{JsonValue, prelude::*};
+use nsh_core::prelude::*;
 
-use crate::api::native::{app_state, run_blocking, to_json};
+use crate::api::native::{app_state, run_blocking};
 use crate::core::http;
+use crate::core::model::ConnectivityCheck;
 
 /// Network capabilities shared with the TSX layer.
 #[module]
@@ -30,12 +31,11 @@ impl HttpNative {
     }
 
     /// Probes the download sources through the configured proxy.
-    pub async fn test_connectivity() -> std::result::Result<JsonValue, JsError> {
+    pub async fn test_connectivity() -> std::result::Result<Vec<ConnectivityCheck>, JsError> {
         run_blocking(|| {
             let proxy = app_state()?.store.settings()?.proxy;
             http::test_connectivity(&proxy)
         })
         .await
-        .and_then(to_json)
     }
 }

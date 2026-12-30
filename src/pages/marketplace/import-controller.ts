@@ -195,7 +195,7 @@ export function createImportController(store: AppStore) {
           "info",
           text("install.unmanagedCopy", {
             copy: item.unmanaged_copy,
-            installed: item.skill.root_relpath,
+            installed: item.skill.rootRelpath,
           }),
         );
       }

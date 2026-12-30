@@ -87,8 +87,8 @@ export function agentCandidateIdentity(agentKey: string, root: string): string {
 export function folderRecordSource(candidateRoot: string): SkillSource {
   const path = displayPath(candidateRoot);
   return {
-    source_type: "folder",
-    source_key: `folder:${pathKey(path)}`,
+    sourceType: "folder",
+    sourceKey: `folder:${pathKey(path)}`,
     path,
   };
 }
@@ -96,8 +96,8 @@ export function folderRecordSource(candidateRoot: string): SkillSource {
 export function zipRecordSource(zipPath: string, relativeRoot: string): SkillSource {
   const path = displayPath(zipPath);
   return {
-    source_type: "zip",
-    source_key: `zip:${pathKey(path)}#${relativeRoot}`,
+    sourceType: "zip",
+    sourceKey: `zip:${pathKey(path)}#${relativeRoot}`,
     subpath: relativeRoot,
     path,
   };
@@ -269,7 +269,7 @@ export function localCommitLockKeys(
     return [LIBRARY_WRITE_KEY];
   }
   const existing = installed.find(
-    (skill) => skill.source?.source_key === recordSource.source_key,
+    (skill) => skill.source?.sourceKey === recordSource.sourceKey,
   );
   return existing === undefined
     ? [LIBRARY_WRITE_KEY]
@@ -293,8 +293,8 @@ export function localImportItemFromOutcome(
     status,
     skill: outcome.skill,
     error: null,
-    unmanaged_copy: outcome.unmanaged_copy,
-    copy_failures: outcome.copy_failures,
+    unmanaged_copy: outcome.unmanagedCopy,
+    copy_failures: outcome.copyFailures,
   };
 }
 

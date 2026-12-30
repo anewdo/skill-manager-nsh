@@ -15,11 +15,11 @@ export interface RemoteContent {
 
 function sameSource(left: SkillSource, right: SkillSource): boolean {
   return (
-    left.source_type === right.source_type &&
-    left.source_key === right.source_key &&
-    (left.marketplace_skill_id ?? null) === (right.marketplace_skill_id ?? null) &&
+    left.sourceType === right.sourceType &&
+    left.sourceKey === right.sourceKey &&
+    (left.marketplaceSkillId ?? null) === (right.marketplaceSkillId ?? null) &&
     (left.repository ?? null) === (right.repository ?? null) &&
-    (left.git_ref ?? null) === (right.git_ref ?? null) &&
+    (left.gitRef ?? null) === (right.gitRef ?? null) &&
     (left.subpath ?? null) === (right.subpath ?? null) &&
     (left.url ?? null) === (right.url ?? null) &&
     (left.path ?? null) === (right.path ?? null) &&
@@ -36,7 +36,7 @@ export function verificationMatches(
 ): boolean {
   return (
     sameSource(verification.source, source) &&
-    (verification.baseline_hash ?? null) === (skill.baseline_hash ?? null) &&
+    (verification.baselineHash ?? null) === (skill.baselineHash ?? null) &&
     verification.identity.reference === reference &&
     (source.subpath == null || source.subpath === verification.identity.root)
   );
@@ -64,7 +64,7 @@ export function reusedByRevision(
     return null;
   }
   return {
-    hash: verification.content_hash,
+    hash: verification.contentHash,
     revision,
     verification,
   };
@@ -84,7 +84,7 @@ export function reusedByTree(
     return null;
   }
   return {
-    hash: verification.content_hash,
+    hash: verification.contentHash,
     revision: identity.revision,
     verification: { ...verification, identity },
   };
@@ -104,8 +104,8 @@ export function downloadedGitContent(
     verification: {
       source,
       identity,
-      baseline_hash: baselineHash,
-      content_hash: contentHash,
+      baselineHash: baselineHash,
+      contentHash: contentHash,
     },
   };
 }
@@ -120,5 +120,5 @@ export function downloadedRemoteContent(
 
 /** The update state a successful check records against the installed baseline. */
 export function updateStateFor(skill: InstalledSkill, remoteHash: string): UpdateState {
-  return skill.baseline_hash === remoteHash ? "up_to_date" : "available";
+  return skill.baselineHash === remoteHash ? "up_to_date" : "available";
 }

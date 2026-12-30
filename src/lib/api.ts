@@ -24,23 +24,22 @@ import type {
   ContentSummary,
   DeletedItem,
   DeploymentOutcome,
+  DeploymentScope,
+  DeployMode,
   DirectoryScan,
   DownloadedSource,
-  DeployMode,
   ExtractedArchive,
   GitRemoteTarget,
   GitSnapshot,
   GitVerification,
   InstalledSkill,
-  OperationEvent,
   LocalState,
-  OperationProgress,
+  OperationEvent,
   PathInfo,
   PendingInspection,
   Preset,
   PresetDeploymentOutcome,
   PresetSyncOutcome,
-  DeploymentScope,
   ResolvedLocalPath,
   Settings,
   SkillDeploymentPair,
@@ -61,11 +60,6 @@ import type {
 
 type OperationEventCallback = (event: OperationEvent) => void;
 
-/** Adapts the app's typed operation event handler to the generated native callback signature. */
-function nativeEventCallback(onEvent: OperationEventCallback): (value: unknown) => void {
-  return (value) => onEvent(value as OperationEvent);
-}
-
 /** Fetches a URL with the app's proxy settings and returns its UTF-8 body. */
 export async function httpRequest(
   url: string,
@@ -76,13 +70,13 @@ export async function httpRequest(
 }
 
 /** Registers the cancellation token shared by a TSX operation task's native primitives. */
-export async function registerTask(id: string): Promise<void> {
-  await TasksNative.register(id);
+export function registerTask(id: string): void {
+  TasksNative.register(id);
 }
 
 /** Unregisters an operation task's cancellation token. */
-export async function unregisterTask(id: string): Promise<void> {
-  await TasksNative.unregister(id);
+export function unregisterTask(id: string): void {
+  TasksNative.unregister(id);
 }
 
 /** Cancels every active operation task and releases all temporary native artifacts. */
@@ -92,7 +86,7 @@ export async function shutdownTasks(): Promise<void> {
 
 /** Resolves a dropped path or file URL into a canonical folder or ZIP path. */
 export async function resolveLocalPath(input: string): Promise<ResolvedLocalPath> {
-  return await FsNative.resolveLocalPath(input) as ResolvedLocalPath;
+  return await FsNative.resolveLocalPath(input);
 }
 
 /** Snapshots one directory with entry path info and SKILL.md metadata. */
@@ -100,12 +94,12 @@ export async function scanSkillDirectory(
   path: string,
   maxEntries: number,
 ): Promise<DirectoryScan> {
-  return await FsNative.scanSkillDirectory(path, maxEntries) as DirectoryScan;
+  return await FsNative.scanSkillDirectory(path, maxEntries);
 }
 
 /** Scans one real directory tree for SKILL.md candidates and metadata issues. */
 export async function scanSkillCandidates(root: string): Promise<SkillScanResult> {
-  return await FsNative.scanSkillCandidates(root) as SkillScanResult;
+  return await FsNative.scanSkillCandidates(root);
 }
 
 /** Extracts a ZIP archive into a temporary native handle unless its digest matches. */
@@ -113,7 +107,7 @@ export async function extractZip(
   path: string,
   oldDigest: string | null,
 ): Promise<ExtractedArchive> {
-  return await FsNative.extractZip(path, oldDigest) as ExtractedArchive;
+  return await FsNative.extractZip(path, oldDigest);
 }
 
 /** Stages a local candidate into a native handle for atomic commit. */
@@ -122,7 +116,7 @@ export async function stageLocalSkill(
   metadata: SkillMetadata,
   taskId: string,
 ): Promise<StagedSkill> {
-  return await FsNative.stageSkill(sourceRoot, metadata, taskId) as StagedSkill;
+  return await FsNative.stageSkill(sourceRoot, metadata, taskId);
 }
 
 /** Releases one staged skill handle. */
@@ -137,7 +131,7 @@ export async function releaseArchive(id: string): Promise<void> {
 
 /** Validates a stored source and returns its canonical form. */
 export async function canonicalizeSource(source: SkillSource): Promise<SkillSource> {
-  return await SourcesNative.canonicalize(source) as SkillSource;
+  return await SourcesNative.canonicalize(source);
 }
 
 /** Canonicalizes an install source and rejects duplicate lineage before download. */
@@ -146,41 +140,27 @@ export async function validateInstallSource(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<SkillSource> {
-  return await LibraryNative.validateInstallSource(source, taskId, nativeEventCallback(onEvent)) as SkillSource;
+  return await LibraryNative.validateInstallSource(source, taskId, onEvent);
 }
 
 /** Commits one staged skill into the library under the write lock. */
 export async function commitPrepared(
   handleId: string,
   source: SkillSource | null,
-  progress: OperationProgress,
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<CommitOutcome> {
-  return await LibraryNative.commitPrepared(
-    handleId,
-    source,
-    progress,
-    taskId,
-    nativeEventCallback(onEvent),
-  ) as CommitOutcome;
+  return await LibraryNative.commitPrepared(handleId, source, taskId, onEvent);
 }
 
 /** Takes over one staged Agent candidate into the library atomically. */
 export async function commitTakeover(
   handleId: string,
   origin: TakeoverOrigin,
-  progress: OperationProgress,
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<CommitOutcome> {
-  return await LibraryNative.commitTakeover(
-    handleId,
-    origin,
-    progress,
-    taskId,
-    nativeEventCallback(onEvent),
-  ) as CommitOutcome;
+  return await LibraryNative.commitTakeover(handleId, origin, taskId, onEvent);
 }
 
 export async function renameSkill(
@@ -189,7 +169,7 @@ export async function renameSkill(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<InstalledSkill> {
-  return await LibraryNative.renameSkill(id, newName, taskId, nativeEventCallback(onEvent)) as InstalledSkill;
+  return await LibraryNative.renameSkill(id, newName, taskId, onEvent);
 }
 
 /** Deletes one Skill atomically, retracting deployments first when needed. */
@@ -199,12 +179,7 @@ export async function deleteSkill(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<DeletedItem> {
-  return await LibraryNative.deleteSkill(
-    id,
-    confirmModified,
-    taskId,
-    nativeEventCallback(onEvent),
-  ) as DeletedItem;
+  return await LibraryNative.deleteSkill(id, confirmModified, taskId, onEvent);
 }
 
 /** Checks local update preconditions and returns the canonical source to download. */
@@ -214,12 +189,7 @@ export async function validateUpdate(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<ValidatedUpdate> {
-  return await LibraryNative.validateUpdate(
-    id,
-    conflictPolicy,
-    taskId,
-    nativeEventCallback(onEvent),
-  ) as ValidatedUpdate;
+  return await LibraryNative.validateUpdate(id, conflictPolicy, taskId, onEvent);
 }
 
 /** Replaces one Skill's files and record with a staged download under the write lock. */
@@ -228,7 +198,6 @@ export async function commitUpdate(
   id: string,
   expectedRootRelpath: string,
   conflictPolicy: UpdateConflictPolicy,
-  progress: OperationProgress,
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<UpdateOutcome> {
@@ -237,10 +206,9 @@ export async function commitUpdate(
     id,
     expectedRootRelpath,
     conflictPolicy,
-    progress,
     taskId,
-    nativeEventCallback(onEvent),
-  ) as UpdateOutcome;
+    onEvent,
+  );
 }
 
 /** Fetches a GitHub URL snapshot and keeps it alive for one import session. */
@@ -248,7 +216,7 @@ export async function discoverUrlSnapshot(
   input: string,
   taskId: string,
 ): Promise<UrlSnapshotDiscovery> {
-  return await GitNative.discover(input, taskId) as UrlSnapshotDiscovery;
+  return await GitNative.discover(input, taskId);
 }
 
 /** Validates selected roots against the fetched snapshot tree. */
@@ -258,7 +226,7 @@ export async function validateUrlRoots(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<UrlRootValidation[]> {
-  return await GitNative.validateRoots(snapshotId, roots, taskId, nativeEventCallback(onEvent)) as UrlRootValidation[];
+  return await GitNative.validateRoots(snapshotId, roots, taskId, onEvent);
 }
 
 /** Materializes selected snapshot paths in the shared checkout. */
@@ -268,7 +236,7 @@ export async function materializeUrlRoots(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<void> {
-  await GitNative.materialize(snapshotId, roots, taskId, nativeEventCallback(onEvent));
+  await GitNative.materialize(snapshotId, roots, taskId, onEvent);
 }
 
 /** Stages one snapshot path with its revision and Git identity attached. */
@@ -278,7 +246,7 @@ export async function stageUrlSkill(
   metadata: SkillMetadata,
   taskId: string,
 ): Promise<StagedSkill> {
-  return await GitNative.stageSkill(snapshotId, root, metadata, taskId) as StagedSkill;
+  return await GitNative.stageSkill(snapshotId, root, metadata, taskId);
 }
 
 /** Resolves the remote reference and revision of a GitHub source URL. */
@@ -288,12 +256,7 @@ export async function resolveGitTarget(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<GitRemoteTarget> {
-  return await GitNative.resolveTarget(
-    url,
-    gitRef,
-    taskId,
-    nativeEventCallback(onEvent),
-  ) as GitRemoteTarget;
+  return await GitNative.resolveTarget(url, gitRef, taskId, onEvent);
 }
 
 /** Fetches one remote revision as a snapshot and keeps its checkout alive. */
@@ -304,13 +267,7 @@ export async function fetchGitSnapshot(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<GitSnapshot> {
-  return await GitNative.fetchSnapshot(
-    url,
-    reference,
-    revision,
-    taskId,
-    nativeEventCallback(onEvent),
-  ) as GitSnapshot;
+  return await GitNative.fetchSnapshot(url, reference, revision, taskId, onEvent);
 }
 
 /** Resolves one snapshot Skill root and its Git identity. */
@@ -320,12 +277,7 @@ export async function inspectSnapshotSkill(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<SnapshotSkill> {
-  return await GitNative.inspectSnapshotSkill(
-    snapshotId,
-    source,
-    taskId,
-    nativeEventCallback(onEvent),
-  ) as SnapshotSkill;
+  return await GitNative.inspectSnapshotSkill(snapshotId, source, taskId, onEvent);
 }
 
 /** Downloads one resolved snapshot Skill into a staged handle. */
@@ -335,12 +287,7 @@ export async function stageSnapshotSkill(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<SnapshotDownload> {
-  return await GitNative.stageSnapshotSkill(
-    snapshotId,
-    root,
-    taskId,
-    nativeEventCallback(onEvent),
-  ) as SnapshotDownload;
+  return await GitNative.stageSnapshotSkill(snapshotId, root, taskId, onEvent);
 }
 
 /** Releases one snapshot download handle and its temporary directory. */
@@ -359,7 +306,7 @@ export async function downloadSource(
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<DownloadedSource> {
-  return await SourcesNative.download(source, taskId, nativeEventCallback(onEvent)) as DownloadedSource;
+  return await SourcesNative.download(source, taskId, onEvent);
 }
 
 /** Downloads a remote Skill source outside any operation queue, for previews. */
@@ -367,12 +314,12 @@ export async function downloadTransientSource(
   source: SkillSource,
 ): Promise<DownloadedSource> {
   const taskId = `download-${randomUUID()}`;
-  await TasksNative.register(taskId);
+  TasksNative.register(taskId);
   try {
-    return await SourcesNative.download(source, taskId, () => {}) as DownloadedSource;
+    return await SourcesNative.download(source, taskId, () => {});
   } finally {
     try {
-      await TasksNative.unregister(taskId);
+      TasksNative.unregister(taskId);
     } catch {
       // Unregistering the transient task's cancellation token never changes the download result.
     }
@@ -386,7 +333,7 @@ export async function releaseDownloadedSource(id: string): Promise<void> {
 
 /** Inspects paths without following links, including Windows junction detection. */
 export async function inspectPaths(paths: string[]): Promise<PathInfo[]> {
-  return await FsNative.inspectPaths(paths) as PathInfo[];
+  return await FsNative.inspectPaths(paths);
 }
 
 /** Reads an external UTF-8 text file with one bounded native read; null when missing. */
@@ -396,17 +343,17 @@ export async function readLimitedTextFile(path: string, maxBytes: number): Promi
 
 /** Computes a directory tree's content hash, file count and total bytes. */
 export async function contentSummary(path: string): Promise<ContentSummary> {
-  return await FsNative.contentSummary(path) as ContentSummary;
+  return await FsNative.contentSummary(path);
 }
 
 /** Returns every Skill record in listing order. */
 export async function storeSkills(): Promise<InstalledSkill[]> {
-  return await StoreNative.skills() as InstalledSkill[];
+  return await StoreNative.skills();
 }
 
 /** Reads one Skill record, or null when it does not exist. */
 export async function storeSkill(id: string): Promise<InstalledSkill | null> {
-  return await StoreNative.skill(id) as InstalledSkill | null;
+  return await StoreNative.skill(id);
 }
 
 /** Updates one Skill's observed local state and returns its record. */
@@ -416,17 +363,12 @@ export async function updateSkillLocalState(
   localState: LocalState,
   updatedAt: number,
 ): Promise<InstalledSkill> {
-  return await StoreNative.updateSkillLocalState(
-    id,
-    currentHash,
-    localState,
-    updatedAt,
-  ) as InstalledSkill;
+  return await StoreNative.updateSkillLocalState(id, currentHash, localState, updatedAt);
 }
 
 /** Reads one Skill's stored Git verification, or null when none exists. */
 export async function gitVerification(id: string): Promise<GitVerification | null> {
-  return await StoreNative.gitVerification(id) as GitVerification | null;
+  return await StoreNative.gitVerification(id);
 }
 
 /** Records one update check result when the Skill still has the expected lineage. */
@@ -440,61 +382,61 @@ export async function updateUpdateCheck(
   lastError: string | null,
   verification: GitVerification | null,
 ): Promise<boolean> {
-  return (await StoreNative.updateUpdateCheck(
+  return await StoreNative.updateUpdateCheck(
     id,
-    { baseline_hash: expectedBaselineHash, source_key: expectedSourceKey },
+    { baselineHash: expectedBaselineHash, sourceKey: expectedSourceKey },
     remoteRevision,
     updateState,
     checkedAt,
     lastError,
     verification,
-  )) as boolean;
+  );
 }
 
 /** Returns every Skill and Agent pair recorded as deployed. */
 export async function deploymentPairs(): Promise<SkillDeploymentPair[]> {
-  return await StoreNative.deploymentPairs() as SkillDeploymentPair[];
+  return await StoreNative.deploymentPairs();
 }
 
 export async function agentRecords(): Promise<AgentRecord[]> {
-  return await StoreNative.agentRecords() as AgentRecord[];
+  return await StoreNative.agentRecords();
 }
 
 export async function deploymentsForRoot(root: string): Promise<AgentDeploymentRecord[]> {
-  return await StoreNative.deploymentsForRoot(root) as AgentDeploymentRecord[];
+  return await StoreNative.deploymentsForRoot(root);
 }
 
 export async function getSettings(): Promise<Settings> {
-  return await StoreNative.getSettings() as Settings;
+  return await StoreNative.getSettings();
 }
 
 export async function saveSettings(settings: Settings): Promise<Settings> {
-  return await StoreNative.saveSettings(settings) as Settings;
+  return await StoreNative.saveSettings(settings);
 }
 
-export async function agentAdapters(): Promise<AgentAdapter[]> {
-  return await AgentsNative.adapters() as AgentAdapter[];
+export function agentAdapters(): AgentAdapter[] {
+  return AgentsNative.adapters();
 }
 
 export async function inspectPending(
   agentKeys: string[],
 ): Promise<Record<string, PendingInspection>> {
-  return await AgentsNative.inspectPending(agentKeys) as Record<string, PendingInspection>;
+  return await AgentsNative.inspectPending(agentKeys);
 }
 
 export async function createAgent(draft: AgentDraft): Promise<AgentRecord> {
-  return await AgentsNative.create(draft) as AgentRecord;
+  return await AgentsNative.create(draft);
 }
 
 export async function updateAgent(
   agentKey: string,
   patch: AgentPatch,
 ): Promise<AgentUpdateResult> {
-  return await AgentsNative.update(agentKey, patch) as AgentUpdateResult;
+  return await AgentsNative.update(agentKey, patch, patch.projectSkillsPath === null);
 }
 
 export async function deleteAgent(agentKey: string): Promise<AgentDeleteResult> {
-  return await AgentsNative.delete(agentKey) as AgentDeleteResult;
+  return await AgentsNative.delete(agentKey);
 }
 
 /** Requests cancellation of a queued or running operation task. */
@@ -518,24 +460,24 @@ export async function setSkillDeployment(
     mode,
     scope,
     taskId,
-    nativeEventCallback(onEvent),
-  ) as DeploymentOutcome;
+    onEvent,
+  );
 }
 
 export async function testConnectivity(): Promise<ConnectivityCheck[]> {
-  return await HttpNative.testConnectivity() as ConnectivityCheck[];
+  return await HttpNative.testConnectivity();
 }
 
 export async function listPresets(): Promise<Preset[]> {
-  return await PresetsNative.list() as Preset[];
+  return await PresetsNative.list();
 }
 
 export async function createPreset(name: string): Promise<Preset> {
-  return await PresetsNative.create(name) as Preset;
+  return await PresetsNative.create(name);
 }
 
 export async function renamePreset(id: string, name: string): Promise<Preset> {
-  return await PresetsNative.rename(id, name) as Preset;
+  return await PresetsNative.rename(id, name);
 }
 
 export async function deletePreset(id: string): Promise<void> {
@@ -554,8 +496,8 @@ export async function setPresetSkill(
     skillId,
     included,
     taskId,
-    nativeEventCallback(onEvent),
-  ) as PresetSyncOutcome;
+    onEvent,
+  );
 }
 
 export async function setPresetDeployment(
@@ -572,6 +514,6 @@ export async function setPresetDeployment(
     enabled,
     scope,
     taskId,
-    nativeEventCallback(onEvent),
-  ) as PresetDeploymentOutcome;
+    onEvent,
+  );
 }

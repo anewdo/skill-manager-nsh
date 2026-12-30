@@ -8,7 +8,7 @@ export function presetMemberSkills(
 ): InstalledSkill[] {
   const byId = new Map(skills.map((skill) => [skill.id, skill]));
   const members: InstalledSkill[] = [];
-  for (const id of preset.skill_ids) {
+  for (const id of preset.skillIds) {
     const skill = byId.get(id);
     if (skill !== undefined) {
       members.push(skill);
@@ -29,15 +29,13 @@ export function filterPresetSkills(
   }
   return skills.filter((skill) => {
     const values = [
-      skill.display_name,
-      skill.root_relpath,
-      skill.source?.source_key,
+      skill.displayName,
+      skill.rootRelpath,
+      skill.source?.sourceKey,
       skill.source?.repository,
       descriptions[skill.id],
     ];
-    return values.some(
-      (value) => value !== undefined && value.toLowerCase().includes(term),
-    );
+    return values.some((value) => value != null && value.toLowerCase().includes(term));
   });
 }
 
@@ -52,17 +50,17 @@ export interface PresetTargetRef {
 function matchesTarget(target: PresetTarget, ref: PresetTargetRef): boolean {
   return (
     target.scope === ref.scope &&
-    target.agent_keys.includes(ref.agentKey) &&
-    pathKey(target.root_path) === ref.rootKey
+    target.agentKeys.includes(ref.agentKey) &&
+    pathKey(target.rootPath) === ref.rootKey
   );
 }
 
 export function isPresetEnabledForTarget(preset: Preset, target: PresetTargetRef): boolean {
-  return preset.enabled_targets.some((enabled) => matchesTarget(enabled, target));
+  return preset.enabledTargets.some((enabled) => matchesTarget(enabled, target));
 }
 
 export function presetIsEmpty(preset: Preset): boolean {
-  return preset.skill_ids.length === 0;
+  return preset.skillIds.length === 0;
 }
 
 /** Which Presets switched on for one Target contain one Skill. */
@@ -74,7 +72,7 @@ export function presetCoverage(
   return presets
     .filter(
       (preset) =>
-        isPresetEnabledForTarget(preset, target) && preset.skill_ids.includes(skillId),
+        isPresetEnabledForTarget(preset, target) && preset.skillIds.includes(skillId),
     )
     .map((preset) => preset.name);
 }

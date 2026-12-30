@@ -30,9 +30,9 @@ function githubSource(source: string, skillId: string): SkillSource {
   const ownerName = owner.toLowerCase();
   const fullName = `${ownerName}/${repository}`;
   return {
-    source_type: "github",
-    marketplace_skill_id: skillId,
-    source_key: `github:${fullName}/${skillId}`,
+    sourceType: "github",
+    marketplaceSkillId: skillId,
+    sourceKey: `github:${fullName}/${skillId}`,
     repository: fullName,
     url: `https://github.com/${fullName}.git`,
   };
@@ -44,8 +44,8 @@ function wellKnownSource(domain: string, skillId: string): SkillSource {
     throw appError("INVALID_INPUT", "invalid skills.sh website domain");
   }
   return {
-    source_type: "well_known",
-    source_key: `well_known:${normalized}/${skillId}`,
+    sourceType: "well_known",
+    sourceKey: `well_known:${normalized}/${skillId}`,
     url: `https://skills.sh/site/${normalized}/${skillId}`,
   };
 }

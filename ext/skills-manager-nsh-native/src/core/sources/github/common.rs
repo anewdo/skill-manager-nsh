@@ -1,9 +1,10 @@
+use nsh_core::prelude::JsObject;
 use serde::{Deserialize, Serialize};
 
 use crate::core::model::{InstalledSkill, SkillSource};
 use crate::core::sources::common::{DownloadedSkill, canonical_source};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
 pub struct GitIdentity {
     pub reference: String,
     pub root: String,
@@ -11,10 +12,11 @@ pub struct GitIdentity {
     pub tree: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsObject)]
 pub struct GitVerification {
     pub source: SkillSource,
     pub identity: GitIdentity,
+    #[prop(nullable)]
     pub baseline_hash: Option<String>,
     pub content_hash: String,
 }

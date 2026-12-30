@@ -1,7 +1,7 @@
 use nsh_core::prelude::*;
 
 use crate::api::handles;
-use crate::api::native::run_blocking;
+use crate::api::native::{js_error, run_blocking};
 use crate::core::tasks;
 
 /// Shared cancellation tokens and artifact lifetime for TSX-orchestrated operations.
@@ -11,17 +11,13 @@ pub struct TasksNative;
 #[module]
 impl TasksNative {
     /// Registers the cancellation token that an operation task's native primitives share.
-    pub async fn register(id: String) -> std::result::Result<(), JsError> {
-        run_blocking(move || tasks::register(&id)).await
+    pub fn register(id: String) -> std::result::Result<(), JsError> {
+        tasks::register(&id).map_err(js_error)
     }
 
     /// Removes an operation task's cancellation token once its TSX flow finishes.
-    pub async fn unregister(id: String) -> std::result::Result<(), JsError> {
-        run_blocking(move || {
-            tasks::unregister(&id);
-            Ok(())
-        })
-        .await
+    pub fn unregister(id: String) {
+        tasks::unregister(&id);
     }
 
     /// Cancels all active operation tasks and drops every temporary artifact.

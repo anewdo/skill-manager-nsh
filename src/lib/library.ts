@@ -43,9 +43,9 @@ export function planMissingSkills(
   const result = skills.map((skill, index) => {
     const info = infos[index];
     const missing = info !== undefined && !info.exists && info.error === null;
-    if (missing && skill.local_state !== "missing") {
-      updates.push({ id: skill.id, currentHash: skill.current_hash });
-      return { ...skill, local_state: "missing" as LocalState };
+    if (missing && skill.localState !== "missing") {
+      updates.push({ id: skill.id, currentHash: skill.currentHash });
+      return { ...skill, localState: "missing" as LocalState };
     }
     return skill;
   });
@@ -70,7 +70,7 @@ export async function loadSkills(): Promise<InstalledSkill[]> {
   if (records.length === 0) {
     return [];
   }
-  const roots = records.map((skill) => skillRootPath(dataDir, skill.root_relpath));
+  const roots = records.map((skill) => skillRootPath(dataDir, skill.rootRelpath));
   const infos = await Promise.all(
     roots.map(async (root) => {
       try {
@@ -109,7 +109,7 @@ export async function loadSkillDescriptions(): Promise<SkillDescription[]> {
 async function readDescription(dataDir: string, skill: InstalledSkill): Promise<string | null> {
   let root: string;
   try {
-    root = skillRootPath(dataDir, skill.root_relpath);
+    root = skillRootPath(dataDir, skill.rootRelpath);
   } catch {
     return null;
   }
@@ -131,7 +131,7 @@ export async function loadSkillDetail(id: string): Promise<SkillDetail> {
     throw appError("NOT_FOUND", "skill was not found");
   }
   const dataDir = appDataDirectory();
-  const root = skillRootPath(dataDir, skill.root_relpath);
+  const root = skillRootPath(dataDir, skill.rootRelpath);
   const now = Date.now();
   let rootStats;
   try {
@@ -150,7 +150,7 @@ export async function loadSkillDetail(id: string): Promise<SkillDetail> {
     );
   }
   const summary = await api.contentSummary(root);
-  const state = localStateFromBaseline(skill.baseline_hash, summary.hash);
+  const state = localStateFromBaseline(skill.baselineHash, summary.hash);
   const updated = await api.updateSkillLocalState(id, summary.hash, state, now);
   const local = await localSkillInfo(root, state, summary, now);
   return { skill: updated, local };
@@ -180,8 +180,8 @@ async function localSkillInfo(
     state,
     path: displayPath(root),
     current_hash: summary.hash,
-    file_count: summary.file_count,
-    total_bytes: summary.total_bytes,
+    file_count: summary.fileCount,
+    total_bytes: summary.totalBytes,
     metadata: null,
     skill_md: null,
     skill_md_error: null,

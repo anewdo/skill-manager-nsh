@@ -106,7 +106,7 @@ export function createAgentsController(store: AppStore) {
 
   const scope = signal<DeployScope>("global");
   const projectRoot = signal<string | null>(
-    store.settings()?.project_history[0] ?? null,
+    store.settings()?.projectHistory[0] ?? null,
   );
   const query = signal("");
   const scans = signal<Readonly<Record<string, AgentDirectorySnapshot>>>({});
@@ -138,7 +138,7 @@ export function createAgentsController(store: AppStore) {
 
   const agent = computed(() => agentByKey(store.agents(), store.selectedAgentKey()));
   const projectHistory = computed<string[]>(
-    () => store.settings()?.project_history ?? [],
+    () => store.settings()?.projectHistory ?? [],
   );
   const projectOptions = computed(() => {
     const selected = projectRoot();
@@ -196,7 +196,7 @@ export function createAgentsController(store: AppStore) {
         ? { scope: "global" }
         : selectedProject === null
           ? null
-          : { scope: "project", project_root: selectedProject };
+          : { scope: "project", projectRoot: selectedProject };
     if (current === null || root === null || deploymentScope === null) {
       return null;
     }
@@ -224,7 +224,7 @@ export function createAgentsController(store: AppStore) {
     const key = drawerKey();
     return key === null ? false : drawerLoading().has(key);
   });
-  const defaultDeployMode = () => store.settings()?.deploy_mode ?? "link";
+  const defaultDeployMode = () => store.settings()?.deployMode ?? "link";
   const presetTarget = computed<PresetTargetRef | null>(() => {
     const target = currentTarget();
     if (target === null) {
@@ -239,9 +239,9 @@ export function createAgentsController(store: AppStore) {
   const enabledPresetsByTarget = computed<ReadonlyMap<string, readonly Preset[]>>(() => {
     const index = new Map<string, Preset[]>();
     for (const preset of store.presets()) {
-      for (const enabled of preset.enabled_targets) {
-        for (const agentKey of enabled.agent_keys) {
-          const key = targetKeyOf(enabled.scope, agentKey, enabled.root_path);
+      for (const enabled of preset.enabledTargets) {
+        for (const agentKey of enabled.agentKeys) {
+          const key = targetKeyOf(enabled.scope, agentKey, enabled.rootPath);
           const list = index.get(key);
           if (list === undefined) {
             index.set(key, [preset]);
@@ -281,7 +281,7 @@ export function createAgentsController(store: AppStore) {
     }
     const coverageBySkill = new Map<string, string[]>();
     for (const preset of enabledPresetsByTarget().get(key) ?? []) {
-      for (const skillId of preset.skill_ids) {
+      for (const skillId of preset.skillIds) {
         const names = coverageBySkill.get(skillId);
         if (names === undefined) {
           coverageBySkill.set(skillId, [preset.name]);
@@ -504,7 +504,7 @@ export function createAgentsController(store: AppStore) {
       return;
     }
     applyDrawerOutcome(request.targetKey, outcome);
-    if (outcome.mode !== undefined) {
+    if (outcome.mode != null) {
       // Retracting keeps the mode it was deployed with as the row's choice.
       modeOverrides.set(setModeOverride(modeOverrides(), rowKey, outcome.mode));
     }
@@ -512,7 +512,7 @@ export function createAgentsController(store: AppStore) {
       if (outcome.warning === "backup_cleanup_failed") {
         store.notify(
           "warning",
-          text("agents.deploy.cleanupFailed", { path: outcome.warning_path ?? "" }),
+          text("agents.deploy.cleanupFailed", { path: outcome.warningPath ?? "" }),
         );
       } else {
         console.warn(`[deploy] unknown warning=${JSON.stringify(outcome.warning)}`);
@@ -657,7 +657,7 @@ export function createAgentsController(store: AppStore) {
 
   function presetFailureText(failure: PresetSkillFailure): string {
     return text("agents.presets.failure", {
-      skill: failure.skill_name,
+      skill: failure.skillName,
       reason: deployFailureText(text, store.errorText, failure.error),
     });
   }
@@ -732,7 +732,7 @@ export function createAgentsController(store: AppStore) {
     store.startOperation({
       kind: "preset_sync",
       label: { name: preset.name, source: "preset" },
-      locks: presetTargetLocks(target.root, preset.id, preset.skill_ids),
+      locks: presetTargetLocks(target.root, preset.id, preset.skillIds),
       run: (task) =>
         api.setPresetDeployment(
           target.agentKey,

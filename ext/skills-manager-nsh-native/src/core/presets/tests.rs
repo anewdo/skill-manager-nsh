@@ -9,7 +9,9 @@ use crate::core::central_repo::CentralRepo;
 use crate::core::content_identity::content_hash;
 use crate::core::deploy::service::{self as deploy_service, DeploymentRequest, DeploymentScope};
 use crate::core::error::{ErrorCode, Result};
-use crate::core::model::{AgentRecord, DeployMode, InstalledSkill, LocalState, UpdateState};
+use crate::core::model::{
+    AgentRecord, DeployMode, DeployScope, InstalledSkill, LocalState, UpdateState,
+};
 use crate::core::operations;
 use crate::core::presets::service::PresetDeploymentRequest;
 use crate::core::store::Store;
@@ -179,7 +181,7 @@ fn enabling_and_disabling_a_preset_deploys_and_retracts_its_members() {
 
     let view = service::list_presets(&env.store).unwrap().remove(0);
     assert_eq!(view.enabled_targets.len(), 1);
-    assert_eq!(view.enabled_targets[0].scope, "global");
+    assert_eq!(view.enabled_targets[0].scope, DeployScope::Global);
     assert_eq!(view.enabled_targets[0].agent_keys, vec![env.agent.clone()]);
 
     let again = enable(&env, &preset.id, true);

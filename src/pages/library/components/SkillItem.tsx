@@ -38,22 +38,22 @@ const MAX_DEPLOYED_ICONS = 3;
 function SkillBadges(props: { skill: InstalledSkill; text: TextFn }) {
   return (
     <View class="flex-row items-center gap-1">
-      <If when={props.skill.local_state !== "clean" && props.skill.local_state !== "unknown"}>
+      <If when={props.skill.localState !== "clean" && props.skill.localState !== "unknown"}>
         {() => (
           <Badge
-            label={props.text(localStateKeys[props.skill.local_state])}
-            tone={localStateTone[props.skill.local_state]}
+            label={props.text(localStateKeys[props.skill.localState])}
+            tone={localStateTone[props.skill.localState]}
             dot
           />
         )}
       </If>
       <If
-        when={props.skill.update_state === "available" || props.skill.update_state === "check_failed"}
+        when={props.skill.updateState === "available" || props.skill.updateState === "check_failed"}
       >
         {() => (
           <Badge
-            label={props.text(updateStateKeys[props.skill.update_state])}
-            tone={updateStateTone[props.skill.update_state]}
+            label={props.text(updateStateKeys[props.skill.updateState])}
+            tone={updateStateTone[props.skill.updateState]}
             dot
           />
         )}
@@ -102,7 +102,7 @@ function SkillActions(props: SkillItemProps) {
             busy={props.updating}
             disabled={props.busy}
             onPress={() => props.onUpdate(props.skill)}
-            testID={`library-update-${props.skill.display_name}`}
+            testID={`library-update-${props.skill.displayName}`}
           />
         )}
       </If>
@@ -114,7 +114,7 @@ function SkillActions(props: SkillItemProps) {
             busy={props.checking}
             disabled={props.busy}
             onPress={() => props.onCheck(props.skill)}
-            testID={`library-check-${props.skill.display_name}`}
+            testID={`library-check-${props.skill.displayName}`}
           />
         )}
       </If>
@@ -123,14 +123,14 @@ function SkillActions(props: SkillItemProps) {
         label={props.text("library.detail.title")}
         disabled={props.busy}
         onPress={() => props.onStatus(props.skill)}
-        testID={`library-status-${props.skill.display_name}`}
+        testID={`library-status-${props.skill.displayName}`}
       />
       <IconButton
         icon="rename"
         label={props.text("common.rename")}
         disabled={props.busy || deployed()}
         onPress={() => props.onRename(props.skill)}
-        testID={`library-rename-${props.skill.display_name}`}
+        testID={`library-rename-${props.skill.displayName}`}
       />
       <IconButton
         icon="trash"
@@ -138,7 +138,7 @@ function SkillActions(props: SkillItemProps) {
         tone="danger"
         disabled={props.busy}
         onPress={() => props.onDelete(props.skill)}
-        testID={`library-delete-${props.skill.display_name}`}
+        testID={`library-delete-${props.skill.displayName}`}
       />
     </View>
   );
@@ -161,23 +161,23 @@ function itemPress(props: SkillItemProps): (() => void) | undefined {
 /** A skill as one line of the list view. */
 export function SkillListRow(props: SkillItemProps) {
   return (
-    <ListRow onPress={itemPress(props)} testID={`library-skill-${props.skill.display_name}`}>
+    <ListRow onPress={itemPress(props)} testID={`library-skill-${props.skill.displayName}`}>
       <If when={props.selecting}>
         {() => (
           <View style={{ pointerEvents: "none" }}>
             <Checkbox
               checked={props.selected}
               disabled={props.busy}
-              label={props.skill.display_name}
+              label={props.skill.displayName}
               onChange={(checked) => props.onToggle(props.skill, checked)}
             />
           </View>
         )}
       </If>
-      <View class="flex-1 gap-0.5" testID={`library-open-${props.skill.display_name}`}>
+      <View class="flex-1 gap-0.5" testID={`library-open-${props.skill.displayName}`}>
         <View class="flex-row items-center gap-2">
           <Label variant="strong" lines={1}>
-            {props.skill.display_name}
+            {props.skill.displayName}
           </Label>
           <SkillBadges skill={props.skill} text={props.text} />
         </View>
@@ -204,7 +204,7 @@ export function SkillCard(props: SkillItemProps) {
     <Card
       class="flex-1 gap-2.5 p-4"
       onPress={itemPress(props)}
-      testID={`library-skill-${props.skill.display_name}`}
+      testID={`library-skill-${props.skill.displayName}`}
     >
       <View class="flex-row items-start gap-2.5">
         <If when={props.selecting}>
@@ -213,15 +213,15 @@ export function SkillCard(props: SkillItemProps) {
               <Checkbox
                 checked={props.selected}
                 disabled={props.busy}
-                label={props.skill.display_name}
+                label={props.skill.displayName}
                 onChange={(checked) => props.onToggle(props.skill, checked)}
               />
             </View>
           )}
         </If>
-        <View class="flex-1 gap-1" testID={`library-open-${props.skill.display_name}`}>
+        <View class="flex-1 gap-1" testID={`library-open-${props.skill.displayName}`}>
           <Label variant="strong" lines={1}>
-            {props.skill.display_name}
+            {props.skill.displayName}
           </Label>
           <Label variant="caption" tone="muted" lines={1}>
             {origin(props.skill, props.text)}

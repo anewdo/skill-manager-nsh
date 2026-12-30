@@ -115,8 +115,8 @@ test("a committed outcome updates only the Skill it names", () => {
   const changed = applyOutcome(
     [candidate("one"), candidate("two", { state: "deployed", mode: "link" })],
     {
-      agent_key: "claude",
-      skill_id: "one",
+      agentKey: "claude",
+      skillId: "one",
       enabled: true,
       mode: "copy",
       changed: true,

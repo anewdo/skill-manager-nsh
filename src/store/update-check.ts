@@ -200,7 +200,7 @@ export function createUpdateCheckScheduler(
       return;
     }
     const current = options.settings();
-    if (current === null || !current.auto_check_updates) {
+    if (current === null || !current.autoCheckUpdates) {
       activeRun?.cancel();
       return;
     }
@@ -219,7 +219,7 @@ export function createUpdateCheckScheduler(
       return;
     }
     const latest = options.settings();
-    if (latest === null || !latest.auto_check_updates) {
+    if (latest === null || !latest.autoCheckUpdates) {
       activeRun?.cancel();
       return;
     }
@@ -228,7 +228,7 @@ export function createUpdateCheckScheduler(
     const now = timers.now();
     const plan = planUpdateChecks(
       currentSkills,
-      latest.update_check_interval_hours,
+      latest.updateCheckIntervalHours,
       now,
       ledger,
       Math.max(startupReadyAt ?? 0, batchNotBefore),
@@ -269,7 +269,7 @@ export function createUpdateCheckScheduler(
       ledger.clear();
       batchNotBefore = 0;
       const current = options.settings();
-      if (current === null || !current.auto_check_updates) {
+      if (current === null || !current.autoCheckUpdates) {
         activeRun?.cancel();
       }
       void reconcile();

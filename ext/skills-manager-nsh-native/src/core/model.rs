@@ -1,3 +1,4 @@
+use nsh_core::prelude::{JsObject, PropEnum};
 use serde::{Deserialize, Serialize};
 
 use super::error::{AppError, Result};
@@ -25,15 +26,19 @@ macro_rules! string_enum {
     };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
 pub enum SourceType {
     #[serde(rename = "github")]
+    #[prop(rename = "github")]
     GitHub,
     #[serde(rename = "well_known")]
+    #[prop(rename = "well_known")]
     WellKnown,
     #[serde(rename = "folder")]
+    #[prop(rename = "folder")]
     Folder,
     #[serde(rename = "zip")]
+    #[prop(rename = "zip")]
     Zip,
 }
 
@@ -51,12 +56,16 @@ impl SourceType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalState {
+    #[prop(rename = "unknown")]
     Unknown,
+    #[prop(rename = "clean")]
     Clean,
+    #[prop(rename = "modified")]
     Modified,
+    #[prop(rename = "missing")]
     Missing,
 }
 
@@ -67,10 +76,12 @@ string_enum!(LocalState, {
     Missing => "missing"
 });
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum DeployMode {
+    #[prop(rename = "link")]
     Link,
+    #[prop(rename = "copy")]
     Copy,
 }
 
@@ -90,10 +101,12 @@ pub struct AgentRecord {
 }
 
 /// Whether a Target belongs to the user's workspace or to one project.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum DeployScope {
+    #[prop(rename = "global")]
     Global,
+    #[prop(rename = "project")]
     Project,
 }
 
@@ -125,7 +138,7 @@ pub struct PresetRecord {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsObject)]
 pub struct AgentDeploymentRecord {
     pub skill_id: String,
     pub dir_name: String,
@@ -176,12 +189,16 @@ pub struct PendingDeployment {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateState {
+    #[prop(rename = "unknown")]
     Unknown,
+    #[prop(rename = "up_to_date")]
     UpToDate,
+    #[prop(rename = "available")]
     Available,
+    #[prop(rename = "check_failed")]
     CheckFailed,
 }
 
@@ -192,45 +209,57 @@ string_enum!(UpdateState, {
     CheckFailed => "check_failed"
 });
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsObject)]
 pub struct OperationProgress {
     pub phase: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub current: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub total: Option<u64>,
     /// Bytes received so far, when the transport reports them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub bytes: Option<u64>,
     /// Total bytes, when the transport knows them before the transfer ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub bytes_total: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub detail: Option<String>,
     pub cancellable: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsObject)]
 pub struct SkillSource {
     pub source_type: SourceType,
     pub source_key: String,
     /// 市场条目标识；实际目录解析后仍保留，用于关联市场安装状态。
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub marketplace_skill_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub repository: Option<String>,
     /// URL 来源保存完整 refs/heads 或 refs/tags；市场来源为空，跟随当前默认分支。
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub git_ref: Option<String>,
     /// 已解析的仓库内目录；仓库根为 ""，尚未解析的市场条目为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub subpath: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub url: Option<String>,
     /// 本地导入来源的规范化绝对路径：文件夹为 Skill 目录，ZIP 为压缩包路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub digest: Option<String>,
 }
 
@@ -240,22 +269,29 @@ impl SkillSource {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
 pub struct InstalledSkill {
     pub id: String,
     pub display_name: String,
     pub root_relpath: String,
     pub root_key: String,
+    #[prop(nullable)]
     pub source: Option<SkillSource>,
+    #[prop(nullable)]
     pub installed_revision: Option<String>,
+    #[prop(nullable)]
     pub remote_revision: Option<String>,
+    #[prop(nullable)]
     pub baseline_hash: Option<String>,
+    #[prop(nullable)]
     pub current_hash: Option<String>,
     pub local_state: LocalState,
     pub update_state: UpdateState,
+    #[prop(nullable)]
     pub update_checked_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+    #[prop(nullable)]
     pub last_error: Option<String>,
 }
 
@@ -278,20 +314,23 @@ pub struct SkillDetail {
     pub local: LocalSkillInfo,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
 pub struct DeletedItem {
     pub id: String,
     pub display_name: String,
     /// Set when the database row was removed but leftover files could not be
     /// cleaned up; startup staging cleanup will retry the leftovers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[prop(skip_none)]
     pub cleanup_warning: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateConflictPolicy {
+    #[prop(rename = "reject")]
     Reject,
+    #[prop(rename = "overwrite")]
     Overwrite,
 }
 
@@ -307,41 +346,51 @@ impl UpdateConflictPolicy {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, PropEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
     #[default]
+    #[prop(rename = "zh_cn")]
     ZhCn,
+    #[prop(rename = "en")]
     En,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, PropEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
+    #[prop(rename = "light")]
     Light,
+    #[prop(rename = "dark")]
     Dark,
     #[default]
+    #[prop(rename = "system")]
     System,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, PropEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyMode {
     #[default]
+    #[prop(rename = "system")]
     System,
+    #[prop(rename = "none")]
     None,
+    #[prop(rename = "custom")]
     Custom,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsObject)]
 pub struct ProxySettings {
     pub mode: ProxyMode,
+    #[prop(nullable)]
     pub custom_url: Option<String>,
 }
 
 /// A prefix proxy placed in front of GitHub URLs, such as
 /// `https://gh-proxy.com/https://github.com/owner/repo.git`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsObject)]
+#[prop(rename = "GithubMirrorSettings")]
 pub struct GithubMirror {
     pub enabled: bool,
     pub url: String,
@@ -356,7 +405,7 @@ impl Default for GithubMirror {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsObject)]
 pub struct Settings {
     pub language: Language,
     pub theme: Theme,
@@ -419,11 +468,20 @@ impl Default for Settings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, PropEnum)]
+pub enum ConnectivityTarget {
+    #[prop(rename = "github")]
+    GitHub,
+    #[prop(rename = "skills_sh")]
+    SkillsSh,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsObject)]
 pub struct ConnectivityCheck {
-    pub target: String,
+    pub target: ConnectivityTarget,
     pub ok: bool,
     pub latency_ms: u64,
+    #[prop(nullable)]
     pub error: Option<String>,
 }
 

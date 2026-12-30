@@ -26,7 +26,7 @@ export function formatBytes(bytes: number | null): string {
 
 /** How far an operation is, from 0 to 100; `undefined` while its extent is unknown. */
 export function progressPercent(progress: OperationProgress | null): number | undefined {
-  if (!progress || progress.current === undefined || progress.total === undefined) {
+  if (!progress || progress.current == null || progress.total == null) {
     return undefined;
   }
   if (progress.total <= 0) {

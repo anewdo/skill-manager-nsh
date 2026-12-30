@@ -283,7 +283,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                   />
                 </View>
                 <Label variant="caption" tone="muted">{item().path}</Label>
-                <If when={item().skill?.display_name !== item().name ? item().skill?.display_name ?? null : null}>
+                <If when={item().skill?.displayName !== item().name ? item().skill?.displayName ?? null : null}>
                   {(name) => <Label variant="caption">{"→ " + name()}</Label>}
                 </If>
                 <If when={item().unmanaged_copy}>
@@ -291,7 +291,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                     <Label variant="caption" tone="warning">
                       {text("install.unmanagedCopy", {
                         copy: copy(),
-                        installed: item().skill?.root_relpath ?? "",
+                        installed: item().skill?.rootRelpath ?? "",
                       })}
                     </Label>
                   )}

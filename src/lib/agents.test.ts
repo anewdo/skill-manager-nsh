@@ -7,15 +7,15 @@ function settings(overrides: Partial<Settings> = {}): Settings {
   return {
     language: "zh_cn",
     theme: "system",
-    proxy: { mode: "system", custom_url: null },
-    github_mirror: { enabled: false, url: "https://gh-proxy.com" },
-    show_market_avatars: true,
-    hidden_agents: [],
-    agent_order: [],
-    deploy_mode: "link",
-    auto_check_updates: true,
-    update_check_interval_hours: 3,
-    project_history: [],
+    proxy: { mode: "system", customUrl: null },
+    githubMirror: { enabled: false, url: "https://gh-proxy.com" },
+    showMarketAvatars: true,
+    hiddenAgents: [],
+    agentOrder: [],
+    deployMode: "link",
+    autoCheckUpdates: true,
+    updateCheckIntervalHours: 3,
+    projectHistory: [],
     ...overrides,
   };
 }
@@ -23,20 +23,20 @@ function settings(overrides: Partial<Settings> = {}): Settings {
 function adapter(key: string, displayName: string): AgentAdapter {
   return {
     key,
-    display_name: displayName,
-    skills_dir: `.${key}/skills`,
-    detection_dir: `.${key}`,
-    project_skills_dir: `.${key}/skills`,
+    displayName: displayName,
+    skillsDir: `.${key}/skills`,
+    detectionDir: `.${key}`,
+    projectSkillsDir: `.${key}/skills`,
   };
 }
 
 function record(key: string, displayName: string): AgentRecord {
   return {
     key,
-    display_name: displayName,
-    global_skills_path: `/tmp/${key}`,
-    project_skills_path: null,
-    project_skills_relative: `.${key}/skills`,
+    displayName: displayName,
+    globalSkillsPath: `/tmp/${key}`,
+    projectSkillsPath: null,
+    projectSkillsRelative: `.${key}/skills`,
   };
 }
 
@@ -53,8 +53,8 @@ test("computes Agent summaries and recognizes only direct child paths", async ()
     adapters: [adapter("claude_code", "Claude Code"), adapter("codex", "Codex")],
     records: [record("zeta", "Zeta"), record("alpha", "Alpha")],
     settings: settings({
-      agent_order: ["codex"],
-      hidden_agents: ["alpha"],
+      agentOrder: ["codex"],
+      hiddenAgents: ["alpha"],
     }),
     home: "/home/user",
     pending: { codex: { paused: true, notes: ["pending"] } },

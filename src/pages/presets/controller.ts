@@ -69,13 +69,13 @@ export function createPresetsController(store: AppStore) {
   const drawerOpen = signal(false);
   const drawerQuery = signal("");
   const librarySkills = computed(() =>
-    [...store.skills()].sort((a, b) => a.display_name.localeCompare(b.display_name)),
+    [...store.skills()].sort((a, b) => a.displayName.localeCompare(b.displayName)),
   );
   const drawerSkills = computed(() =>
     filterPresetSkills(librarySkills(), drawerQuery(), store.descriptions()),
   );
   const memberIds = computed<ReadonlySet<string>>(
-    () => new Set(preset()?.skill_ids ?? []),
+    () => new Set(preset()?.skillIds ?? []),
   );
   const optimistic = signal<Readonly<Record<string, boolean>>>({});
   const pending = signal<ReadonlySet<string>>(new Set());
@@ -115,10 +115,10 @@ export function createPresetsController(store: AppStore) {
 
   function failureText(failure: PresetSkillFailure): string {
     const agent =
-      store.agents().find((item) => item.key === failure.agent_key)?.display_name ??
-      failure.agent_key;
+      store.agents().find((item) => item.key === failure.agentKey)?.display_name ??
+      failure.agentKey;
     return text("presets.notice.failure", {
-      skill: failure.skill_name,
+      skill: failure.skillName,
       agent,
       reason: deployFailureText(text, store.errorText, failure.error),
     });
@@ -172,7 +172,7 @@ export function createPresetsController(store: AppStore) {
       kind: "preset_sync",
       label: { name: current.name, source: "preset" },
       locks: presetMembershipLocks(
-        current.enabled_targets.map((item) => item.root_path),
+        current.enabledTargets.map((item) => item.rootPath),
         current.id,
         skill.id,
       ),
@@ -232,7 +232,7 @@ export function createPresetsController(store: AppStore) {
     drawerQuery,
     drawerSkills,
     drawerRows,
-    memberCount: computed(() => preset()?.skill_ids.length ?? 0),
+    memberCount: computed(() => preset()?.skillIds.length ?? 0),
     libraryCount: computed(() => store.skills().length),
     openDrawer,
     closeDrawer,

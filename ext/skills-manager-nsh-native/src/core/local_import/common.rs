@@ -2,6 +2,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use nsh_core::prelude::PropEnum;
 use serde::{Deserialize, Serialize};
 
 use crate::core::error::{AppError, ErrorCode, Result};
@@ -13,10 +14,12 @@ pub(crate) const MAX_SKILL_MD_BYTES: u64 = 1024 * 1024;
 pub(crate) const MAX_ZIP_BYTES: u64 = 50 * 1024 * 1024;
 pub(crate) const MAX_SKILL_BYTES: u64 = 100 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalSourceKind {
+    #[prop(rename = "folder")]
     Folder,
+    #[prop(rename = "zip")]
     Zip,
 }
 

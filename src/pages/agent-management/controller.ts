@@ -82,7 +82,7 @@ export function createAgentManagementController(store: AppStore) {
         : field === "global"
           ? pathLabel(agent.skills_path)
           : store.agentRecords().find((record) => record.key === agent.key)
-              ?.project_skills_path ?? "",
+              ?.projectSkillsPath ?? "",
     );
   }
 
@@ -127,10 +127,10 @@ export function createAgentManagementController(store: AppStore) {
     }
     const patch: AgentPatch =
       current.field === "name"
-        ? { display_name: value.trim() }
+        ? { displayName: value.trim() }
         : current.field === "global"
-          ? { global_skills_path: value }
-          : { project_skills_path: value };
+          ? { globalSkillsPath: value }
+          : { projectSkillsPath: value };
 
     saving.set(true);
     editError.set(null);
@@ -212,9 +212,9 @@ export function createAgentManagementController(store: AppStore) {
       return;
     }
     const draftValue: AgentDraft = {
-      display_name: name,
-      global_skills_path: createGlobal(),
-      project_skills_path: createProject().trim() === "" ? null : createProject(),
+      displayName: name,
+      globalSkillsPath: createGlobal(),
+      projectSkillsPath: createProject().trim() === "" ? null : createProject(),
     };
 
     creating.set(true);

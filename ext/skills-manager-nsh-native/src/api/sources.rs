@@ -1,54 +1,43 @@
 use std::sync::Arc;
 
-use nsh_core::{JsonValue, prelude::*};
-use serde::Serialize;
+use nsh_core::prelude::*;
 
 use crate::api::handles;
-use crate::api::native::{app_state, js_error, run_blocking, run_blocking_with_progress, to_json};
+use crate::api::native::{app_state, js_error, run_blocking, run_blocking_with_progress};
 use crate::core::agents::paths;
-use crate::core::error::AppError;
 use crate::core::model::SkillSource;
+use crate::core::operations::OperationEvent;
 use crate::core::sources::common::{canonical_source, download as download_source};
 
 /// Remote Skill downloads kept alive for the TSX layer to read and release.
 #[module]
 pub struct SourcesNative;
 
-#[derive(Serialize)]
+#[derive(Debug, JsObject)]
 pub struct DownloadedSource {
     pub id: String,
     pub source: SkillSource,
     pub root: String,
     pub relative_root: String,
+    #[prop(nullable)]
     pub revision: Option<String>,
+    #[prop(nullable)]
     pub digest: Option<String>,
 }
 
 #[module]
 impl SourcesNative {
     /// Validates a stored source and returns its canonical form.
-    pub async fn canonicalize(source: JsonValue) -> std::result::Result<JsonValue, JsError> {
-        let source: SkillSource = serde_json::from_value(source).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid skill source: {error}"
-            )))
-        })?;
-        run_blocking(move || canonical_source(source))
-            .await
-            .and_then(to_json)
+    pub async fn canonicalize(source: SkillSource) -> std::result::Result<SkillSource, JsError> {
+        run_blocking(move || canonical_source(source)).await
     }
 
     /// Downloads a remote Skill source and keeps its files until released.
     pub async fn download(
-        source: JsonValue,
+        source: SkillSource,
         task_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let source: SkillSource = serde_json::from_value(source).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid skill source: {error}"
-            )))
-        })?;
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<DownloadedSource, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
             let source = canonical_source(source)?;

@@ -46,14 +46,14 @@ export function classifyEntry(
   if (!info.exists) {
     return { kind: "missing" };
   }
-  if (info.is_link) {
-    const detail = info.link_target ?? info.link_error ?? "the link target could not be read";
+  if (info.isLink) {
+    const detail = info.linkTarget ?? info.linkError ?? "the link target could not be read";
     if (source === undefined) {
       return { kind: "link_elsewhere", detail };
     }
-    if (!info.target_exists) {
-      if (info.target_error !== null) {
-        return { kind: "unreadable", message: info.target_error };
+    if (!info.targetExists) {
+      if (info.targetError !== null) {
+        return { kind: "unreadable", message: info.targetError };
       }
       return { kind: "dangling_link", detail };
     }
@@ -66,10 +66,10 @@ export function classifyEntry(
     }
     return { kind: "unreadable", message: points.error };
   }
-  if (info.is_dir) {
+  if (info.isDir) {
     return { kind: "real_directory" };
   }
-  if (info.is_file) {
+  if (info.isFile) {
     return { kind: "file" };
   }
   return { kind: "special" };
@@ -83,10 +83,10 @@ function pointsToSkill(
   if (info.canonical !== null && sourceCanonical !== null) {
     return pathKey(info.canonical) === pathKey(sourceCanonical);
   }
-  if (info.link_target !== null) {
-    return pathKey(info.link_target) === pathKey(source.path);
+  if (info.linkTarget !== null) {
+    return pathKey(info.linkTarget) === pathKey(source.path);
   }
-  return { error: info.link_error ?? "the link target could not be read" };
+  return { error: info.linkError ?? "the link target could not be read" };
 }
 
 const deployReasonKeys: Record<DeploymentReason, MessageKey> = {
@@ -212,7 +212,7 @@ interface CandidateInput {
 /** One library Skill as the deployment drawer shows it. */
 export function candidateFor(input: CandidateInput): DeploymentCandidate {
   const { skill, record, occupied, root, sourcePath, sourceInfo, finalInfo } = input;
-  const dirName = record?.dir_name ?? pathBaseName(skill.root_relpath);
+  const dirName = record?.dirName ?? pathBaseName(skill.rootRelpath);
   const finalPath = displayPath(join(root, dirName));
   const source =
     sourcePath === null ? undefined : { path: sourcePath, info: sourceInfo };
@@ -220,8 +220,8 @@ export function candidateFor(input: CandidateInput): DeploymentCandidate {
     source !== undefined &&
     sourceInfo !== undefined &&
     sourceInfo.exists &&
-    sourceInfo.is_dir &&
-    !sourceInfo.is_link;
+    sourceInfo.isDir &&
+    !sourceInfo.isLink;
 
   if (record !== undefined) {
     let detail: string | undefined;
@@ -242,7 +242,7 @@ export function candidateFor(input: CandidateInput): DeploymentCandidate {
     }
     return {
       skill_id: skill.id,
-      display_name: skill.display_name,
+      display_name: skill.displayName,
       state: "deployed",
       mode: record.mode,
       ...(detail !== undefined ? { detail } : {}),
@@ -251,7 +251,7 @@ export function candidateFor(input: CandidateInput): DeploymentCandidate {
   if (!sourceOk) {
     return {
       skill_id: skill.id,
-      display_name: skill.display_name,
+      display_name: skill.displayName,
       state: "blocked",
       reason: "skill_missing",
       ...(sourcePath !== null ? { detail: displayPath(sourcePath) } : {}),
@@ -261,7 +261,7 @@ export function candidateFor(input: CandidateInput): DeploymentCandidate {
   if (other !== undefined) {
     return {
       skill_id: skill.id,
-      display_name: skill.display_name,
+      display_name: skill.displayName,
       state: "blocked",
       reason: "name_taken",
       detail: other,
@@ -271,14 +271,14 @@ export function candidateFor(input: CandidateInput): DeploymentCandidate {
   if (state.kind === "missing") {
     return {
       skill_id: skill.id,
-      display_name: skill.display_name,
+      display_name: skill.displayName,
       state: "available",
     };
   }
   const blocked = blockedReason(state);
   return {
     skill_id: skill.id,
-    display_name: skill.display_name,
+    display_name: skill.displayName,
     state: "blocked",
     reason: blocked.reason === "" ? "name_conflict" : blocked.reason,
     detail: blocked.detail ?? displayPath(finalPath),
@@ -300,7 +300,7 @@ export interface DrawerSources {
 export function buildDeploymentDrawer(input: DrawerSources): DeploymentDrawer {
   const { agent, pending, records, skills, dataDir, info } = input;
   const root = input.root ?? agent.skills_path;
-  const occupied = new Map(records.map((record) => [record.dir_key, record.skill_id]));
+  const occupied = new Map(records.map((record) => [record.dirKey, record.skillId]));
   const candidates = planCandidates(skills, records, root, dataDir).map((plan) =>
     candidateFor({
       skill: plan.skill,
@@ -342,7 +342,7 @@ export async function loadDeploymentDrawer(input: {
     const info = infos[index];
     if (info !== undefined) {
       byPath.set(path, info);
-      const raw = info.error ?? info.link_error ?? info.canonical_error ?? info.target_error;
+      const raw = info.error ?? info.linkError ?? info.canonicalError ?? info.targetError;
       if (raw !== null) {
         console.warn(`[deploy] inspect path=${JSON.stringify(path)} error=${JSON.stringify(raw)}`);
       }
@@ -365,14 +365,14 @@ function planCandidates(
   root: string,
   dataDir: string,
 ): CandidatePlan[] {
-  const recordBySkill = new Map(records.map((record) => [record.skill_id, record]));
+  const recordBySkill = new Map(records.map((record) => [record.skillId, record]));
   return [...skills].sort(compareSkills).map((skill) => {
     const record = recordBySkill.get(skill.id);
-    const dirName = record?.dir_name ?? pathBaseName(skill.root_relpath);
+    const dirName = record?.dirName ?? pathBaseName(skill.rootRelpath);
     const finalPath = displayPath(join(root, dirName));
     let sourcePath: string | null = null;
     try {
-      sourcePath = skillRootPath(dataDir, skill.root_relpath);
+      sourcePath = skillRootPath(dataDir, skill.rootRelpath);
     } catch {
       sourcePath = null;
     }
@@ -395,8 +395,8 @@ function uniqueCandidatePaths(plans: readonly CandidatePlan[]): string[] {
 }
 
 function compareSkills(left: InstalledSkill, right: InstalledSkill): number {
-  const byKey = compareStrings(nameKey(left.display_name), nameKey(right.display_name));
-  return byKey !== 0 ? byKey : compareStrings(left.display_name, right.display_name);
+  const byKey = compareStrings(nameKey(left.displayName), nameKey(right.displayName));
+  return byKey !== 0 ? byKey : compareStrings(left.displayName, right.displayName);
 }
 
 function compareStrings(left: string, right: string): number {
@@ -415,18 +415,18 @@ export function groupDeploymentSummary(
   adapters: readonly AgentAdapter[],
   records: readonly AgentRecord[],
 ): SkillDeploymentSummary[] {
-  const adapterNames = new Map(adapters.map((adapter) => [adapter.key, adapter.display_name]));
-  const customNames = new Map(records.map((record) => [record.key, record.display_name]));
+  const adapterNames = new Map(adapters.map((adapter) => [adapter.key, adapter.displayName]));
+  const customNames = new Map(records.map((record) => [record.key, record.displayName]));
   const grouped: SkillDeploymentSummary[] = [];
   for (const pair of pairs) {
     const displayName =
-      adapterNames.get(pair.agent_key) ?? customNames.get(pair.agent_key) ?? pair.agent_key;
-    const agent: DeploymentAgent = { key: pair.agent_key, display_name: displayName };
+      adapterNames.get(pair.agentKey) ?? customNames.get(pair.agentKey) ?? pair.agentKey;
+    const agent: DeploymentAgent = { key: pair.agentKey, display_name: displayName };
     const last = grouped[grouped.length - 1];
-    if (last !== undefined && last.skill_id === pair.skill_id) {
+    if (last !== undefined && last.skill_id === pair.skillId) {
       last.agents.push(agent);
     } else {
-      grouped.push({ skill_id: pair.skill_id, agents: [agent] });
+      grouped.push({ skill_id: pair.skillId, agents: [agent] });
     }
   }
   return grouped;

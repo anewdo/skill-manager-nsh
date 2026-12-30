@@ -102,39 +102,39 @@ export function normalizeSettingsPatch(current: Settings, patch: SettingsPatch):
     theme: patch.theme ?? current.theme,
     proxy: {
       mode: patch.proxy?.mode ?? current.proxy.mode,
-      custom_url:
+      customUrl:
         patch.proxy?.custom_url !== undefined
           ? patch.proxy.custom_url
-          : current.proxy.custom_url,
+          : current.proxy.customUrl,
     },
-    github_mirror: {
-      enabled: patch.github_mirror?.enabled ?? current.github_mirror.enabled,
+    githubMirror: {
+      enabled: patch.github_mirror?.enabled ?? current.githubMirror.enabled,
       url:
         patch.github_mirror?.url !== undefined
           ? patch.github_mirror.url
-          : current.github_mirror.url,
+          : current.githubMirror.url,
     },
-    show_market_avatars: patch.show_market_avatars ?? current.show_market_avatars,
-    hidden_agents:
+    showMarketAvatars: patch.show_market_avatars ?? current.showMarketAvatars,
+    hiddenAgents:
       patch.hidden_agents !== undefined
         ? [...patch.hidden_agents]
-        : [...current.hidden_agents],
-    agent_order:
-      patch.agent_order !== undefined ? [...patch.agent_order] : [...current.agent_order],
-    deploy_mode: patch.deploy_mode ?? current.deploy_mode,
-    auto_check_updates: patch.auto_check_updates ?? current.auto_check_updates,
-    update_check_interval_hours: normalizeUpdateCheckInterval(
-      patch.update_check_interval_hours ?? current.update_check_interval_hours,
+        : [...current.hiddenAgents],
+    agentOrder:
+      patch.agent_order !== undefined ? [...patch.agent_order] : [...current.agentOrder],
+    deployMode: patch.deploy_mode ?? current.deployMode,
+    autoCheckUpdates: patch.auto_check_updates ?? current.autoCheckUpdates,
+    updateCheckIntervalHours: normalizeUpdateCheckInterval(
+      patch.update_check_interval_hours ?? current.updateCheckIntervalHours,
     ),
-    project_history: normalizeProjectHistory(
-      patch.project_history ?? current.project_history,
+    projectHistory: normalizeProjectHistory(
+      patch.project_history ?? current.projectHistory,
     ),
   };
   return {
     ...merged,
     proxy: normalizeProxy(merged.proxy),
-    github_mirror: normalizeMirror(
-      merged.github_mirror,
+    githubMirror: normalizeMirror(
+      merged.githubMirror,
       patch.github_mirror?.url !== undefined,
     ),
   };
@@ -144,11 +144,11 @@ function normalizeProxy(proxy: ProxySettings): ProxySettings {
   if (proxy.mode !== "custom") {
     return proxy;
   }
-  const url = proxy.custom_url;
+  const url = proxy.customUrl;
   if (url === null || url === undefined) {
     throw appError("INVALID_INPUT", "custom proxy URL is required");
   }
-  return { mode: proxy.mode, custom_url: normalizeProxyUrl(url) };
+  return { mode: proxy.mode, customUrl: normalizeProxyUrl(url) };
 }
 
 function normalizeMirror(

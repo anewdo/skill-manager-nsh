@@ -1,4 +1,4 @@
-mod common;
+pub(crate) mod common;
 pub mod inspect;
 pub mod install;
 pub mod manage;

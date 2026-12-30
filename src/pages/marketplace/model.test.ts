@@ -10,8 +10,8 @@ function entry(name: string, sourceType: SourceType = "github"): MarketplaceSkil
     source: "owner/repo",
     installs: 10,
     lineage: {
-      source_type: sourceType,
-      source_key: `${sourceType}:owner/repo/${name}`,
+      sourceType: sourceType,
+      sourceKey: `${sourceType}:owner/repo/${name}`,
       repository: "owner/repo",
       subpath: name,
     },
@@ -21,20 +21,20 @@ function entry(name: string, sourceType: SourceType = "github"): MarketplaceSkil
 function skill(id: string, sourceKey: string | null): InstalledSkill {
   return {
     id,
-    display_name: id,
-    root_relpath: id,
-    root_key: id,
-    source: sourceKey === null ? null : { source_type: "github", source_key: sourceKey },
-    installed_revision: null,
-    remote_revision: null,
-    baseline_hash: null,
-    current_hash: null,
-    local_state: "clean",
-    update_state: "unknown",
-    update_checked_at: null,
-    created_at: 0,
-    updated_at: 0,
-    last_error: null,
+    displayName: id,
+    rootRelpath: id,
+    rootKey: id,
+    source: sourceKey === null ? null : { sourceType: "github", sourceKey: sourceKey },
+    installedRevision: null,
+    remoteRevision: null,
+    baselineHash: null,
+    currentHash: null,
+    localState: "clean",
+    updateState: "unknown",
+    updateCheckedAt: null,
+    createdAt: 0,
+    updatedAt: 0,
+    lastError: null,
   };
 }
 
@@ -49,7 +49,7 @@ test("filters the entries by source type", () => {
 
 test("collects the lineage keys of the skills whose files still exist", () => {
   const missing = skill("gone", "github:owner/repo/gone");
-  missing.local_state = "missing";
+  missing.localState = "missing";
   const keys = installedLineages([
     skill("one", "github:owner/repo/one"),
     skill("two", "well-known:example.com/two"),
@@ -63,11 +63,11 @@ test("collects the lineage keys of the skills whose files still exist", () => {
 test("recognizes a marketplace entry after its real repository directory is resolved", () => {
   const installed = skill("display-name", "github:owner/repo/skills/real-directory");
   installed.source = {
-    source_type: "github",
-    source_key: "github:owner/repo/skills/real-directory",
+    sourceType: "github",
+    sourceKey: "github:owner/repo/skills/real-directory",
     repository: "owner/repo",
     subpath: "skills/real-directory",
-    marketplace_skill_id: "market-name",
+    marketplaceSkillId: "market-name",
   };
   expect([...installedLineages([installed])].sort()).toEqual([
     "github:owner/repo/market-name",

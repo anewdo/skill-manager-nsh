@@ -23,25 +23,25 @@ function skill(
 ): InstalledSkill {
   return {
     id,
-    display_name: id,
-    root_relpath: `scope/${id}`,
-    root_key: `scope/${id}`,
+    displayName: id,
+    rootRelpath: `scope/${id}`,
+    rootKey: `scope/${id}`,
     source: {
-      source_type: "github",
-      source_key: overrides.sourceKey ?? `github:owner/repo/${id}`,
+      sourceType: "github",
+      sourceKey: overrides.sourceKey ?? `github:owner/repo/${id}`,
       repository: overrides.repository ?? "owner/repo",
       subpath: id,
     },
-    installed_revision: null,
-    remote_revision: null,
-    baseline_hash: null,
-    current_hash: null,
-    local_state: overrides.localState ?? "clean",
-    update_state: overrides.updateState ?? "unknown",
-    update_checked_at: null,
-    created_at: 0,
-    updated_at: 0,
-    last_error: null,
+    installedRevision: null,
+    remoteRevision: null,
+    baselineHash: null,
+    currentHash: null,
+    localState: overrides.localState ?? "clean",
+    updateState: overrides.updateState ?? "unknown",
+    updateCheckedAt: null,
+    createdAt: 0,
+    updatedAt: 0,
+    lastError: null,
   };
 }
 
@@ -124,19 +124,19 @@ test("labels remote and local import sources", () => {
   expect(sourceLabel(skill("one").source)).toBe("owner/repo");
   expect(sourceLabel(null)).toBe("");
   expect(hasRemoteSource(skill("one").source)).toBe(true);
-  const wellKnown = { source_type: "well_known" as const, source_key: "well-known:example.com/x" };
+  const wellKnown = { sourceType: "well_known" as const, sourceKey: "well-known:example.com/x" };
   expect(sourceLabel(wellKnown)).toBe("well-known:example.com/x");
   expect(hasRemoteSource(wellKnown)).toBe(true);
   const folder = {
-    source_type: "folder" as const,
-    source_key: "folder:c:\\skills\\demo",
+    sourceType: "folder" as const,
+    sourceKey: "folder:c:\\skills\\demo",
     path: "c:\\skills\\demo",
   };
   expect(hasRemoteSource(folder)).toBe(false);
   expect(sourceLabel(folder)).toBe("c:\\skills\\demo");
   const zip = {
-    source_type: "zip" as const,
-    source_key: "zip:c:\\bundle.zip#nested",
+    sourceType: "zip" as const,
+    sourceKey: "zip:c:\\bundle.zip#nested",
     path: "c:\\bundle.zip",
     subpath: "nested",
   };

@@ -6,10 +6,10 @@ function preset(id: string): Preset {
   return {
     id,
     name: id,
-    skill_ids: [],
-    enabled_targets: [],
-    created_at: 1,
-    updated_at: 1,
+    skillIds: [],
+    enabledTargets: [],
+    createdAt: 1,
+    updatedAt: 1,
   };
 }
 

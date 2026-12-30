@@ -59,7 +59,7 @@ export function createDownloads(
 
   function sample(snapshot: OperationSnapshot): void {
     const bytes = snapshot.progress?.bytes;
-    if (bytes === undefined) {
+    if (bytes == null) {
       return;
     }
     const now = Date.now();

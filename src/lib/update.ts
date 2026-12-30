@@ -72,8 +72,8 @@ function checkForwarder(
     if (progress.bytes !== undefined) {
       mapped.bytes = progress.bytes;
     }
-    if (progress.bytes_total !== undefined) {
-      mapped.bytes_total = progress.bytes_total;
+    if (progress.bytesTotal !== undefined) {
+      mapped.bytesTotal = progress.bytesTotal;
     }
     context.onEvent({ type: "progress", progress: mapped });
   };
@@ -86,13 +86,13 @@ async function cachedTarget(
   forward: (event: OperationEvent) => void,
 ): Promise<GitRemoteTarget> {
   const url = source.url;
-  if (url === undefined) {
+  if (url == null) {
     throw appError("INVALID_INPUT", "GitHub source URL is required");
   }
-  const key = cacheKey(url, source.git_ref ?? null);
+  const key = cacheKey(url, source.gitRef ?? null);
   let pending = session.targets.get(key);
   if (pending === undefined) {
-    pending = api.resolveGitTarget(url, source.git_ref ?? null, session.context.id, forward);
+    pending = api.resolveGitTarget(url, source.gitRef ?? null, session.context.id, forward);
     session.targets.set(key, pending);
   }
   const resolved = await pending;
@@ -157,7 +157,7 @@ async function checkRemote(
     throw appError("UNSUPPORTED", "skill has no remote source");
   }
   const source = await api.canonicalizeSource(skill.source);
-  if (source.source_type !== "github") {
+  if (source.sourceType !== "github") {
     const downloaded = await api.downloadSource(source, context.id, forward);
     try {
       const summary = await api.contentSummary(downloaded.root);
@@ -199,7 +199,7 @@ async function checkRemote(
     return downloadedGitContent(
       source,
       inspected.identity,
-      skill.baseline_hash,
+      skill.baselineHash,
       summary.hash,
       staged.revision ?? staged.digest ?? null,
     );
@@ -226,8 +226,8 @@ async function recordCheckSuccess(
     }
     return await api.updateUpdateCheck(
       skill.id,
-      skill.baseline_hash,
-      skill.source?.source_key ?? null,
+      skill.baselineHash,
+      skill.source?.sourceKey ?? null,
       remote.revision,
       updateState,
       checkedAt,
@@ -251,9 +251,9 @@ async function recordCheckFailure(
       }
       const updated = await api.updateUpdateCheck(
         skill.id,
-        skill.baseline_hash,
-        skill.source?.source_key ?? null,
-        skill.remote_revision,
+        skill.baselineHash,
+        skill.source?.sourceKey ?? null,
+        skill.remoteRevision,
         "check_failed",
         checkedAt,
         failure.message,
@@ -298,7 +298,7 @@ export async function checkUpdates(
           phase: "checking",
           current: index,
           total,
-          ...(skill !== null ? { detail: skill.display_name } : {}),
+          ...(skill !== null ? { detail: skill.displayName } : {}),
           cancellable: true,
         });
       } catch (error) {
@@ -319,7 +319,7 @@ export async function checkUpdates(
       const forward = checkForwarder(context, {
         index,
         total,
-        name: skill.display_name,
+        name: skill.displayName,
       });
       const checkedAt = Date.now();
       let remote: RemoteContent;
@@ -384,7 +384,7 @@ export async function checkUpdates(
       changed = true;
       const item: UpdateCheckItem = {
         id: skill.id,
-        display_name: skill.display_name,
+        display_name: skill.displayName,
         update_state: updateState,
         remote_revision: remote.revision,
         checked_at: checkedAt,
@@ -425,9 +425,8 @@ export async function applyUpdate(
       api.commitUpdate(
         downloaded.id,
         validated.skill.id,
-        validated.skill.root_relpath,
+        validated.skill.rootRelpath,
         policy,
-        { phase: "installing", cancellable: false },
         context.id,
         context.onEvent,
       ),

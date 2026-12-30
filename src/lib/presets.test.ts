@@ -12,20 +12,20 @@ import {
 function skill(id: string, name = id): InstalledSkill {
   return {
     id,
-    display_name: name,
-    root_relpath: name,
-    root_key: name,
+    displayName: name,
+    rootRelpath: name,
+    rootKey: name,
     source: null,
-    installed_revision: null,
-    remote_revision: null,
-    baseline_hash: null,
-    current_hash: null,
-    local_state: "clean",
-    update_state: "unknown",
-    update_checked_at: null,
-    created_at: 1,
-    updated_at: 1,
-    last_error: null,
+    installedRevision: null,
+    remoteRevision: null,
+    baselineHash: null,
+    currentHash: null,
+    localState: "clean",
+    updateState: "unknown",
+    updateCheckedAt: null,
+    createdAt: 1,
+    updatedAt: 1,
+    lastError: null,
   };
 }
 
@@ -33,10 +33,10 @@ function preset(overrides: Partial<Preset> = {}): Preset {
   return {
     id: "p1",
     name: "Daily",
-    skill_ids: ["one", "two"],
-    enabled_targets: [],
-    created_at: 1,
-    updated_at: 1,
+    skillIds: ["one", "two"],
+    enabledTargets: [],
+    createdAt: 1,
+    updatedAt: 1,
     ...overrides,
   };
 }
@@ -49,9 +49,9 @@ function enabledTarget(
   return {
     id: "t1",
     scope,
-    root_path: rootPath,
-    project_root: scope === "project" ? "/work/app" : null,
-    agent_keys: agentKeys,
+    rootPath,
+    projectRoot: scope === "project" ? "/work/app" : null,
+    agentKeys,
   };
 }
 
@@ -67,7 +67,7 @@ test("members follow the Preset order and skip Skills gone from the library", ()
   const members = presetMemberSkills(preset(), [skill("two"), skill("one")]);
   expect(members.map((item) => item.id)).toEqual(["one", "two"]);
   expect(
-    presetMemberSkills(preset({ skill_ids: ["one", "gone"] }), [skill("one")]).map(
+    presetMemberSkills(preset({ skillIds: ["one", "gone"] }), [skill("one")]).map(
       (item) => item.id,
     ),
   ).toEqual(["one"]);
@@ -88,7 +88,7 @@ test("search matches names, paths and descriptions", () => {
 
 test("an enabled Target turns the Preset on for each of its Agents in that scope and root", () => {
   const shared = preset({
-    enabled_targets: [enabledTarget("global", "/home/skills", "claude", "codex")],
+    enabledTargets: [enabledTarget("global", "/home/skills", "claude", "codex")],
   });
   expect(isPresetEnabledForTarget(shared, target("claude", "/home/skills"))).toBe(true);
   expect(isPresetEnabledForTarget(shared, target("codex", "/home/skills"))).toBe(true);
@@ -100,7 +100,7 @@ test("an enabled Target turns the Preset on for each of its Agents in that scope
   expect(isPresetEnabledForTarget(preset(), target("claude", "/home/skills"))).toBe(false);
 
   const project = preset({
-    enabled_targets: [
+    enabledTargets: [
       enabledTarget("project", "/work/app/.claude/skills", "claude"),
     ],
   });
@@ -120,13 +120,13 @@ test("coverage names the enabled Presets containing one Skill for the current Ta
     preset({
       id: "p1",
       name: "Daily",
-      enabled_targets: [enabledTarget("global", "/home/skills", "claude")],
+      enabledTargets: [enabledTarget("global", "/home/skills", "claude")],
     }),
     preset({
       id: "p2",
       name: "Work",
-      skill_ids: ["one"],
-      enabled_targets: [enabledTarget("global", "/home/skills", "claude")],
+      skillIds: ["one"],
+      enabledTargets: [enabledTarget("global", "/home/skills", "claude")],
     }),
     preset({ id: "p3", name: "Off" }),
   ];

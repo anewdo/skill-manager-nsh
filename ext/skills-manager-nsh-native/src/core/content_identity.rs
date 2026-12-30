@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use nsh_core::prelude::JsObject;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
@@ -16,7 +17,7 @@ pub struct ContentEntry {
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsObject)]
 pub struct ContentSummary {
     pub hash: String,
     pub file_count: u64,

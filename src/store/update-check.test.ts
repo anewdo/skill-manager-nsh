@@ -21,23 +21,23 @@ function settings(overrides: Partial<Settings> = {}): Settings {
   return {
     language: "zh_cn",
     theme: "system",
-    proxy: { mode: "system", custom_url: null },
-    github_mirror: { enabled: false, url: "https://gh-proxy.com" },
-    show_market_avatars: true,
-    hidden_agents: [],
-    agent_order: [],
-    deploy_mode: "link",
-    auto_check_updates: true,
-    update_check_interval_hours: 3,
-    project_history: [],
+    proxy: { mode: "system", customUrl: null },
+    githubMirror: { enabled: false, url: "https://gh-proxy.com" },
+    showMarketAvatars: true,
+    hiddenAgents: [],
+    agentOrder: [],
+    deployMode: "link",
+    autoCheckUpdates: true,
+    updateCheckIntervalHours: 3,
+    projectHistory: [],
     ...overrides,
   };
 }
 
 function source(): SkillSource {
   return {
-    source_type: "github",
-    source_key: "github:owner/repo/skills/one",
+    sourceType: "github",
+    sourceKey: "github:owner/repo/skills/one",
     repository: "owner/repo",
     subpath: "skills/one",
     url: "https://github.com/owner/repo.git",
@@ -51,20 +51,20 @@ function skill(
 ): InstalledSkill {
   return {
     id,
-    display_name: displayName,
-    root_relpath: id,
-    root_key: id,
+    displayName: displayName,
+    rootRelpath: id,
+    rootKey: id,
     source: source(),
-    installed_revision: null,
-    remote_revision: null,
-    baseline_hash: "hash",
-    current_hash: "hash",
-    local_state: "clean",
-    update_state: "unknown",
-    update_checked_at: null,
-    created_at: 1,
-    updated_at: 1,
-    last_error: null,
+    installedRevision: null,
+    remoteRevision: null,
+    baselineHash: "hash",
+    currentHash: "hash",
+    localState: "clean",
+    updateState: "unknown",
+    updateCheckedAt: null,
+    createdAt: 1,
+    updatedAt: 1,
+    lastError: null,
     ...overrides,
   };
 }
@@ -329,7 +329,7 @@ test("disabling auto checks cancels the active run and re-enabling resumes", asy
   await harness.clock.advance(3000);
   expect(harness.checks.length).toBe(1);
 
-  harness.setSettings(settings({ auto_check_updates: false }));
+  harness.setSettings(settings({ autoCheckUpdates: false }));
   harness.scheduler.settingsChanged();
   await flush();
   expect(harness.checks[0].isCancelRequested()).toBe(true);

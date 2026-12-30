@@ -8,7 +8,7 @@ const MAX_PATH_DEPTH = 16;
 /** Builds the canonical source of one GitHub URL import candidate. */
 export function urlSource(repository: string, gitRef: string, root: string): SkillSource {
   const base = marketplaceSource(repository, "skill");
-  if (base.source_type !== "github" || base.repository === undefined) {
+  if (base.sourceType !== "github" || base.repository === undefined) {
     throw appError("INVALID_INPUT", "URL import requires a GitHub repository");
   }
   if (root !== "") {
@@ -16,10 +16,10 @@ export function urlSource(repository: string, gitRef: string, root: string): Ski
   }
   validateGitReference(gitRef);
   return {
-    source_type: "github",
-    source_key: `github:${JSON.stringify([base.repository, gitRef, root])}`,
+    sourceType: "github",
+    sourceKey: `github:${JSON.stringify([base.repository, gitRef, root])}`,
     repository: base.repository,
-    git_ref: gitRef,
+    gitRef: gitRef,
     subpath: root,
     url: base.url,
   };

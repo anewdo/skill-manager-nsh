@@ -1,14 +1,14 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use nsh_core::{JsonValue, prelude::*};
-use serde::Serialize;
+use nsh_core::prelude::*;
 use sha2::{Digest, Sha256};
 
 use crate::api::handles;
-use crate::api::native::{app_state, js_error, run_blocking, run_blocking_silently, to_json};
+use crate::api::native::{app_state, js_error, run_blocking, run_blocking_silently};
 use crate::core::archive::extract_zip;
-use crate::core::directory_scan::{PathInfo, inspect, scan_directory};
+use crate::core::content_identity::ContentSummary;
+use crate::core::directory_scan::{DirectoryScan, PathInfo, inspect, scan_directory};
 use crate::core::error::AppError;
 use crate::core::local_import::common::{
     ArchiveDir, LocalSourceKind, MAX_ZIP_BYTES, display_path, read_limited, resolve_local_input,
@@ -22,40 +22,43 @@ use crate::core::sources::common::SilentObserver;
 #[module]
 pub struct FsNative;
 
-#[derive(Serialize)]
-struct ResolvedLocalPath {
-    path: String,
-    kind: LocalSourceKind,
+#[derive(Debug, JsObject)]
+pub struct ResolvedLocalPath {
+    pub path: String,
+    pub kind: LocalSourceKind,
 }
 
-#[derive(Serialize)]
-struct ScannedCandidate {
-    root: String,
-    relative_root: String,
-    metadata: SkillMetadata,
+#[derive(Debug, JsObject)]
+pub struct ScannedCandidate {
+    pub root: String,
+    pub relative_root: String,
+    pub metadata: SkillMetadata,
 }
 
-#[derive(Serialize)]
-struct SkillScanIssue {
-    relative_root: String,
-    error: AppError,
+#[derive(Debug, JsObject)]
+pub struct SkillScanIssue {
+    pub relative_root: String,
+    pub error: AppError,
 }
 
-#[derive(Serialize)]
-struct SkillScanResult {
-    candidates: Vec<ScannedCandidate>,
-    issues: Vec<SkillScanIssue>,
+#[derive(Debug, JsObject)]
+pub struct SkillScanResult {
+    pub candidates: Vec<ScannedCandidate>,
+    pub issues: Vec<SkillScanIssue>,
 }
 
-#[derive(Serialize)]
-struct ExtractedArchive {
-    changed: bool,
-    id: Option<String>,
-    root: Option<String>,
-    digest: Option<String>,
+#[derive(Debug, JsObject)]
+pub struct ExtractedArchive {
+    pub changed: bool,
+    #[prop(nullable)]
+    pub id: Option<String>,
+    #[prop(nullable)]
+    pub root: Option<String>,
+    #[prop(nullable)]
+    pub digest: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, JsObject)]
 pub(crate) struct StagedSkill {
     pub(crate) id: String,
     pub(crate) relative_root: String,
@@ -64,13 +67,8 @@ pub(crate) struct StagedSkill {
 #[module]
 impl FsNative {
     /// Inspects paths without following links for the entry's own type.
-    pub async fn inspect_paths(paths: Vec<String>) -> std::result::Result<JsonValue, JsError> {
-        run_blocking(move || {
-            let infos: Vec<PathInfo> = paths.iter().map(|path| inspect(Path::new(path))).collect();
-            Ok(infos)
-        })
-        .await
-        .and_then(to_json)
+    pub async fn inspect_paths(paths: Vec<String>) -> std::result::Result<Vec<PathInfo>, JsError> {
+        run_blocking(move || Ok(paths.iter().map(|path| inspect(Path::new(path))).collect())).await
     }
 
     /// Reads a UTF-8 file with one bounded read for paths outside dataDir grants.
@@ -82,14 +80,14 @@ impl FsNative {
     }
 
     /// Computes a directory tree's content hash, file count and total bytes.
-    pub async fn content_summary(path: String) -> std::result::Result<JsonValue, JsError> {
-        run_blocking(move || crate::core::content_identity::content_summary(Path::new(&path)))
-            .await
-            .and_then(to_json)
+    pub async fn content_summary(path: String) -> std::result::Result<ContentSummary, JsError> {
+        run_blocking(move || crate::core::content_identity::content_summary(Path::new(&path))).await
     }
 
     /// Resolves a local import input into a canonical folder or ZIP file path.
-    pub async fn resolve_local_path(input: String) -> std::result::Result<JsonValue, JsError> {
+    pub async fn resolve_local_path(
+        input: String,
+    ) -> std::result::Result<ResolvedLocalPath, JsError> {
         run_blocking(move || {
             let (path, kind) = resolve_local_input(&input)?;
             Ok(ResolvedLocalPath {
@@ -98,21 +96,20 @@ impl FsNative {
             })
         })
         .await
-        .and_then(to_json)
     }
 
     /// Snapshots one directory with entry path info and SKILL.md metadata.
     pub async fn scan_skill_directory(
         path: String,
         max_entries: u64,
-    ) -> std::result::Result<JsonValue, JsError> {
-        run_blocking(move || scan_directory(Path::new(&path), max_entries))
-            .await
-            .and_then(to_json)
+    ) -> std::result::Result<DirectoryScan, JsError> {
+        run_blocking(move || scan_directory(Path::new(&path), max_entries)).await
     }
 
     /// Walks one real directory and returns every SKILL.md candidate plus issues.
-    pub async fn scan_skill_candidates(root: String) -> std::result::Result<JsonValue, JsError> {
+    pub async fn scan_skill_candidates(
+        root: String,
+    ) -> std::result::Result<SkillScanResult, JsError> {
         run_blocking(move || {
             let scan = scan_skill_root(Path::new(&root))?;
             Ok(SkillScanResult {
@@ -136,14 +133,13 @@ impl FsNative {
             })
         })
         .await
-        .and_then(to_json)
     }
 
     /// Extracts a ZIP archive into a temporary handle unless its digest matches.
     pub async fn extract_zip(
         path: String,
         old_digest: Option<String>,
-    ) -> std::result::Result<JsonValue, JsError> {
+    ) -> std::result::Result<ExtractedArchive, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking(move || {
             let path = Path::new(&path);
@@ -173,20 +169,14 @@ impl FsNative {
             })
         })
         .await
-        .and_then(to_json)
     }
 
     /// Copies one candidate into a staged artifact for an atomic commit.
     pub async fn stage_skill(
         source_root: String,
-        metadata: JsonValue,
+        metadata: SkillMetadata,
         task_id: String,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let metadata: SkillMetadata = serde_json::from_value(metadata).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid skill metadata: {error}"
-            )))
-        })?;
+    ) -> std::result::Result<StagedSkill, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_silently(task_id, move |context| {
             let downloaded = stage_skill(

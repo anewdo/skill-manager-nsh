@@ -185,7 +185,7 @@ export function SettingsPage(props: { store: AppStore }) {
                         <Label variant="caption" tone={check().ok ? "default" : "danger"}>
                           {`${text(targetKeys[check().target])} · ${
                             check().ok
-                              ? text("settings.proxy.test.ok", { latency: check().latency_ms })
+                              ? text("settings.proxy.test.ok", { latency: check().latencyMs })
                               : connectivityFailureText(text, check().error ?? "")
                           }`}
                         </Label>

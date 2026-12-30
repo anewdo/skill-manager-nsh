@@ -28,7 +28,7 @@ export function LibraryDialogs(props: { store: AppStore; controller: LibraryCont
       >
         <TextField
           value={c.renameValue()}
-          placeholder={c.renameTarget()?.display_name ?? ""}
+          placeholder={c.renameTarget()?.displayName ?? ""}
           onChange={c.editRename}
           onSubmit={c.submitRename}
           testID="library-rename-input"
@@ -62,11 +62,11 @@ export function LibraryDialogs(props: { store: AppStore; controller: LibraryCont
         <Label>
           {c.deleteSingle() !== null && c.deleteAgentCount() > 0
             ? text("library.delete.deployed", {
-                name: c.deleteSingle()?.display_name ?? "",
+                name: c.deleteSingle()?.displayName ?? "",
                 count: c.deleteAgentCount(),
               })
             : c.deleteSingle() !== null
-              ? text("library.delete.single", { name: c.deleteSingle()?.display_name ?? "" })
+              ? text("library.delete.single", { name: c.deleteSingle()?.displayName ?? "" })
               : text("library.delete.batch", { count: c.deleteItems().length })}
         </Label>
         <If when={c.deleteDeployedCount() > 0 && c.deleteSingle() === null}>
@@ -79,12 +79,12 @@ export function LibraryDialogs(props: { store: AppStore; controller: LibraryCont
             />
           )}
         </If>
-        <If when={c.deleteItems().some((skill) => skill.local_state === "modified")}>
+        <If when={c.deleteItems().some((skill) => skill.localState === "modified")}>
           {() => (
             <Banner
               tone="warning"
               message={text("library.delete.modifiedWarning", {
-                count: c.deleteItems().filter((skill) => skill.local_state === "modified").length,
+                count: c.deleteItems().filter((skill) => skill.localState === "modified").length,
               })}
             />
           )}
@@ -110,7 +110,7 @@ export function LibraryDialogs(props: { store: AppStore; controller: LibraryCont
       >
         <Label>
           {text("library.update.confirm.message", {
-            name: c.overwriteTarget()?.display_name ?? "",
+            name: c.overwriteTarget()?.displayName ?? "",
           })}
         </Label>
       </Modal>

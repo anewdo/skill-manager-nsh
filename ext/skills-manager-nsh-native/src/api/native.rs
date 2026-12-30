@@ -2,12 +2,12 @@ use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use nsh_core::{JsonValue, prelude::*};
-use serde::Serialize;
+use nsh_core::prelude::*;
 
 use crate::core::agents::paths;
 use crate::core::central_repo::{CentralRepo, capture_app_dirs};
-use crate::core::deploy::service as deploy_service;
+use crate::core::deploy::common::DeploymentOutcome;
+use crate::core::deploy::service::{self as deploy_service, DeploymentScope};
 use crate::core::error::{AppError, Result};
 use crate::core::model::{DeployMode, OperationProgress};
 use crate::core::operations::{OperationContext, OperationEvent, OperationEventSink};
@@ -37,19 +37,12 @@ impl AppNative {
         agent_key: String,
         skill_id: String,
         enabled: bool,
-        mode: String,
-        scope: JsonValue,
+        mode: DeployMode,
+        scope: DeploymentScope,
         task_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<DeploymentOutcome, JsError> {
         let state = app_state().map_err(js_error)?;
-        let mode = DeployMode::parse(&mode)
-            .map_err(|_| js_error(AppError::invalid_input("invalid deployment mode")))?;
-        let scope = serde_json::from_value(scope).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid deployment scope: {error}"
-            )))
-        })?;
         run_blocking_with_progress(task_id, on_event, move |context| {
             let home = paths::home_directory()?;
             deploy_service::set(
@@ -101,11 +94,11 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 /// pool, relaying its progress events to the callback on the engine thread.
 pub(crate) async fn run_blocking_with_progress<T>(
     task_id: String,
-    on_event: Callback<JsonValue>,
+    on_event: Callback<OperationEvent>,
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
-) -> std::result::Result<JsonValue, JsError>
+) -> std::result::Result<T, JsError>
 where
-    T: Serialize + Send + 'static,
+    T: Send + 'static,
 {
     let channel = spawn_worker_thread(task_id, work).map_err(js_error)?;
     relay_worker_events(channel, on_event).await
@@ -116,18 +109,18 @@ where
 pub(crate) async fn run_blocking_silently<T>(
     task_id: String,
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
-) -> std::result::Result<JsonValue, JsError>
+) -> std::result::Result<T, JsError>
 where
-    T: Serialize + Send + 'static,
+    T: Send + 'static,
 {
     capture_app_dirs().map_err(js_error)?;
     let token = tasks::token(&task_id).map_err(js_error)?;
     let sink: OperationEventSink = Arc::new(|_| {});
     let context = OperationContext::new(token, sink);
-    run_blocking(move || work(context)).await.and_then(to_json)
+    run_blocking(move || work(context)).await
 }
 
-fn spawn_worker_thread<T: Serialize + Send + 'static>(
+fn spawn_worker_thread<T: Send + 'static>(
     task_id: String,
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
 ) -> Result<WorkerChannel<T>> {
@@ -154,10 +147,10 @@ fn spawn_worker_thread<T: Serialize + Send + 'static>(
 /// final result keep their order.
 async fn relay_worker_events<T>(
     channel: WorkerChannel<T>,
-    on_event: Callback<JsonValue>,
-) -> std::result::Result<JsonValue, JsError>
+    on_event: Callback<OperationEvent>,
+) -> std::result::Result<T, JsError>
 where
-    T: Serialize + Send + 'static,
+    T: Send + 'static,
 {
     let WorkerChannel { mut messages } = channel;
     let mut last_progress: Option<Instant> = None;
@@ -228,7 +221,7 @@ where
                         post_event(&on_event, &event);
                     }
                 }
-                return result.map_err(js_error).and_then(to_json);
+                return result.map_err(js_error);
             }
         }
     }
@@ -238,7 +231,7 @@ where
 }
 
 fn flush_progress(
-    callback: &Callback<JsonValue>,
+    callback: &Callback<OperationEvent>,
     pending: &mut Option<OperationProgress>,
     last_progress: &mut Option<Instant>,
 ) {
@@ -248,18 +241,16 @@ fn flush_progress(
 }
 
 fn post_progress(
-    callback: &Callback<JsonValue>,
+    callback: &Callback<OperationEvent>,
     progress: OperationProgress,
     last_progress: &mut Option<Instant>,
 ) {
-    post_event(callback, &OperationEvent::Progress { progress });
+    callback.post(OperationEvent::Progress { progress });
     *last_progress = Some(Instant::now());
 }
 
-fn post_event(callback: &Callback<JsonValue>, event: &OperationEvent) {
-    if let Ok(value) = serde_json::to_value(event) {
-        callback.post(value);
-    }
+fn post_event(callback: &Callback<OperationEvent>, event: &OperationEvent) {
+    callback.post(event.clone());
 }
 
 pub(crate) async fn run_blocking<T>(
@@ -272,12 +263,6 @@ where
     blocking(work)
         .await
         .map_err(|error| js_error(AppError::internal(format!("blocking task failed: {error}"))))?
-        .map_err(js_error)
-}
-
-pub(crate) fn to_json<T: Serialize>(value: T) -> std::result::Result<JsonValue, JsError> {
-    serde_json::to_value(value)
-        .map_err(AppError::from)
         .map_err(js_error)
 }
 
@@ -295,6 +280,7 @@ pub(crate) fn js_error(error: AppError) -> JsError {
 mod tests {
     use super::*;
     use crate::core::error::ErrorCode;
+    use nsh_core::JsonValue;
 
     #[test]
     fn native_errors_keep_structured_fields() {

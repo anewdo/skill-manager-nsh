@@ -353,7 +353,7 @@ export function createAppStore(): AppStore {
       if (current === null) {
         throw appError("INTERNAL", "settings are unavailable");
       }
-      const hidden = current.hidden_agents.filter((item) => item !== key);
+      const hidden = current.hiddenAgents.filter((item) => item !== key);
       if (!visible) {
         hidden.push(key);
         hidden.sort();
@@ -450,16 +450,16 @@ export function createAppStore(): AppStore {
   async function loadSettings(): Promise<void> {
     try {
       const loaded = await api.getSettings();
-      const interval = normalizeUpdateCheckInterval(loaded.update_check_interval_hours);
+      const interval = normalizeUpdateCheckInterval(loaded.updateCheckIntervalHours);
       const value =
-        interval === loaded.update_check_interval_hours
+        interval === loaded.updateCheckIntervalHours
           ? loaded
           : { ...loaded, update_check_interval_hours: interval };
       settings.set(value);
       settingsError.set(null);
       setColorScheme(value.theme);
       autoUpdates?.settingsChanged();
-      if (interval !== loaded.update_check_interval_hours) {
+      if (interval !== loaded.updateCheckIntervalHours) {
         toasts.push("warning", text("settings.update.intervalInvalid"));
       }
     } catch (error) {
@@ -501,8 +501,8 @@ export function createAppStore(): AppStore {
       settingsError.set(null);
       setColorScheme(value.theme);
       if (
-        current.auto_check_updates !== value.auto_check_updates ||
-        current.update_check_interval_hours !== value.update_check_interval_hours
+        current.autoCheckUpdates !== value.autoCheckUpdates ||
+        current.updateCheckIntervalHours !== value.updateCheckIntervalHours
       ) {
         autoUpdates?.settingsChanged();
       }
@@ -555,7 +555,7 @@ export function createAppStore(): AppStore {
       const existing = skills().find((item) => item.id === conflictId);
       toasts.push(
         "warning",
-        text("install.conflict", { name: existing?.display_name ?? conflictId }),
+        text("install.conflict", { name: existing?.displayName ?? conflictId }),
       );
       return;
     }
@@ -563,7 +563,7 @@ export function createAppStore(): AppStore {
       return;
     }
     const result = snapshot.result as InstallResult | null;
-    const name = result?.display_name ?? "";
+    const name = result?.displayName ?? "";
     const reused = result !== null && tracker.installedBefore.includes(result.id);
     if (result !== null) {
       skills.set([...skills().filter((skill) => skill.id !== result.id), result]);
@@ -579,7 +579,7 @@ export function createAppStore(): AppStore {
         "info",
         text("install.unmanagedCopy", {
           copy: result.unmanaged_copy,
-          installed: result.root_relpath,
+          installed: result.rootRelpath,
         }),
       );
     }
@@ -595,7 +595,7 @@ export function createAppStore(): AppStore {
     installRetries.set(operationId, () => startInstall(source, label));
     installs.set([
       ...installs(),
-      { operationId, sourceKey: source.source_key, installedBefore },
+      { operationId, sourceKey: source.sourceKey, installedBefore },
     ]);
   }
 

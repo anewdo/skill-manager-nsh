@@ -96,7 +96,7 @@ export async function loadSkillPreview(
   if (local !== null) {
     return local;
   }
-  const cached = previewGet(source.source_key);
+  const cached = previewGet(source.sourceKey);
   if (cached !== null) {
     return cached;
   }
@@ -106,14 +106,14 @@ export async function loadSkillPreview(
     const manifest = parseSkillManifest(skillMd, join(handle.root, "SKILL.md"));
     const preview: SkillPreview = {
       source: { ...handle.source, digest: handle.digest ?? undefined },
-      relative_root: handle.relative_root,
+      relative_root: handle.relativeRoot,
       name: manifest.name,
       description: manifest.description,
       skill_md: skillMd,
       revision: handle.revision,
       digest: handle.digest,
     };
-    previewInsert(source.source_key, preview);
+    previewInsert(source.sourceKey, preview);
     return preview;
   } finally {
     await api.releaseDownloadedSource(handle.id).catch(() => undefined);
@@ -265,38 +265,38 @@ async function localPreview(
   context: { skills: InstalledSkill[]; dataDir: string },
 ): Promise<SkillPreview | null> {
   let skill =
-    context.skills.find((candidate) => candidate.source?.source_key === source.source_key) ??
+    context.skills.find((candidate) => candidate.source?.sourceKey === source.sourceKey) ??
     null;
   if (
     skill === null &&
-    source.source_type === "github" &&
+    source.sourceType === "github" &&
     source.repository !== undefined &&
-    source.marketplace_skill_id !== undefined &&
+    source.marketplaceSkillId !== undefined &&
     source.subpath === undefined &&
-    source.git_ref === undefined
+    source.gitRef === undefined
   ) {
     skill =
       context.skills.find(
         (candidate) =>
-          candidate.source?.source_type === "github" &&
+          candidate.source?.sourceType === "github" &&
           candidate.source.repository === source.repository &&
-          candidate.source.marketplace_skill_id === source.marketplace_skill_id &&
-          candidate.source.git_ref == null,
+          candidate.source.marketplaceSkillId === source.marketplaceSkillId &&
+          candidate.source.gitRef == null,
       ) ?? null;
   }
   if (skill === null) {
     return null;
   }
-  const root = joinLibrarySkill(context.dataDir, skill.root_relpath);
+  const root = joinLibrarySkill(context.dataDir, skill.rootRelpath);
   const skillMd = await readSkillDocument(root);
   const manifest = parseSkillManifest(skillMd, join(root, "SKILL.md"));
   return {
     source: skill.source ?? source,
-    relative_root: skill.root_relpath,
+    relative_root: skill.rootRelpath,
     name: manifest.name,
     description: manifest.description,
     skill_md: skillMd,
-    revision: skill.installed_revision,
+    revision: skill.installedRevision,
     digest: skill.source?.digest ?? null,
   };
 }
@@ -452,11 +452,11 @@ function marketplaceSkill(
     throw invalidResponse(`skills.sh entry has an invalid source: ${errorMessage(error)}`);
   }
   const normalizedSource =
-    lineage.source_type === "github"
+    lineage.sourceType === "github"
       ? (lineage.repository as string)
       : source.trim().toLowerCase();
   return {
-    id: lineage.source_key,
+    id: lineage.sourceKey,
     skill_id: skillId.trim(),
     name,
     source: normalizedSource,

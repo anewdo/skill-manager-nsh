@@ -15,7 +15,7 @@ export const statusFilters: StatusFilter[] = [
 ];
 
 export function isUpdateAvailable(skill: InstalledSkill): boolean {
-  return skill.update_state === "available";
+  return skill.updateState === "available";
 }
 
 export function matchesFilter(skill: InstalledSkill, filter: StatusFilter): boolean {
@@ -25,7 +25,7 @@ export function matchesFilter(skill: InstalledSkill, filter: StatusFilter): bool
   if (filter === "update_available") {
     return isUpdateAvailable(skill);
   }
-  return skill.local_state === filter;
+  return skill.localState === filter;
 }
 
 function matchesQuery(skill: InstalledSkill, term: string): boolean {
@@ -33,15 +33,15 @@ function matchesQuery(skill: InstalledSkill, term: string): boolean {
     return true;
   }
   const values = [
-    skill.display_name,
-    skill.root_relpath,
-    skill.source?.source_key,
+    skill.displayName,
+    skill.rootRelpath,
+    skill.source?.sourceKey,
     skill.source?.repository,
-    skill.source?.git_ref,
+    skill.source?.gitRef,
     skill.source?.subpath,
     skill.source?.path,
   ];
-  return values.some((value) => value !== undefined && value.toLowerCase().includes(term));
+  return values.some((value) => value != null && value.toLowerCase().includes(term));
 }
 
 export function filterSkills(
@@ -63,8 +63,8 @@ export function filterCounts(skills: readonly InstalledSkill[]): Record<StatusFi
     update_available: 0,
   };
   for (const skill of skills) {
-    if (skill.local_state !== "unknown") {
-      counts[skill.local_state] += 1;
+    if (skill.localState !== "unknown") {
+      counts[skill.localState] += 1;
     }
     if (isUpdateAvailable(skill)) {
       counts.update_available += 1;
@@ -102,7 +102,7 @@ export function skillById(
 export function hasRemoteSource(source: SkillSource | null): boolean {
   return (
     source !== null &&
-    (source.source_type === "github" || source.source_type === "well_known")
+    (source.sourceType === "github" || source.sourceType === "well_known")
   );
 }
 
@@ -111,16 +111,16 @@ export function sourceLabel(source: SkillSource | null): string {
   if (source === null) {
     return "";
   }
-  if (source.source_type === "folder" || source.source_type === "zip") {
-    if (source.path === undefined) {
-      return source.source_key;
+  if (source.sourceType === "folder" || source.sourceType === "zip") {
+    if (source.path == null) {
+      return source.sourceKey;
     }
-    if (source.source_type === "zip" && source.subpath && source.subpath !== ".") {
+    if (source.sourceType === "zip" && source.subpath && source.subpath !== ".") {
       return `${source.path}!/${source.subpath}`;
     }
     return source.path;
   }
-  return source.repository ?? source.source_key;
+  return source.repository ?? source.sourceKey;
 }
 
 /** The card view's column count for the window's width in points. */

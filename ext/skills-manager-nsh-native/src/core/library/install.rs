@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use chrono::Utc;
+use nsh_core::prelude::JsObject;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -41,11 +42,12 @@ pub(crate) struct TakeoverOrigin {
     pub(crate) source_dir_name: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsObject)]
 pub struct CommitOutcome {
     pub skill: InstalledSkill,
     pub reused: bool,
     pub updated: bool,
+    #[prop(nullable)]
     pub unmanaged_copy: Option<String>,
     pub copy_failures: Vec<CopySyncFailure>,
 }

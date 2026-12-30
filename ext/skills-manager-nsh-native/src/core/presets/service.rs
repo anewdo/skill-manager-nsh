@@ -279,7 +279,7 @@ fn preset_view(store: &Store, preset: &PresetRecord) -> Result<PresetView> {
         };
         enabled_targets.push(PresetTargetView {
             id: target.id.clone(),
-            scope: target.scope.as_str().to_owned(),
+            scope: target.scope,
             root_path: target.root_path,
             project_root: target.project_root,
             agent_keys: store.target_agents(&target_id)?,

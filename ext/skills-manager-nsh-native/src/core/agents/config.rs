@@ -2,6 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use nsh_core::prelude::JsObject;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -13,11 +14,12 @@ use crate::core::model::AgentRecord;
 use crate::core::store::Store;
 
 /// What creating a custom Agent asks for.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsObject)]
 pub struct AgentDraft {
     pub display_name: String,
     pub global_skills_path: String,
     #[serde(default)]
+    #[prop(nullable)]
     pub project_skills_path: Option<String>,
 }
 

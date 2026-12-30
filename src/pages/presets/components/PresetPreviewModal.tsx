@@ -15,8 +15,8 @@ export function PresetPreviewModal(props: {
       store={props.store}
       open={c.previewOpen()}
       title={
-        c.previewSkill()?.display_name ??
-        detail()?.skill.display_name ??
+        c.previewSkill()?.displayName ??
+        detail()?.skill.displayName ??
         text("library.detail.title")
       }
       subtitle={detail()?.local.path}

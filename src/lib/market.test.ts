@@ -20,7 +20,7 @@ test("parses leaderboard and search responses and rejects malformed payloads", (
   expect(skills[0].source).toBe("owner/repo");
   expect(skills[0].name).toBe("Demo");
   expect(skills[0].installs).toBe(120);
-  expect(skills[0].lineage.source_key).toBe("github:owner/repo/demo");
+  expect(skills[0].lineage.sourceKey).toBe("github:owner/repo/demo");
   expect(skills[1].id).toBe("well_known:example.com/site");
   expect(skills[1].name).toBe("site");
 
@@ -58,13 +58,13 @@ test("parses leaderboard and search responses and rejects malformed payloads", (
 
 test("builds canonical marketplace sources", () => {
   const github = marketplaceSource("Owner/Repo.git", "nested/skill");
-  expect(github.source_key).toBe("github:owner/repo/nested/skill");
+  expect(github.sourceKey).toBe("github:owner/repo/nested/skill");
   expect(github.repository).toBe("owner/repo");
   expect(github.url).toBe("https://github.com/owner/repo.git");
 
   const website = marketplaceSource("WWW.Example.COM", "ui");
-  expect(website.source_type).toBe("well_known");
-  expect(website.source_key).toBe("well_known:www.example.com/ui");
+  expect(website.sourceType).toBe("well_known");
+  expect(website.sourceKey).toBe("well_known:www.example.com/ui");
   expect(website.url).toBe("https://skills.sh/site/www.example.com/ui");
 
   for (const [source, skillId] of [

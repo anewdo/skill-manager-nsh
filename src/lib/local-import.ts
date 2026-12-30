@@ -143,7 +143,7 @@ export function createLocalImportSession(): LocalImportSession {
     const candidates: LocalCandidateRecord[] = scan.candidates.map((scanned) => {
       const metadata = scanned.metadata;
       const root = displayPath(scanned.root);
-      const candidatePath = folderCandidatePath(path, scanned.relative_root);
+      const candidatePath = folderCandidatePath(path, scanned.relativeRoot);
       const identity = folderCandidateIdentity(root);
       return {
         candidate: {
@@ -167,7 +167,7 @@ export function createLocalImportSession(): LocalImportSession {
       digest: null,
       failed: false,
       issues: scan.issues.map((issue) => ({
-        path: folderCandidatePath(path, issue.relative_root),
+        path: folderCandidatePath(path, issue.relativeRoot),
         error: issue.error,
       })),
       candidates,
@@ -209,7 +209,7 @@ export function createLocalImportSession(): LocalImportSession {
     }
     const candidates: LocalCandidateRecord[] = scan.candidates.map((scanned) => {
       const metadata = scanned.metadata;
-      const relativeRoot = scanned.relative_root;
+      const relativeRoot = scanned.relativeRoot;
       const identity = zipCandidateIdentity(id, digest, relativeRoot);
       return {
         candidate: {
@@ -236,7 +236,7 @@ export function createLocalImportSession(): LocalImportSession {
       digest,
       failed: false,
       issues: scan.issues.map((issue) => ({
-        path: zipCandidatePath(path, issue.relative_root),
+        path: zipCandidatePath(path, issue.relativeRoot),
         error: issue.error,
       })),
       candidates,
@@ -260,13 +260,13 @@ export function createLocalImportSession(): LocalImportSession {
       // missing root.
       return failedSource(id, root, "agent", root, appError("IO", info.error));
     }
-    if (!info.target_exists) {
-      if (info.target_error !== null) {
-        return failedSource(id, root, "agent", root, appError("IO", info.target_error));
+    if (!info.targetExists) {
+      if (info.targetError !== null) {
+        return failedSource(id, root, "agent", root, appError("IO", info.targetError));
       }
       return null;
     }
-    if (!info.target_is_dir) {
+    if (!info.targetIsDir) {
       return failedSource(
         id,
         root,
@@ -285,7 +285,7 @@ export function createLocalImportSession(): LocalImportSession {
       );
     }
     const deployments = await api.deploymentsForRoot(root);
-    const deployedKeys = new Set(deployments.map((record) => record.dir_key));
+    const deployedKeys = new Set(deployments.map((record) => record.dirKey));
     const home = homeDirectory();
     const candidates: LocalCandidateRecord[] = [];
     for (const entry of scan.entries) {
@@ -296,7 +296,7 @@ export function createLocalImportSession(): LocalImportSession {
       ) {
         continue;
       }
-      if (!entry.info.exists || entry.info.is_link || !entry.info.is_dir) {
+      if (!entry.info.exists || entry.info.isLink || !entry.info.isDir) {
         continue;
       }
       if (entry.metadata === null) {
@@ -325,11 +325,11 @@ export function createLocalImportSession(): LocalImportSession {
         metadata,
         recordSource: null,
         takeover: {
-          agent_key: agent.key,
+          agentKey: agent.key,
           home,
-          agent_root: root,
-          source_root: entry.path,
-          source_dir_name: entry.name,
+          agentRoot: root,
+          sourceRoot: entry.path,
+          sourceDirName: entry.name,
         },
         archiveId: null,
       });
@@ -514,13 +514,6 @@ export function createLocalImportSession(): LocalImportSession {
             detail: candidate.name,
             cancellable: true,
           });
-          const installing = {
-            phase: "installing",
-            current,
-            total,
-            detail: candidate.name,
-            cancellable: false,
-          };
           // Look up any existing library Skill before taking the locks so a
           // local re-import serializes with concurrent deploys of that Skill.
           const installed =
@@ -531,14 +524,12 @@ export function createLocalImportSession(): LocalImportSession {
                 ? api.commitTakeover(
                     handleId,
                     record.takeover,
-                    installing,
                     context.id,
                     context.onEvent,
                   )
                 : api.commitPrepared(
                     handleId,
                     record.recordSource,
-                    installing,
                     context.id,
                     context.onEvent,
                   ),

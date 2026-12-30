@@ -1,8 +1,10 @@
-use nsh_core::{JsonValue, prelude::*};
+use nsh_core::prelude::*;
 
-use crate::api::native::{app_state, js_error, run_blocking, run_blocking_with_progress, to_json};
+use crate::api::native::{app_state, js_error, run_blocking, run_blocking_with_progress};
 use crate::core::agents::paths;
-use crate::core::error::AppError;
+use crate::core::deploy::service::DeploymentScope;
+use crate::core::operations::OperationEvent;
+use crate::core::presets::common::{PresetDeploymentOutcome, PresetSyncOutcome, PresetView};
 use crate::core::presets::service::{self as preset_service, PresetDeploymentRequest};
 
 /// Preset CRUD, membership and deployment primitives.
@@ -12,44 +14,39 @@ pub struct PresetsNative;
 #[module]
 impl PresetsNative {
     /// Returns every Preset with its members and enabled Targets.
-    pub async fn list() -> std::result::Result<JsonValue, JsError> {
+    pub async fn list() -> std::result::Result<Vec<PresetView>, JsError> {
         run_blocking(|| {
             let state = app_state()?;
             preset_service::list_presets(&state.store)
         })
         .await
-        .and_then(to_json)
     }
 
     /// Creates a Preset and returns it.
-    pub async fn create(name: String) -> std::result::Result<JsonValue, JsError> {
+    pub async fn create(name: String) -> std::result::Result<PresetView, JsError> {
         run_blocking(move || {
             let state = app_state()?;
             preset_service::create_preset(&state.store, &name)
         })
         .await
-        .and_then(to_json)
     }
 
     /// Renames a Preset and returns it.
-    pub async fn rename(id: String, name: String) -> std::result::Result<JsonValue, JsError> {
+    pub async fn rename(id: String, name: String) -> std::result::Result<PresetView, JsError> {
         run_blocking(move || {
             let state = app_state()?;
             preset_service::rename_preset(&state.store, &id, &name)
         })
         .await
-        .and_then(to_json)
     }
 
     /// Removes a Preset. Deployments stay as they are.
-    pub async fn delete(id: String) -> std::result::Result<JsonValue, JsError> {
+    pub async fn delete(id: String) -> std::result::Result<(), JsError> {
         run_blocking(move || {
             let state = app_state()?;
-            preset_service::delete_preset(&state.store, &id)?;
-            Ok(())
+            preset_service::delete_preset(&state.store, &id)
         })
         .await
-        .and_then(to_json)
     }
 
     /// Adds or removes one Skill from a Preset and syncs enabled Targets.
@@ -58,8 +55,8 @@ impl PresetsNative {
         skill_id: String,
         included: bool,
         task_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<PresetSyncOutcome, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
             preset_service::set_preset_membership(
@@ -79,15 +76,10 @@ impl PresetsNative {
         agent_key: String,
         preset_id: String,
         enabled: bool,
-        scope: JsonValue,
+        scope: DeploymentScope,
         task_id: String,
-        on_event: Callback<JsonValue>,
-    ) -> std::result::Result<JsonValue, JsError> {
-        let scope = serde_json::from_value(scope).map_err(|error| {
-            js_error(AppError::invalid_input(format!(
-                "invalid deployment scope: {error}"
-            )))
-        })?;
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<PresetDeploymentOutcome, JsError> {
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
             let home = paths::home_directory()?;

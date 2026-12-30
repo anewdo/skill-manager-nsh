@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
+use nsh_core::prelude::JsObject;
 use serde::Serialize;
 
 use crate::core::agents::common::is_link;
@@ -11,7 +12,7 @@ use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::local_import::common::{MAX_SKILL_MD_BYTES, read_metadata};
 use crate::core::metadata::{SkillMetadata, parse_skill_md_content};
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, JsObject)]
 pub struct PathInfo {
     /// Whether `lstat` found the entry.
     pub exists: bool,
@@ -20,10 +21,13 @@ pub struct PathInfo {
     pub is_dir: bool,
     pub is_file: bool,
     /// Size of the entry itself, from `lstat`.
+    #[prop(nullable)]
     pub size: Option<u64>,
     /// The link target resolved against the entry's parent.
+    #[prop(nullable)]
     pub link_target: Option<String>,
     /// `fs::canonicalize` result, when it succeeded.
+    #[prop(nullable)]
     pub canonical: Option<String>,
     /// `fs::canonicalize` failed with NotFound (a dangling link).
     pub dangling: bool,
@@ -34,23 +38,29 @@ pub struct PathInfo {
     /// `fs::metadata` (following links) reports a regular file.
     pub target_is_file: bool,
     /// Size of the followed target, from `stat`.
+    #[prop(nullable)]
     pub target_size: Option<u64>,
     /// `fs::metadata` (following links) failed with an error other than NotFound.
+    #[prop(nullable)]
     pub target_error: Option<String>,
+    #[prop(nullable)]
     pub error: Option<String>,
+    #[prop(nullable)]
     pub link_error: Option<String>,
+    #[prop(nullable)]
     pub canonical_error: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsObject)]
 pub struct ScannedDirectoryEntry {
     pub name: String,
     pub path: String,
     pub info: PathInfo,
+    #[prop(nullable)]
     pub metadata: Option<SkillMetadata>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsObject)]
 pub struct DirectoryScan {
     pub root: PathInfo,
     pub entries: Vec<ScannedDirectoryEntry>,

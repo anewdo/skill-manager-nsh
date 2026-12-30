@@ -114,7 +114,7 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
                 <Badge label={text(`import.local.status.${item().status}`)} tone={item().status === "failed" ? "danger" : item().status === "cancelled" ? "neutral" : "success"} />
               </View>
               <Label variant="caption" tone="muted">{item().path || "/"}</Label>
-              <If when={item().skill?.display_name !== item().name ? item().skill?.display_name ?? null : null}>
+              <If when={item().skill?.displayName !== item().name ? item().skill?.displayName ?? null : null}>
                 {(name) => <Label variant="caption">{"→ " + name()}</Label>}
               </If>
               <If when={item().error}>{(error) => <Label variant="caption" tone="danger">{props.store.errorText(error())}</Label>}</If>

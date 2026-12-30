@@ -156,11 +156,11 @@ export function applyOutcome(
   outcome: DeploymentOutcome,
 ): DeploymentCandidate[] {
   return candidates.map((candidate) =>
-    candidate.skill_id === outcome.skill_id
+    candidate.skill_id === outcome.skillId
       ? {
           ...candidate,
           state: outcome.enabled ? "deployed" : "available",
-          mode: outcome.enabled ? outcome.mode : undefined,
+          mode: outcome.enabled ? (outcome.mode ?? undefined) : undefined,
           reason: undefined,
           detail: undefined,
         }

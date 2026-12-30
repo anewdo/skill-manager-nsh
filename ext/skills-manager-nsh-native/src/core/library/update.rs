@@ -1,6 +1,7 @@
 use std::fs;
 
 use chrono::Utc;
+use nsh_core::prelude::JsObject;
 use uuid::Uuid;
 
 use super::common::{
@@ -21,10 +22,10 @@ use crate::core::sources::github::common::GitVerification;
 use crate::core::store::Store;
 
 /// The Skill record and canonical remote source an update downloads for.
-#[derive(Debug)]
-pub(crate) struct ValidatedUpdate {
-    pub(crate) skill: InstalledSkill,
-    pub(crate) source: SkillSource,
+#[derive(Debug, JsObject)]
+pub struct ValidatedUpdate {
+    pub skill: InstalledSkill,
+    pub source: SkillSource,
 }
 
 /// Read-only check before an update downloads anything, returning the
@@ -56,7 +57,7 @@ pub(crate) fn validate_update(
 /// The committed Skill and any deployed copies that could not be refreshed.
 /// Once the library commit lands, copy sync issues are reported here rather
 /// than failing the whole update.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, JsObject)]
 pub struct UpdateOutcome {
     pub skill: InstalledSkill,
     pub copy_failures: Vec<CopySyncFailure>,

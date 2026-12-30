@@ -35,10 +35,12 @@ let adaptersPromise: Promise<AgentAdapter[]> | null = null;
 /** Loads the built-in Agent adapter table once. */
 export function loadAgentAdapters(): Promise<AgentAdapter[]> {
   if (adaptersPromise === null) {
-    adaptersPromise = api.agentAdapters().catch((error) => {
-      adaptersPromise = null;
-      throw error;
-    });
+    adaptersPromise = Promise.resolve()
+      .then(() => api.agentAdapters())
+      .catch((error) => {
+        adaptersPromise = null;
+        throw error;
+      });
   }
   return adaptersPromise;
 }
@@ -65,11 +67,11 @@ export function resolveAgents(input: {
   for (const adapter of input.adapters) {
     agents.push({
       key: adapter.key,
-      display_name: adapter.display_name,
+      display_name: adapter.displayName,
       is_custom: false,
-      main_path: joinHome(input.home, adapter.detection_dir),
-      skills_path: joinHome(input.home, adapter.skills_dir),
-      project_skills_relative: adapter.project_skills_dir || null,
+      main_path: joinHome(input.home, adapter.detectionDir),
+      skills_path: joinHome(input.home, adapter.skillsDir),
+      project_skills_relative: adapter.projectSkillsDir || null,
     });
   }
 
@@ -77,21 +79,21 @@ export function resolveAgents(input: {
     .filter((record) => !builtinKeys.has(record.key))
     .slice()
     .sort((left, right) => {
-      const byName = compareStrings(left.display_name.toLowerCase(), right.display_name.toLowerCase());
+      const byName = compareStrings(left.displayName.toLowerCase(), right.displayName.toLowerCase());
       return byName !== 0 ? byName : compareStrings(left.key, right.key);
     });
   for (const record of custom) {
     agents.push({
       key: record.key,
-      display_name: record.display_name,
+      display_name: record.displayName,
       is_custom: true,
-      main_path: record.global_skills_path,
-      skills_path: record.global_skills_path,
-      project_skills_relative: record.project_skills_relative,
+      main_path: record.globalSkillsPath,
+      skills_path: record.globalSkillsPath,
+      project_skills_relative: record.projectSkillsRelative,
     });
   }
 
-  const order = input.settings.agent_order;
+  const order = input.settings.agentOrder;
   return agents
     .map((agent, index) => {
       const position = order.indexOf(agent.key);
@@ -111,7 +113,7 @@ export async function computeAgentSummaries(input: {
   home: string;
   pending: Record<string, PendingInspection>;
 }): Promise<AgentSummary[]> {
-  const hidden = new Set(input.settings.hidden_agents);
+  const hidden = new Set(input.settings.hiddenAgents);
   const agents: AgentSummary[] = resolveAgents(input).map((agent) => ({
     key: agent.key,
     display_name: agent.display_name,
@@ -138,9 +140,9 @@ export async function computeAgentSummaries(input: {
       agent.deploy_notes = pending.notes;
     }
     if (!agent.is_custom) {
-      agent.detected = infos[index * 2]?.target_exists === true;
+      agent.detected = infos[index * 2]?.targetExists === true;
     }
-    agent.path_exists = infos[index * 2 + 1]?.target_is_dir === true;
+    agent.path_exists = infos[index * 2 + 1]?.targetIsDir === true;
   });
 
   return agents;
@@ -189,14 +191,14 @@ export async function scanAgentDirectory(input: {
     return snapshot;
   }
   const rootInfo = scan.root;
-  if (!rootInfo.target_exists) {
+  if (!rootInfo.targetExists) {
     if (rootInfo.error !== null) {
       snapshot.error = appError("IO", rootInfo.error);
     }
     return snapshot;
   }
   snapshot.exists = true;
-  if (!rootInfo.target_is_dir) {
+  if (!rootInfo.targetIsDir) {
     snapshot.error = appError("IO", `${root} is not a directory`);
     return snapshot;
   }
@@ -205,13 +207,13 @@ export async function scanAgentDirectory(input: {
   const managedSources = new Map<string, "skills_sh" | "import">();
   const libraryRoots: string[] = [];
   for (const skill of input.skills) {
-    skillNames.set(skill.id, skill.display_name);
+    skillNames.set(skill.id, skill.displayName);
     const fromMarketplace =
       skill.source !== null &&
-      (skill.source.marketplace_skill_id !== undefined ||
-        skill.source.source_type === "well_known");
+      (skill.source.marketplaceSkillId !== undefined ||
+        skill.source.sourceType === "well_known");
     managedSources.set(skill.id, fromMarketplace ? "skills_sh" : "import");
-    libraryRoots.push(join(input.dataDir, "skills", ...skill.root_relpath.split("/")));
+    libraryRoots.push(join(input.dataDir, "skills", ...skill.rootRelpath.split("/")));
   }
 
   const libraryInfos = libraryRoots.length > 0
@@ -223,13 +225,13 @@ export async function scanAgentDirectory(input: {
     const resolved = info?.canonical ?? normalizePath(libraryRoots[index]);
     libraryPaths.set(pathKey(resolved), {
       skillId: skill.id,
-      displayName: skill.display_name,
+      displayName: skill.displayName,
     });
   });
 
-  const deployments = new Map<string, { skill_id: string }>();
+  const deployments = new Map<string, { skillId: string }>();
   for (const deployment of await api.deploymentsForRoot(root)) {
-    deployments.set(deployment.dir_key, deployment);
+    deployments.set(deployment.dirKey, deployment);
   }
 
   for (const scanned of scan.entries) {
@@ -296,11 +298,11 @@ export async function previewAgentSkill(input: {
   if (info === undefined || !info.exists) {
     throw appError("IO", info?.error ?? "entry path does not exist");
   }
-  if (info.is_link) {
-    if (!info.target_is_dir) {
+  if (info.isLink) {
+    if (!info.targetIsDir) {
       throw appError("NOT_FOUND", "the linked Skill directory is unavailable");
     }
-  } else if (!info.is_dir) {
+  } else if (!info.isDir) {
     throw appError("UNSAFE_PATH", "entry path is outside the Agent's Skills directory");
   }
 
@@ -327,16 +329,16 @@ function classifyEntry(
   libraryPaths: Map<string, { skillId: string; displayName: string }>,
   skillNames: Map<string, string>,
   managedSources: Map<string, "skills_sh" | "import">,
-  deployments: Map<string, { skill_id: string }>,
+  deployments: Map<string, { skillId: string }>,
 ): AgentDirectoryEntry[] {
   let entries: AgentDirectoryEntry[];
   if (info.error !== null) {
     entries = [errorEntry(name, entryPath, info.error)];
   } else if (!info.exists) {
     entries = [errorEntry(name, entryPath, "entry was not found")];
-  } else if (info.is_link) {
+  } else if (info.isLink) {
     const entry = baseEntry(name, entryPath);
-    entry.detail = info.link_target ?? info.link_error ?? undefined;
+    entry.detail = info.linkTarget ?? info.linkError ?? undefined;
     if (info.canonical !== null) {
       const match = libraryPaths.get(pathKey(info.canonical));
       if (match !== undefined) {
@@ -348,15 +350,15 @@ function classifyEntry(
       }
     } else if (info.dangling) {
       entry.kind = "dangling_link";
-    } else if (info.canonical_error !== null) {
-      entry.detail = info.canonical_error;
+    } else if (info.canonicalError !== null) {
+      entry.detail = info.canonicalError;
     }
     entry.previewable = entry.kind === "library_link" || entry.kind === "external_link";
     if (entry.previewable) {
       entry.description = metadata?.description ?? undefined;
     }
     entries = [entry];
-  } else if (info.is_dir) {
+  } else if (info.isDir) {
     if (metadata === null) {
       entries = [];
     } else {
@@ -366,7 +368,7 @@ function classifyEntry(
       entry.description = metadata.description;
       entries = [entry];
     }
-  } else if (info.is_file) {
+  } else if (info.isFile) {
     const entry = baseEntry(name, entryPath);
     entry.kind = "file";
     entries = [entry];
@@ -378,9 +380,9 @@ function classifyEntry(
     const deployment = deployments.get(nameKey(entry.name));
     if (deployment !== undefined) {
       entry.managed = true;
-      entry.managed_source = managedSources.get(deployment.skill_id) ?? "import";
-      entry.skill_id = deployment.skill_id;
-      const displayName = skillNames.get(deployment.skill_id);
+      entry.managed_source = managedSources.get(deployment.skillId) ?? "import";
+      entry.skill_id = deployment.skillId;
+      const displayName = skillNames.get(deployment.skillId);
       if (displayName !== undefined) {
         entry.display_name = displayName;
       }

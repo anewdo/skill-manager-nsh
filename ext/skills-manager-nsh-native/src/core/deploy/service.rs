@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
+use nsh_core::prelude::JsObject;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -38,8 +39,9 @@ pub struct DeploymentRequest<'a> {
 }
 
 /// The scope of a deployment or Preset write; a project scope carries its root.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsObject)]
 #[serde(tag = "scope", rename_all = "snake_case")]
+#[prop(tag = "scope")]
 pub enum DeploymentScope {
     Global,
     Project { project_root: String },
@@ -889,7 +891,7 @@ fn remove_copy(
 }
 
 /// A deployed copy the app could not bring up to date.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsObject)]
 pub struct CopySyncFailure {
     pub path: String,
     pub message: String,
@@ -1149,7 +1151,7 @@ fn copy_conflict(skill_id: &str, path: &Path, message: &str) -> AppError {
 }
 
 /// A site the app gave up but could not remove from disk.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsObject)]
 pub struct ReleaseFailure {
     pub skill_id: String,
     pub path: String,

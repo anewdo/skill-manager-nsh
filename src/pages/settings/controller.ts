@@ -28,14 +28,14 @@ export function createSettingsController(store: AppStore) {
 
   const language = linkedSignal<Language>(() => store.settings()?.language ?? "zh_cn");
   const theme = linkedSignal<Theme>(() => store.settings()?.theme ?? "system");
-  const deployMode = linkedSignal<DeployMode>(() => store.settings()?.deploy_mode ?? "link");
+  const deployMode = linkedSignal<DeployMode>(() => store.settings()?.deployMode ?? "link");
   const proxyMode = linkedSignal<ProxyMode>(() => store.settings()?.proxy.mode ?? "system");
-  const customUrl = linkedSignal(() => store.settings()?.proxy.custom_url ?? "");
-  const mirrorEnabled = linkedSignal(() => store.settings()?.github_mirror.enabled ?? false);
-  const mirrorUrl = linkedSignal(() => normalizeMirrorUrl(store.settings()?.github_mirror.url ?? ""));
-  const autoCheckUpdates = linkedSignal(() => store.settings()?.auto_check_updates ?? true);
+  const customUrl = linkedSignal(() => store.settings()?.proxy.customUrl ?? "");
+  const mirrorEnabled = linkedSignal(() => store.settings()?.githubMirror.enabled ?? false);
+  const mirrorUrl = linkedSignal(() => normalizeMirrorUrl(store.settings()?.githubMirror.url ?? ""));
+  const autoCheckUpdates = linkedSignal(() => store.settings()?.autoCheckUpdates ?? true);
   const updateCheckInterval = linkedSignal<UpdateCheckIntervalOption>(() =>
-    updateCheckIntervalOption(store.settings()?.update_check_interval_hours ?? 3),
+    updateCheckIntervalOption(store.settings()?.updateCheckIntervalHours ?? 3),
   );
   const saveError = signal<string | null>(null);
 
@@ -114,7 +114,7 @@ export function createSettingsController(store: AppStore) {
     }
     const saved = store.settings()?.proxy;
     const normalized = tryNormalizeProxyUrl(url);
-    if (normalized !== null && saved?.mode === "custom" && saved.custom_url === normalized) {
+    if (normalized !== null && saved?.mode === "custom" && saved.customUrl === normalized) {
       return true;
     }
     return await persist({ proxy: { mode: "custom", custom_url: url } });
