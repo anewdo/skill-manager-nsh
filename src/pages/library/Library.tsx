@@ -119,7 +119,7 @@ export function LibraryPage(props: LibraryPageProps) {
                 icon="trash"
                 variant="danger"
                 size="sm"
-                disabled={c.busy() || c.selected().length === 0}
+                disabled={c.selectedBusy() || c.selected().length === 0}
                 onPress={() => c.requestDelete(c.selected().map((skill) => skill.id))}
                 testID="library-delete-selected"
               />
@@ -195,8 +195,8 @@ export function LibraryPage(props: LibraryPageProps) {
                 skill={skill()}
                 selected={c.selectedIds().has(skill().id)}
                 selecting={c.selecting()}
-                busy={c.busy()}
-                updating={c.updatingId() === skill().id}
+                busy={c.skillBusy(skill().id)}
+                updating={c.updatingSkillIds().has(skill().id)}
                 checking={c.checkingIds().has(skill().id)}
                 description={props.store.descriptions()[skill().id] ?? null}
                 deployed={props.store.deployments()[skill().id] ?? []}
@@ -222,8 +222,8 @@ export function LibraryPage(props: LibraryPageProps) {
                 skill={skill()}
                 selected={c.selectedIds().has(skill().id)}
                 selecting={c.selecting()}
-                busy={c.busy()}
-                updating={c.updatingId() === skill().id}
+                busy={c.skillBusy(skill().id)}
+                updating={c.updatingSkillIds().has(skill().id)}
                 checking={c.checkingIds().has(skill().id)}
                 description={props.store.descriptions()[skill().id] ?? null}
                 deployed={props.store.deployments()[skill().id] ?? []}

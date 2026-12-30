@@ -11,7 +11,7 @@ export interface SkillItemProps {
   selected: boolean;
   /** Multi-select mode: checkboxes show and pressing the item toggles selection. */
   selecting: boolean;
-  /** A library operation runs: the actions that start another are off. */
+  /** 此 Skill 的冲突写操作暂不可用，详情仍可查看。 */
   busy: boolean;
   /** This Skill's own update runs: its update button shows a spinner. */
   updating: boolean;
@@ -121,7 +121,6 @@ function SkillActions(props: SkillItemProps) {
       <IconButton
         icon="info"
         label={props.text("library.detail.title")}
-        disabled={props.busy}
         onPress={() => props.onStatus(props.skill)}
         testID={`library-status-${props.skill.displayName}`}
       />

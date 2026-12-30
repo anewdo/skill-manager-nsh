@@ -3,6 +3,7 @@ import * as api from "../../lib/api";
 import { agentKeysForSkills } from "../../lib/deploy";
 import { toAppError } from "../../lib/errors";
 import { deleteSkills, loadSkillDetail } from "../../lib/library";
+import { pendingOperations } from "../../lib/queue";
 import { applyUpdate, checkUpdates } from "../../lib/update";
 import { LIBRARY_WRITE_KEY, skillSourceLockKey } from "../../lib/write-locks";
 import type {
@@ -10,7 +11,6 @@ import type {
   CheckUpdatesReport,
   DeleteReport,
   InstalledSkill,
-  OperationKind,
   OperationSnapshot,
   SkillDetail,
   UpdateConflictPolicy,
@@ -28,8 +28,6 @@ import {
   type StatusFilter,
   type ViewMode,
 } from "./model";
-
-const libraryKinds: OperationKind[] = ["check_updates", "apply_update", "delete", "rename"];
 
 export type LibraryController = ReturnType<typeof createLibraryController>;
 
@@ -101,8 +99,6 @@ export function createLibraryController(store: AppStore) {
   const deleteIds = signal<string[] | null>(null);
   const overwriteTarget = signal<InstalledSkill | null>(null);
 
-  /** The Skill whose update this page started and has not reported yet. */
-  const updatingId = signal<string | null>(null);
   /** The whole-library check runs or waits: its button shows a spinner in place of its icon. */
   const checking = signal(false);
   /** The Skills whose own checks run or wait: their buttons show spinners. */
@@ -114,24 +110,25 @@ export function createLibraryController(store: AppStore) {
   const selected = computed(() => selectedSkills(skills(), selectedIds()));
   const allFilteredSelected = computed(() => allSelected(filteredIds(), selectedIds()));
   const someFilteredSelected = computed(() => someSelected(filteredIds(), selectedIds()));
-  /** A library operation runs or waits: the page starts no other meanwhile. */
-  const busy = computed(() => {
-    const active = store.activeOperation();
-    return active !== null && libraryKinds.includes(active.kind);
+  const busy = computed(() => pendingOperations(store.downloads.queue()).some((operation) =>
+    (operation.kind === "delete" || operation.kind === "rename")));
+  const checksBlocked = busy;
+  const skillBusy = (id: string) => busy() || store.updatingSkillIds().has(id);
+  const selectedBusy = computed(() => selected().some((skill) => skillBusy(skill.id)));
+  const renameBusy = computed(() => {
+    const target = renameTarget();
+    return target !== null && skillBusy(target.id);
   });
-  /** A library operation other than a check runs or waits: checks wait for it. */
-  const checksBlocked = computed(() => {
-    const active = store.activeOperation();
-    return (
-      active !== null &&
-      (active.kind === "apply_update" || active.kind === "delete" || active.kind === "rename")
-    );
+  const overwriteBusy = computed(() => {
+    const target = overwriteTarget();
+    return target !== null && skillBusy(target.id);
   });
   const detailSkill = computed(() => detail()?.skill ?? skillById(skills(), detailId()));
   const deleteItems = computed(() => {
     const ids = deleteIds();
     return ids === null ? [] : skills().filter((skill) => ids.includes(skill.id));
   });
+  const deleteBusy = computed(() => deleteItems().some((skill) => skillBusy(skill.id)));
   const deleteSingle = computed(() => (deleteItems().length === 1 ? deleteItems()[0] : null));
   /** The Agents the one Skill being deleted is recorded as deployed to. */
   const deleteAgentCount = computed(() => {
@@ -220,6 +217,7 @@ export function createLibraryController(store: AppStore) {
   // Rename
 
   function openRename(skill: InstalledSkill): void {
+    if (skillBusy(skill.id)) return;
     closeDetail();
     renameError.set(null);
     renameValue.set(skill.displayName);
@@ -238,7 +236,7 @@ export function createLibraryController(store: AppStore) {
 
   function submitRename(): void {
     const target = renameTarget();
-    if (target === null) {
+    if (target === null || skillBusy(target.id)) {
       return;
     }
     const name = renameValue().trim();
@@ -262,7 +260,7 @@ export function createLibraryController(store: AppStore) {
   // Delete
 
   function requestDelete(ids: string[]): void {
-    if (ids.length === 0 || busy()) {
+    if (ids.length === 0 || ids.some(skillBusy)) {
       return;
     }
     closeDetail();
@@ -275,6 +273,7 @@ export function createLibraryController(store: AppStore) {
 
   function confirmDelete(): void {
     const items = deleteItems();
+    if (deleteBusy()) return;
     closeDelete();
     if (items.length === 0) {
       return;
@@ -296,20 +295,16 @@ export function createLibraryController(store: AppStore) {
   // Update
 
   function startUpdate(skill: InstalledSkill, policy: UpdateConflictPolicy): void {
-    updatingId.set(skill.id);
     store.startOperation({
       kind: "apply_update",
-      deploymentAgentKeys: agentKeysForSkills(store.deployments(), [skill.id]),
+      updatingSkillIds: [skill.id],
       run: (task) => applyUpdate(skill.id, policy, task),
-      onTerminal: (snapshot) => {
-        updatingId.set(null);
-        report(snapshot);
-      },
+      onTerminal: report,
     });
   }
 
   function requestUpdate(skill: InstalledSkill): void {
-    if (busy()) {
+    if (skillBusy(skill.id)) {
       return;
     }
     closeDetail();
@@ -326,6 +321,7 @@ export function createLibraryController(store: AppStore) {
 
   function confirmOverwrite(): void {
     const target = overwriteTarget();
+    if (overwriteBusy()) return;
     closeOverwrite();
     if (target !== null) {
       startUpdate(target, "overwrite");
@@ -338,7 +334,7 @@ export function createLibraryController(store: AppStore) {
     }
     const activeChecks = checkingIds();
     const ids = skills()
-      .filter((skill) => hasRemoteSource(skill.source) && !activeChecks.has(skill.id))
+      .filter((skill) => hasRemoteSource(skill.source) && !activeChecks.has(skill.id) && !skillBusy(skill.id))
       .map((skill) => skill.id);
     if (ids.length === 0) {
       return;
@@ -355,7 +351,7 @@ export function createLibraryController(store: AppStore) {
   }
 
   function checkOne(skill: InstalledSkill): void {
-    if (checksBlocked() || checking() || checkingIds().has(skill.id)) {
+    if (skillBusy(skill.id) || checking() || checkingIds().has(skill.id)) {
       return;
     }
     checkingIds.set(new Set([...checkingIds(), skill.id]));
@@ -518,7 +514,12 @@ export function createLibraryController(store: AppStore) {
     checking,
     checkingIds,
     checksBlocked,
-    updatingId,
+    updatingSkillIds: store.updatingSkillIds,
+    skillBusy,
+    selectedBusy,
+    renameBusy,
+    deleteBusy,
+    overwriteBusy,
     toggle,
     toggleAll,
     clearSelection,

@@ -1,6 +1,6 @@
 import { computed, signal } from "nsh";
 import { toAppError } from "../../lib/errors";
-import { agentKeysForSkills, agentKeysForTargets } from "../../lib/deploy";
+import { agentKeysForTargets } from "../../lib/deploy";
 import { localImportSession, type LocalImportInspection } from "../../lib/local-import";
 import type {
   ImportCandidate,
@@ -231,13 +231,11 @@ export function createImportController(store: AppStore) {
     localPendingId.set(
       store.startOperation({
         kind: "import_local",
-        deploymentAgentKeys: [
-          ...agentKeysForSkills(store.deployments(), inspection.skillIds),
-          ...agentKeysForTargets(store.agents(), inspection.takeoverRoots.map((rootPath) => ({
+        updatingSkillIds: inspection.skillIds,
+        deploymentAgentKeys: agentKeysForTargets(store.agents(), inspection.takeoverRoots.map((rootPath) => ({
             rootPath,
             projectRoot: null,
           }))),
-        ],
         run: (task) => localImportSession.importSelected(ids, task, inspection.changes),
         onTerminal: (snapshot) => void settleLocal(snapshot),
       }),

@@ -76,11 +76,14 @@ function kindIconColor(kind: AgentEntryKind): "muted-foreground" | "warning" | "
   return "muted-foreground";
 }
 
-/** One directory entry: a read-only card; skills and links open a SKILL.md preview. */
+/** 目录项卡片：有效 Skill 可预览，失效链接可显式清理。 */
 function EntryCard(props: {
   text: TextFn;
   entry: AgentDirectoryEntry;
   onOpen: (entry: AgentDirectoryEntry) => void;
+  onClear: (entry: AgentDirectoryEntry) => void;
+  cleanupBusy: boolean;
+  cleanupDisabled: boolean;
 }) {
   return (
     <Card
@@ -97,6 +100,19 @@ function EntryCard(props: {
       <View class="flex-1" />
       {/* What the entry is, and whether the app deployed it, at the lower corner. */}
       <View class="flex-row items-center gap-1.5">
+        <If when={props.entry.kind === "dangling_link"}>
+          {() => (
+            <Button
+              label={props.text("agents.cleanup.action")}
+              size="sm"
+              variant="danger"
+              busy={props.cleanupBusy}
+              disabled={props.cleanupDisabled}
+              onPress={() => props.onClear(props.entry)}
+              testID={`clear-link-${props.entry.name}`}
+            />
+          )}
+        </If>
         <View class="flex-1" />
         <Icon
           name={kindIcons[props.entry.kind]}
@@ -506,6 +522,9 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                             text={text}
                                             entry={entry()}
                                             onOpen={(value) => void c.openPreview(value)}
+                                            onClear={c.clearDanglingLink}
+                                            cleanupBusy={c.cleanupBusy(entry())}
+                                            cleanupDisabled={c.cleanupDisabled(entry())}
                                           />
                                         )}
                                       </List>

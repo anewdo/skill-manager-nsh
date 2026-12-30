@@ -80,7 +80,8 @@ export function createPresetsController(store: AppStore) {
   const optimistic = signal<Readonly<Record<string, boolean>>>({});
   const pending = signal<ReadonlySet<string>>(new Set());
   const drawerRows = computed<PresetDrawerRow[]>(() =>
-    presetDrawerRows(drawerSkills(), memberIds(), optimistic(), pending()),
+    presetDrawerRows(drawerSkills(), memberIds(), optimistic(),
+      new Set([...pending(), ...store.updatingSkillIds()])),
   );
 
   const previewSkill = signal<InstalledSkill | null>(null);
@@ -162,7 +163,7 @@ export function createPresetsController(store: AppStore) {
 
   function toggleMembership(skill: InstalledSkill, next: boolean): void {
     const current = preset();
-    if (current === null || pending().has(skill.id)) {
+    if (current === null || pending().has(skill.id) || store.updatingSkillIds().has(skill.id)) {
       return;
     }
     optimistic.set({ ...optimistic(), [skill.id]: next });

@@ -20,6 +20,7 @@ export function LibraryDialogs(props: { store: AppStore; controller: LibraryCont
             <Button
               label={text("common.save")}
               variant="primary"
+              disabled={c.renameBusy()}
               onPress={c.submitRename}
               testID="library-rename-confirm"
             />
@@ -53,6 +54,7 @@ export function LibraryDialogs(props: { store: AppStore; controller: LibraryCont
             <Button
               label={text("common.delete")}
               variant="danger"
+              disabled={c.deleteBusy()}
               onPress={c.confirmDelete}
               testID="library-delete-confirm"
             />
@@ -102,6 +104,7 @@ export function LibraryDialogs(props: { store: AppStore; controller: LibraryCont
             <Button
               label={text("library.update.confirm.action")}
               variant="danger"
+              disabled={c.overwriteBusy()}
               onPress={c.confirmOverwrite}
               testID="library-overwrite-confirm"
             />

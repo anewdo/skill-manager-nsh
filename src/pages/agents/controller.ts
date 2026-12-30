@@ -4,14 +4,19 @@ import * as api from "../../lib/api";
 import { previewAgentSkill, scanAgentDirectory } from "../../lib/agents";
 import { agentKeysForTargets, deployFailureText, loadDeploymentDrawer } from "../../lib/deploy";
 import { appError, toAppError } from "../../lib/errors";
-import { appDataDirectory, displayPath, pathBaseName, pathKey } from "../../lib/paths";
+import { appDataDirectory, directChildName, displayPath, pathBaseName, pathKey } from "../../lib/paths";
 import {
   isPresetEnabledForTarget,
   presetIsEmpty,
   type PresetTargetRef,
 } from "../../lib/presets";
 import { normalizeProjectHistory } from "../../lib/settings";
-import { deploymentLocks, presetTargetLocks } from "../../lib/write-locks";
+import {
+  deploymentLocks,
+  LIBRARY_WRITE_KEY,
+  presetTargetLocks,
+  targetRootLockKey,
+} from "../../lib/write-locks";
 import type {
   AgentDirectoryEntry,
   AgentDirectorySnapshot,
@@ -113,6 +118,7 @@ export function createAgentsController(store: AppStore) {
   const scanning = signal<ReadonlySet<string>>(new Set());
   const sequences = new Map<string, number>();
   const inflightScans = new Map<string, Promise<void>>();
+  const cleanupPending = signal<ReadonlySet<string>>(new Set());
 
   const previewEntry = signal<AgentDirectoryEntry | null>(null);
   const previewOpen = signal(false);
@@ -278,7 +284,8 @@ export function createAgentsController(store: AppStore) {
         preset,
         enabled: enabledIds.has(preset.id),
         disabled:
-          presetIsEmpty(preset) || pendingInspection().paused || pendingNow,
+          presetIsEmpty(preset) || pendingInspection().paused || pendingNow ||
+          preset.skillIds.some((id) => store.updatingSkillIds().has(id)),
         pending: pendingNow,
       };
     });
@@ -304,7 +311,7 @@ export function createAgentsController(store: AppStore) {
       key,
       optimistic(),
       modeOverrides(),
-      deployPending(),
+      new Set([...deployPending(), ...Array.from(store.updatingSkillIds(), (id) => candidateKey(key, id))]),
       pendingInspection().paused,
       defaultDeployMode(),
     ).map((row) => {
@@ -371,6 +378,61 @@ export function createAgentsController(store: AppStore) {
     });
     inflightScans.set(key, task);
     return task;
+  }
+
+  function cleanupBusy(entry: AgentDirectoryEntry): boolean {
+    return cleanupPending().has(candidateKey(targetKey(), entry.name));
+  }
+
+  function cleanupDisabled(entry: AgentDirectoryEntry): boolean {
+    return pendingInspection().paused ||
+      (entry.skill_id !== undefined && store.updatingSkillIds().has(entry.skill_id));
+  }
+
+  function clearDanglingLink(entry: AgentDirectoryEntry): void {
+    const target = currentTarget();
+    if (
+      target === null || entry.kind !== "dangling_link" || cleanupDisabled(entry) ||
+      directChildName(target.root, entry.path) !== entry.name || cleanupBusy(entry)
+    ) {
+      return;
+    }
+    const key = candidateKey(target.key, entry.name);
+    setKeyActive(cleanupPending, key, true);
+    store.startOperation({
+      kind: "clear_dangling_link",
+      deploymentAgentKeys: target.deploymentAgentKeys,
+      label: { name: entry.display_name ?? entry.name, source: targetName() },
+      locks: { exclusive: [LIBRARY_WRITE_KEY, targetRootLockKey(target.root)] },
+      run: (task) => api.clearDanglingLink(
+        target.agentKey, target.scope, target.root, entry.name, task.id, task.onEvent,
+      ),
+      onTerminal: (snapshot) => {
+        setKeyActive(cleanupPending, key, false);
+        // 丢弃清理前的在途扫描，防止复用旧结果让已移除的链接继续显示。
+        sequences.set(target.key, (sequences.get(target.key) ?? 0) + 1);
+        inflightScans.delete(target.key);
+        void scan(target);
+        pendingResource.refetch();
+        if (drawerOpen() && drawerKey() === target.key) {
+          void loadDrawer(target);
+        }
+        if (snapshot.state === "failed") {
+          store.notify("error", snapshot.error === null
+            ? text("operation.failed") : deployFailureText(text, store.errorText, snapshot.error));
+        } else if (snapshot.state === "cancelled") {
+          store.notify("info", text("common.cancelled"));
+        } else {
+          const warningPath = snapshot.result as string | null;
+          store.notify(
+            warningPath === null ? "success" : "warning",
+            warningPath === null
+              ? text("agents.cleanup.done")
+              : text("agents.deploy.cleanupFailed", { path: warningPath }),
+          );
+        }
+      },
+    });
   }
 
   /** Re-reads detection and the shown target's directory. */
@@ -556,6 +618,7 @@ export function createAgentsController(store: AppStore) {
       return;
     }
     const fresh = currentCandidate(key, candidate.skill_id) ?? candidate;
+    if (store.updatingSkillIds().has(fresh.skill_id)) return;
     const rowKey = candidateKey(key, fresh.skill_id);
     if (deployPending().has(rowKey)) {
       return;
@@ -607,7 +670,7 @@ export function createAgentsController(store: AppStore) {
       return;
     }
     const fresh = currentCandidate(key, candidate.skill_id);
-    if (fresh === null) {
+    if (fresh === null || store.updatingSkillIds().has(fresh.skill_id)) {
       return;
     }
     const rowKey = candidateKey(key, fresh.skill_id);
@@ -692,7 +755,7 @@ export function createAgentsController(store: AppStore) {
         "error",
         snapshot.error === null
           ? text("operation.failed")
-          : store.errorText(snapshot.error),
+          : deployFailureText(text, store.errorText, snapshot.error),
       );
       return;
     }
@@ -720,7 +783,9 @@ export function createAgentsController(store: AppStore) {
   }
 
   /** Switches one Preset on or off for the shown Agent in the shown scope. */
-  function togglePreset(preset: Preset): void {
+  function togglePreset(value: Preset): void {
+    const preset = store.presets().find((item) => item.id === value.id);
+    if (preset === undefined || preset.skillIds.some((id) => store.updatingSkillIds().has(id))) return;
     const current = agent();
     const target = currentTarget();
     const ref = presetTarget();
@@ -933,6 +998,9 @@ export function createAgentsController(store: AppStore) {
     filtered,
     skillSummary,
     busy,
+    cleanupBusy,
+    cleanupDisabled,
+    clearDanglingLink,
     refresh,
     previewEntry,
     previewOpen,
