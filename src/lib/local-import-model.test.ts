@@ -23,7 +23,6 @@ function candidateRecord(
   id: string,
   root: string,
   metadata: SkillMetadata,
-  archiveId: string | null = null,
 ): LocalCandidateRecord {
   return {
     candidate: {
@@ -37,7 +36,6 @@ function candidateRecord(
     metadata,
     recordSource: folderRecordSource(root),
     takeover: null,
-    archiveId,
   };
 }
 
@@ -53,6 +51,7 @@ function sourceRecord(
     kind,
     digest: kind === "zip" ? "digest" : null,
     failed: false,
+    archive: null,
     issues,
     candidates,
   };
@@ -113,7 +112,7 @@ test("replacing one source keeps its slot and reports old candidates", () => {
     candidateRecord("candidate-old", "C:\\skills\\a", metadata),
   ]);
   const other = sourceRecord("zip-source", "zip", [
-    candidateRecord("candidate-zip", "C:\\temp\\b", metadata, "archive-1"),
+    candidateRecord("candidate-zip", "C:\\temp\\b", metadata),
   ]);
   state.sources.push(first, other);
 
@@ -158,11 +157,11 @@ test("snapshot statuses, dedupe and issue ordering match the session model", () 
   ]);
 });
 
-test("forget keeps folder roots, drops spent temporary sources and reports archives", () => {
+test("forget keeps folder roots and drops spent temporary sources", () => {
   const state = emptyLocalState();
   const metadata = { name: "demo", description: "first" };
   const folderCandidate = candidateRecord("folder-candidate", "C:\\skills\\a", metadata);
-  const zipCandidate = candidateRecord("zip-candidate", "C:\\temp\\b", metadata, "archive-1");
+  const zipCandidate = candidateRecord("zip-candidate", "C:\\temp\\b", metadata);
   const agentCandidate = candidateRecord("agent-candidate", "C:\\agents\\c", metadata);
   const invalidError = { code: "INVALID_SKILL" as const, message: "bad", retryable: false };
   state.sources.push(
@@ -176,7 +175,11 @@ test("forget keeps folder roots, drops spent temporary sources and reports archi
     state,
     new Set(["folder-candidate", "zip-candidate", "agent-candidate"]),
   );
-  expect(removed.map((record) => record.archiveId)).toEqual([null, "archive-1", null]);
+  expect(removed.map((record) => record.candidate.id)).toEqual([
+    "folder-candidate",
+    "zip-candidate",
+    "agent-candidate",
+  ]);
   expect(state.sources.map((source) => source.id)).toEqual([
     "folder-source",
     "invalid-zip",
@@ -190,7 +193,7 @@ test("insertSource keys overlapping roots with pathKey", () => {
   const metadata = { name: "demo", description: "first" };
   const root = isWindows ? "C:\\shared\\demo" : "C:/shared/demo";
   const alternate = isWindows ? "c:\\shared\\demo\\" : "C:/shared/demo/";
-  const zipCandidate = candidateRecord("zip-candidate", root, metadata, "archive-1");
+  const zipCandidate = candidateRecord("zip-candidate", root, metadata);
   zipCandidate.candidate.origin = makeOrigin("zip", "zip-source", "pack.zip");
   state.sources.push(sourceRecord("zip-source", "zip", [zipCandidate]));
 
@@ -198,13 +201,6 @@ test("insertSource keys overlapping roots with pathKey", () => {
   const removed = insertSource(state, sourceRecord("folder-source", "folder", [folderCandidate]));
 
   expect(removed.map((record) => record.candidate.id)).toEqual(["zip-candidate"]);
-  // The only candidate referencing archive-1 is gone, so the caller's single
-  // releaseUnused pass can now release it.
-  expect(
-    state.sources.some((source) =>
-      source.candidates.some((record) => record.archiveId === "archive-1"),
-    ),
-  ).toBe(false);
   expect(localSnapshot(state).candidates.map((candidate) => candidate.id)).toEqual([
     "folder-candidate",
   ]);
@@ -214,7 +210,7 @@ test("beginRescan keeps zip sources and candidates while clearing folder and age
   const state = emptyLocalState();
   const metadata = { name: "demo", description: "first" };
   const zipSource = sourceRecord("zip-source", "zip", [
-    candidateRecord("zip-candidate", "C:\\temp\\zip-demo", metadata, "archive-1"),
+    candidateRecord("zip-candidate", "C:\\temp\\zip-demo", metadata),
   ]);
   state.sources.push(
     sourceRecord("folder-source", "folder", [
@@ -236,10 +232,6 @@ test("beginRescan keeps zip sources and candidates while clearing folder and age
     "agent-candidate",
   ]);
   expect(state.sources).toEqual([zipSource]);
-  expect(state.sources[0].candidates[0].archiveId).toBe("archive-1");
-  // None of the removed records reference the zip archive, so releasing removed
-  // archiveIds never releases the still-referenced ZIP handle.
-  expect(removed.map((record) => record.archiveId)).toEqual([null, null]);
 });
 
 function installedSkillFixture(): InstalledSkill {

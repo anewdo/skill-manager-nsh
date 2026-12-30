@@ -16,4 +16,8 @@ fn native(registry: &mut Registry) {
     registry.module::<api::metadata::MetadataNative>();
     registry.module::<api::git::GitNative>();
     registry.module::<api::presets::PresetsNative>();
+    registry
+        .class::<api::artifacts::StagedSkill>()
+        .class::<api::artifacts::RepositorySnapshot>()
+        .class::<api::artifacts::ExtractedArchive>();
 }

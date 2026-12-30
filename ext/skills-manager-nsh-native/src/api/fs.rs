@@ -1,22 +1,22 @@
 use std::path::Path;
-use std::sync::Arc;
 
+use nsh_core::element::Instance;
 use nsh_core::prelude::*;
 use sha2::{Digest, Sha256};
 
-use crate::api::handles;
+use crate::api::artifacts::{ExtractedArchive, StagedSkill};
 use crate::api::native::{app_state, js_error, run_blocking, run_blocking_silently};
 use crate::core::archive::extract_zip;
 use crate::core::content_identity::ContentSummary;
 use crate::core::directory_scan::{DirectoryScan, PathInfo, inspect, scan_directory};
-use crate::core::error::AppError;
+use crate::core::error::{AppError, Result};
 use crate::core::local_import::common::{
     ArchiveDir, LocalSourceKind, MAX_ZIP_BYTES, display_path, read_limited, resolve_local_input,
 };
 use crate::core::local_import::discovery::scan_skill_root;
 use crate::core::local_import::staging::stage_skill;
 use crate::core::metadata::{SkillMetadata, read_limited_text_file};
-use crate::core::sources::common::SilentObserver;
+use crate::core::operations::OperationContext;
 
 /// Filesystem observations and low-level artifact primitives shared with TSX.
 #[module]
@@ -45,23 +45,6 @@ pub struct SkillScanIssue {
 pub struct SkillScanResult {
     pub candidates: Vec<ScannedCandidate>,
     pub issues: Vec<SkillScanIssue>,
-}
-
-#[derive(Debug, JsObject)]
-pub struct ExtractedArchive {
-    pub changed: bool,
-    #[prop(nullable)]
-    pub id: Option<String>,
-    #[prop(nullable)]
-    pub root: Option<String>,
-    #[prop(nullable)]
-    pub digest: Option<String>,
-}
-
-#[derive(Debug, JsObject)]
-pub(crate) struct StagedSkill {
-    pub(crate) id: String,
-    pub(crate) relative_root: String,
 }
 
 #[module]
@@ -135,40 +118,25 @@ impl FsNative {
         .await
     }
 
-    /// Extracts a ZIP archive into a temporary handle unless its digest matches.
+    /// Extracts a ZIP archive on the blocking pool, or returns null when its digest is unchanged.
+    /// The temporary directory is owned by the returned instance (or removed on error/cancel).
     pub async fn extract_zip(
         path: String,
         old_digest: Option<String>,
-    ) -> std::result::Result<ExtractedArchive, JsError> {
+        task_id: String,
+    ) -> std::result::Result<Option<Instance<ExtractedArchive>>, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking(move || {
-            let path = Path::new(&path);
-            let bytes = read_limited(path, MAX_ZIP_BYTES, "file_too_large")?;
-            let digest = hex::encode(Sha256::digest(&bytes));
-            if old_digest.as_deref() == Some(digest.as_str()) {
-                return Ok(ExtractedArchive {
-                    changed: false,
-                    id: None,
-                    root: None,
-                    digest: Some(digest),
-                });
-            }
-            let temp = tempfile::Builder::new()
-                .prefix("local-zip-")
-                .tempdir_in(state.repo.staging_dir())?;
-            let archive = ArchiveDir::new(temp.keep());
-            extract_zip(&bytes, archive.path(), &SilentObserver)?;
-            let root = display_path(archive.path());
-            let id = handles::new_id();
-            handles::insert_archive(id.clone(), archive);
-            Ok(ExtractedArchive {
-                changed: true,
-                id: Some(id),
-                root: Some(root),
-                digest: Some(digest),
-            })
+        let staging_dir = state.repo.staging_dir();
+        let extracted = run_blocking_silently(task_id, move |context| {
+            extract_zip_artifact(
+                Path::new(&path),
+                &staging_dir,
+                old_digest.as_deref(),
+                &context,
+            )
         })
-        .await
+        .await?;
+        Ok(extracted.map(Instance::new))
     }
 
     /// Copies one candidate into a staged artifact for an atomic commit.
@@ -185,32 +153,122 @@ impl FsNative {
                 &metadata,
                 &context,
             )?;
-            let id = handles::new_id();
-            let payload = StagedSkill {
-                id: id.clone(),
-                relative_root: downloaded.relative_root.clone(),
-            };
-            handles::insert_staged(id, Arc::new(downloaded));
-            Ok(payload)
+            Ok(StagedSkill::from_downloaded(downloaded, None))
         })
         .await
     }
+}
 
-    /// Releases one staged skill handle and its temporary directory.
-    pub async fn release_staged_skill(id: String) -> std::result::Result<(), JsError> {
-        run_blocking(move || {
-            handles::release_staged(&id);
-            Ok(())
-        })
-        .await
+fn extract_zip_artifact(
+    path: &Path,
+    staging_dir: &Path,
+    old_digest: Option<&str>,
+    context: &OperationContext,
+) -> Result<Option<ExtractedArchive>> {
+    context.check_cancelled()?;
+    let bytes = read_limited(path, MAX_ZIP_BYTES, "file_too_large")?;
+    context.check_cancelled()?;
+    let digest = hex::encode(Sha256::digest(&bytes));
+    if old_digest == Some(digest.as_str()) {
+        return Ok(None);
+    }
+    let temp = tempfile::Builder::new()
+        .prefix("local-zip-")
+        .tempdir_in(staging_dir)?;
+    extract_zip(&bytes, temp.path(), context)?;
+    context.check_cancelled()?;
+    let root = display_path(temp.path());
+    Ok(Some(ExtractedArchive::new(
+        ArchiveDir::new(temp),
+        root,
+        digest,
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::{Cursor, Write};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use zip::write::SimpleFileOptions;
+
+    use super::*;
+    use crate::core::error::ErrorCode;
+    use crate::core::operations::test_context;
+    use crate::core::tasks::CancellationToken;
+
+    fn write_zip(path: &Path, entries: usize, entry_bytes: usize) {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let chunk: Vec<u8> = (0..65536).map(|i| (i * 31 % 251) as u8).collect();
+        for index in 0..entries {
+            writer
+                .start_file(
+                    format!("skill-{index}/SKILL.md"),
+                    SimpleFileOptions::default()
+                        .compression_method(zip::CompressionMethod::Deflated),
+                )
+                .unwrap();
+            for _ in 0..entry_bytes / chunk.len() {
+                writer.write_all(&chunk).unwrap();
+            }
+        }
+        let bytes = writer.finish().unwrap().into_inner();
+        fs::write(path, bytes).unwrap();
     }
 
-    /// Releases one extracted ZIP archive handle.
-    pub async fn release_archive(id: String) -> std::result::Result<(), JsError> {
-        run_blocking(move || {
-            handles::release_archive(&id);
-            Ok(())
-        })
-        .await
+    #[test]
+    fn extract_zip_instance_owns_temp_dir_until_dispose_and_digest_match_skips() {
+        let outer = tempfile::tempdir().unwrap();
+        let zip_path = outer.path().join("pack.zip");
+        let staging = outer.path().join("staging");
+        fs::create_dir(&staging).unwrap();
+        write_zip(&zip_path, 1, 1024);
+
+        let extracted = extract_zip_artifact(&zip_path, &staging, None, &test_context(false))
+            .unwrap()
+            .expect("digest changed");
+        let instance = Instance::new(extracted);
+        let root = instance.with(ExtractedArchive::root);
+        assert!(Path::new(&root).join("skill-0/SKILL.md").is_file());
+
+        let digest = instance.with(|archive| archive.digest());
+        let unchanged =
+            extract_zip_artifact(&zip_path, &staging, Some(&digest), &test_context(false)).unwrap();
+        assert!(unchanged.is_none());
+
+        instance.dispose();
+        assert!(!Path::new(&root).exists());
+        assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn cancelled_extract_zip_removes_partial_and_unstarted_temp_dirs() {
+        let outer = tempfile::tempdir().unwrap();
+        let zip_path = outer.path().join("large.zip");
+        let staging = outer.path().join("staging");
+        fs::create_dir(&staging).unwrap();
+        write_zip(&zip_path, 64, 512 * 1024);
+
+        let pre_cancelled = extract_zip_artifact(&zip_path, &staging, None, &test_context(true))
+            .err()
+            .expect("pre-cancelled task must fail");
+        assert_eq!(pre_cancelled.code, ErrorCode::Cancelled);
+        assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+
+        let token = CancellationToken::new();
+        let canceller = token.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            canceller.cancel();
+        });
+        let context = OperationContext::new(token, Arc::new(|_| {}));
+        let cancelled = extract_zip_artifact(&zip_path, &staging, None, &context)
+            .err()
+            .expect("mid-extraction cancellation must fail");
+        handle.join().unwrap();
+        assert_eq!(cancelled.code, ErrorCode::Cancelled);
+        assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
     }
 }

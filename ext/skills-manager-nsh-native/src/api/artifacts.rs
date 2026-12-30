@@ -1,0 +1,294 @@
+use std::sync::Arc;
+
+use nsh_core::element::Instance;
+use nsh_core::prelude::*;
+
+use crate::api::native::js_error;
+use crate::core::error::{AppError, ErrorCode, Result};
+use crate::core::local_import::common::{ArchiveDir, display_path};
+use crate::core::metadata::SkillMetadata;
+use crate::core::model::SkillSource;
+use crate::core::sources::common::DownloadedSkill;
+use crate::core::sources::github::snapshot::RepositorySnapshot as CoreRepositorySnapshot;
+
+#[derive(Debug, Clone, JsObject)]
+pub struct SnapshotCandidate {
+    pub path: String,
+    #[prop(nullable)]
+    pub metadata: Option<SkillMetadata>,
+}
+
+/// One staged or downloaded Skill whose temporary directory lives with the JS instance.
+#[class]
+pub struct StagedSkill {
+    inner: Option<Arc<DownloadedSkill>>,
+    source: Option<SkillSource>,
+}
+
+impl StagedSkill {
+    pub(crate) fn from_downloaded(
+        downloaded: DownloadedSkill,
+        source: Option<SkillSource>,
+    ) -> Self {
+        Self {
+            inner: Some(Arc::new(downloaded)),
+            source,
+        }
+    }
+
+    /// Takes the staged download exactly once so a commit consumes the instance.
+    pub(crate) fn take_downloaded(&mut self) -> Result<Arc<DownloadedSkill>> {
+        self.inner.take().ok_or_else(consumed_error)
+    }
+
+    fn downloaded(&self) -> std::result::Result<&Arc<DownloadedSkill>, JsError> {
+        self.inner
+            .as_ref()
+            .ok_or_else(|| js_error(consumed_error()))
+    }
+}
+
+fn consumed_error() -> AppError {
+    AppError::new(
+        ErrorCode::Conflict,
+        "staged skill was already committed or consumed",
+    )
+}
+
+#[class]
+impl StagedSkill {
+    /// Root directory of the staged files on disk.
+    #[getter]
+    pub fn root(&self) -> std::result::Result<String, JsError> {
+        Ok(display_path(&self.downloaded()?.skill_root))
+    }
+
+    /// Skill root relative to the staged artifact root, for previews.
+    #[getter]
+    pub fn relative_root(&self) -> std::result::Result<String, JsError> {
+        Ok(self.downloaded()?.relative_root.clone())
+    }
+
+    /// Remote revision captured by the download, if any.
+    #[getter]
+    pub fn revision(&self) -> Option<String> {
+        self.inner
+            .as_ref()
+            .and_then(|downloaded| downloaded.revision.clone())
+    }
+
+    /// Content digest captured by the download, if any.
+    #[getter]
+    pub fn digest(&self) -> Option<String> {
+        self.inner
+            .as_ref()
+            .and_then(|downloaded| downloaded.digest.clone())
+    }
+
+    /// Canonical source for downloads that were fetched from a remote lineage.
+    #[getter]
+    pub fn source(&self) -> Option<SkillSource> {
+        self.source.clone()
+    }
+}
+
+/// One fetched Git checkout kept alive by its JS instance (or until `dispose()`).
+#[class]
+pub struct RepositorySnapshot {
+    inner: Arc<CoreRepositorySnapshot>,
+    repository: String,
+    candidates: Vec<SnapshotCandidate>,
+}
+
+impl RepositorySnapshot {
+    pub(crate) fn new(
+        inner: CoreRepositorySnapshot,
+        repository: String,
+        candidates: Vec<SnapshotCandidate>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(inner),
+            repository,
+            candidates,
+        }
+    }
+
+    pub(crate) fn core(&self) -> Arc<CoreRepositorySnapshot> {
+        Arc::clone(&self.inner)
+    }
+}
+
+#[class]
+impl RepositorySnapshot {
+    /// Repository reference resolved for this checkout.
+    #[getter]
+    pub fn reference(&self) -> String {
+        self.inner.reference.clone()
+    }
+
+    /// Commit revision of this checkout.
+    #[getter]
+    pub fn revision(&self) -> String {
+        self.inner.revision.clone()
+    }
+
+    /// Repository identity (`owner/repo`) for discoveries, empty for plain fetches.
+    #[getter]
+    pub fn repository(&self) -> String {
+        self.repository.clone()
+    }
+
+    /// Skill candidates found when this snapshot was discovered.
+    #[getter]
+    pub fn candidates(&self) -> Vec<SnapshotCandidate> {
+        self.candidates.clone()
+    }
+}
+
+/// An extracted ZIP archive in a temporary directory owned by the JS instance.
+#[class]
+pub struct ExtractedArchive {
+    #[allow(dead_code)]
+    archive: ArchiveDir,
+    root: String,
+    digest: String,
+}
+
+impl ExtractedArchive {
+    pub(crate) fn new(archive: ArchiveDir, root: String, digest: String) -> Self {
+        Self {
+            archive,
+            root,
+            digest,
+        }
+    }
+}
+
+#[class]
+impl ExtractedArchive {
+    /// Directory containing the extracted ZIP entries.
+    #[getter]
+    pub fn root(&self) -> String {
+        self.root.clone()
+    }
+
+    /// SHA-256 digest of the ZIP archive bytes.
+    #[getter]
+    pub fn digest(&self) -> String {
+        self.digest.clone()
+    }
+}
+
+/// Helper for module functions that need a live staged download from an instance.
+pub(crate) fn take_staged_instance(
+    staged: &Instance<StagedSkill>,
+) -> std::result::Result<Arc<DownloadedSkill>, JsError> {
+    if staged.is_disposed() {
+        return Err(js_error(AppError::new(
+            ErrorCode::NotFound,
+            "staged skill was disposed",
+        )));
+    }
+    staged
+        .with_mut(StagedSkill::take_downloaded)
+        .map_err(js_error)
+}
+
+/// Clones the snapshot `Arc` before an async call leaves the engine thread.
+pub(crate) fn snapshot_core_of(
+    snapshot: &Instance<RepositorySnapshot>,
+) -> std::result::Result<Arc<CoreRepositorySnapshot>, JsError> {
+    if snapshot.is_disposed() {
+        return Err(js_error(AppError::new(
+            ErrorCode::NotFound,
+            "snapshot was disposed",
+        )));
+    }
+    Ok(snapshot.with(RepositorySnapshot::core))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::core::central_repo::CentralRepo;
+    use crate::core::library::{common, install};
+    use crate::core::local_import::staging::stage_skill;
+    use crate::core::metadata::parse_skill_md;
+    use crate::core::operations::test_context;
+    use crate::core::store::Store;
+
+    #[test]
+    fn disposing_staged_instance_removes_its_temp_directory() {
+        let outer: tempfile::TempDir = tempfile::tempdir().unwrap();
+        let source = outer.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: demo\ndescription: demo skill\n---\nbody\n",
+        )
+        .unwrap();
+        let staging = outer.path().join("staging");
+        fs::create_dir(&staging).unwrap();
+        let expected = parse_skill_md(&source).unwrap();
+        let downloaded = stage_skill(&staging, &source, &expected, &test_context(false)).unwrap();
+        let temp_parent = downloaded.skill_root.parent().unwrap().to_path_buf();
+        assert!(temp_parent.is_dir());
+
+        let instance = Instance::new(StagedSkill::from_downloaded(downloaded, None));
+        instance.dispose();
+
+        assert!(instance.is_disposed());
+        assert!(!temp_parent.exists());
+        instance.dispose();
+    }
+
+    #[test]
+    fn consumed_commit_moves_staging_into_library_and_rejects_second_take() {
+        let outer: tempfile::TempDir = tempfile::tempdir().unwrap();
+        let source = outer.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: demo\ndescription: demo skill\n---\nbody\n",
+        )
+        .unwrap();
+        let repo = CentralRepo::new(outer.path().join("repo"));
+        repo.ensure().unwrap();
+        let store = Store::open(&repo).unwrap();
+        let staging = repo.staging_dir();
+        let expected = parse_skill_md(&source).unwrap();
+        let downloaded = stage_skill(&staging, &source, &expected, &test_context(false)).unwrap();
+        let temp_parent = downloaded.skill_root.parent().unwrap().to_path_buf();
+
+        let instance = Instance::new(StagedSkill::from_downloaded(downloaded, None));
+        let taken = instance
+            .with_mut(StagedSkill::take_downloaded)
+            .expect("first take succeeds");
+        let outcome = install::commit_prepared(
+            &repo,
+            &store,
+            taken.as_ref(),
+            None,
+            &test_context(false),
+            common::progress("installing", false),
+        )
+        .unwrap();
+        drop(taken);
+
+        assert!(!temp_parent.exists());
+        assert_eq!(store.list_skills().unwrap().len(), 1);
+        assert!(
+            repo.skill_path(&outcome.skill.root_relpath)
+                .unwrap()
+                .join("SKILL.md")
+                .is_file()
+        );
+
+        let second = instance.with_mut(StagedSkill::take_downloaded);
+        assert!(second.is_err());
+        instance.dispose();
+        assert!(instance.is_disposed());
+    }
+}

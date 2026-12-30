@@ -27,7 +27,7 @@ export async function installFromSource(
     });
     const outcome = await context.runWithWriteLock(() =>
       api.commitPrepared(
-        downloaded.id,
+        downloaded,
         validatedSource,
         context.id,
         context.onEvent,
@@ -39,10 +39,6 @@ export async function installFromSource(
       unmanaged_copy: outcome.unmanagedCopy,
     };
   } finally {
-    try {
-      await api.releaseDownloadedSource(downloaded.id);
-    } catch {
-      // The downloaded handle is already released when its operation was cancelled.
-    }
+    downloaded.dispose();
   }
 }

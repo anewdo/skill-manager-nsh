@@ -27,10 +27,8 @@ import type {
   DeploymentScope,
   DeployMode,
   DirectoryScan,
-  DownloadedSource,
   ExtractedArchive,
   GitRemoteTarget,
-  GitSnapshot,
   GitVerification,
   InstalledSkill,
   LocalState,
@@ -40,13 +38,13 @@ import type {
   Preset,
   PresetDeploymentOutcome,
   PresetSyncOutcome,
+  RepositorySnapshot,
   ResolvedLocalPath,
   Settings,
   SkillDeploymentPair,
   SkillScanResult,
   SkillSource,
   SkillMetadata,
-  SnapshotDownload,
   SnapshotSkill,
   StagedSkill,
   TakeoverOrigin,
@@ -55,7 +53,6 @@ import type {
   ValidatedUpdate,
   UpdateState,
   UrlRootValidation,
-  UrlSnapshotDiscovery,
 } from "./types";
 
 type OperationEventCallback = (event: OperationEvent) => void;
@@ -79,7 +76,7 @@ export function unregisterTask(id: string): void {
   TasksNative.unregister(id);
 }
 
-/** Cancels every active operation task and releases all temporary native artifacts. */
+/** Cancels every active operation task; RAII artifact instances clean up via dispose or GC. */
 export async function shutdownTasks(): Promise<void> {
   await TasksNative.shutdown();
 }
@@ -102,31 +99,31 @@ export async function scanSkillCandidates(root: string): Promise<SkillScanResult
   return await FsNative.scanSkillCandidates(root);
 }
 
-/** Extracts a ZIP archive into a temporary native handle unless its digest matches. */
+/** Extracts a ZIP archive into a disposable instance, or null when its digest matches. */
 export async function extractZip(
   path: string,
   oldDigest: string | null,
-): Promise<ExtractedArchive> {
-  return await FsNative.extractZip(path, oldDigest);
+): Promise<ExtractedArchive | null> {
+  const taskId = `extract-zip-${randomUUID()}`;
+  registerTask(taskId);
+  try {
+    return await FsNative.extractZip(path, oldDigest, taskId);
+  } finally {
+    try {
+      unregisterTask(taskId);
+    } catch {
+      // Unregistering the extraction task's cancellation token never changes the result.
+    }
+  }
 }
 
-/** Stages a local candidate into a native handle for atomic commit. */
+/** Stages a local candidate into a disposable instance for atomic commit. */
 export async function stageLocalSkill(
   sourceRoot: string,
   metadata: SkillMetadata,
   taskId: string,
 ): Promise<StagedSkill> {
   return await FsNative.stageSkill(sourceRoot, metadata, taskId);
-}
-
-/** Releases one staged skill handle. */
-export async function releaseStagedSkill(id: string): Promise<void> {
-  await FsNative.releaseStagedSkill(id);
-}
-
-/** Releases one extracted ZIP archive handle. */
-export async function releaseArchive(id: string): Promise<void> {
-  await FsNative.releaseArchive(id);
 }
 
 /** Validates a stored source and returns its canonical form. */
@@ -143,24 +140,24 @@ export async function validateInstallSource(
   return await LibraryNative.validateInstallSource(source, taskId, onEvent);
 }
 
-/** Commits one staged skill into the library under the write lock. */
+/** Commits and consumes one staged skill instance into the library under the write lock. */
 export async function commitPrepared(
-  handleId: string,
+  staged: StagedSkill,
   source: SkillSource | null,
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<CommitOutcome> {
-  return await LibraryNative.commitPrepared(handleId, source, taskId, onEvent);
+  return await LibraryNative.commitPrepared(staged, source, taskId, onEvent);
 }
 
-/** Takes over one staged Agent candidate into the library atomically. */
+/** Takes over and consumes one staged Agent candidate instance atomically. */
 export async function commitTakeover(
-  handleId: string,
+  staged: StagedSkill,
   origin: TakeoverOrigin,
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<CommitOutcome> {
-  return await LibraryNative.commitTakeover(handleId, origin, taskId, onEvent);
+  return await LibraryNative.commitTakeover(staged, origin, taskId, onEvent);
 }
 
 export async function renameSkill(
@@ -192,9 +189,9 @@ export async function validateUpdate(
   return await LibraryNative.validateUpdate(id, conflictPolicy, taskId, onEvent);
 }
 
-/** Replaces one Skill's files and record with a staged download under the write lock. */
+/** Replaces one Skill's files and record with a staged instance under the write lock. */
 export async function commitUpdate(
-  handleId: string,
+  staged: StagedSkill,
   id: string,
   expectedRootRelpath: string,
   conflictPolicy: UpdateConflictPolicy,
@@ -202,7 +199,7 @@ export async function commitUpdate(
   onEvent: OperationEventCallback,
 ): Promise<UpdateOutcome> {
   return await LibraryNative.commitUpdate(
-    handleId,
+    staged,
     id,
     expectedRootRelpath,
     conflictPolicy,
@@ -211,42 +208,42 @@ export async function commitUpdate(
   );
 }
 
-/** Fetches a GitHub URL snapshot and keeps it alive for one import session. */
+/** Fetches a GitHub URL snapshot owned by the returned instance. */
 export async function discoverUrlSnapshot(
   input: string,
   taskId: string,
-): Promise<UrlSnapshotDiscovery> {
+): Promise<RepositorySnapshot> {
   return await GitNative.discover(input, taskId);
 }
 
 /** Validates selected roots against the fetched snapshot tree. */
 export async function validateUrlRoots(
-  snapshotId: string,
+  snapshot: RepositorySnapshot,
   roots: string[],
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<UrlRootValidation[]> {
-  return await GitNative.validateRoots(snapshotId, roots, taskId, onEvent);
+  return await GitNative.validateRoots(snapshot, roots, taskId, onEvent);
 }
 
 /** Materializes selected snapshot paths in the shared checkout. */
 export async function materializeUrlRoots(
-  snapshotId: string,
+  snapshot: RepositorySnapshot,
   roots: string[],
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<void> {
-  await GitNative.materialize(snapshotId, roots, taskId, onEvent);
+  await GitNative.materialize(snapshot, roots, taskId, onEvent);
 }
 
 /** Stages one snapshot path with its revision and Git identity attached. */
 export async function stageUrlSkill(
-  snapshotId: string,
+  snapshot: RepositorySnapshot,
   root: string,
   metadata: SkillMetadata,
   taskId: string,
 ): Promise<StagedSkill> {
-  return await GitNative.stageSkill(snapshotId, root, metadata, taskId);
+  return await GitNative.stageSkill(snapshot, root, metadata, taskId);
 }
 
 /** Resolves the remote reference and revision of a GitHub source URL. */
@@ -259,60 +256,50 @@ export async function resolveGitTarget(
   return await GitNative.resolveTarget(url, gitRef, taskId, onEvent);
 }
 
-/** Fetches one remote revision as a snapshot and keeps its checkout alive. */
+/** Fetches one remote revision as a snapshot owned by the returned instance. */
 export async function fetchGitSnapshot(
   url: string,
   reference: string,
   revision: string,
   taskId: string,
   onEvent: OperationEventCallback,
-): Promise<GitSnapshot> {
+): Promise<RepositorySnapshot> {
   return await GitNative.fetchSnapshot(url, reference, revision, taskId, onEvent);
 }
 
 /** Resolves one snapshot Skill root and its Git identity. */
 export async function inspectSnapshotSkill(
-  snapshotId: string,
+  snapshot: RepositorySnapshot,
   source: SkillSource,
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<SnapshotSkill> {
-  return await GitNative.inspectSnapshotSkill(snapshotId, source, taskId, onEvent);
+  return await GitNative.inspectSnapshotSkill(snapshot, source, taskId, onEvent);
 }
 
-/** Downloads one resolved snapshot Skill into a staged handle. */
+/** Stages one resolved snapshot Skill into a disposable instance. */
 export async function stageSnapshotSkill(
-  snapshotId: string,
+  snapshot: RepositorySnapshot,
   root: string,
   taskId: string,
   onEvent: OperationEventCallback,
-): Promise<SnapshotDownload> {
-  return await GitNative.stageSnapshotSkill(snapshotId, root, taskId, onEvent);
+): Promise<StagedSkill> {
+  return await GitNative.stageSnapshotSkill(snapshot, root, taskId, onEvent);
 }
 
-/** Releases one snapshot download handle and its temporary directory. */
-export async function releaseSnapshotDownload(id: string): Promise<void> {
-  await GitNative.releaseSnapshotDownload(id);
-}
-
-/** Releases one snapshot handle and its checkout directory. */
-export async function releaseGitSnapshot(snapshotId: string): Promise<void> {
-  await GitNative.releaseGitSnapshot(snapshotId);
-}
-
-/** Downloads a remote Skill source for an operation task and keeps its files until released. */
+/** Downloads a remote Skill source into a disposable staged instance. */
 export async function downloadSource(
   source: SkillSource,
   taskId: string,
   onEvent: OperationEventCallback,
-): Promise<DownloadedSource> {
+): Promise<StagedSkill> {
   return await SourcesNative.download(source, taskId, onEvent);
 }
 
 /** Downloads a remote Skill source outside any operation queue, for previews. */
 export async function downloadTransientSource(
   source: SkillSource,
-): Promise<DownloadedSource> {
+): Promise<StagedSkill> {
   const taskId = `download-${randomUUID()}`;
   TasksNative.register(taskId);
   try {
@@ -324,11 +311,6 @@ export async function downloadTransientSource(
       // Unregistering the transient task's cancellation token never changes the download result.
     }
   }
-}
-
-/** Releases a downloaded Skill and removes its temporary files. */
-export async function releaseDownloadedSource(id: string): Promise<void> {
-  await SourcesNative.releaseDownloadedSource(id);
 }
 
 /** Inspects paths without following links, including Windows junction detection. */

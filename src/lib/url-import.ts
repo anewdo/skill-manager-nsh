@@ -11,8 +11,8 @@ import type {
   LocalImportItem,
   LocalImportReport,
   OperationContext,
+  RepositorySnapshot,
   SkillMetadata,
-  StagedSkill,
   UrlCandidate,
   UrlDiscovery,
 } from "./types";
@@ -25,7 +25,7 @@ interface CandidateEntry {
 interface ActiveSession {
   view: UrlDiscovery;
   entries: CandidateEntry[];
-  snapshotId: string;
+  snapshot: RepositorySnapshot;
 }
 
 interface InflightDiscovery {
@@ -64,29 +64,15 @@ export function createUrlImportSession(): UrlImportSession {
   let generation = 0;
   let current: ActiveSession | null = null;
   let inflight: InflightDiscovery | null = null;
-  const pinnedSnapshots = new Map<string, number>();
+  const busySnapshots = new Set<RepositorySnapshot>();
+  const retiredSnapshots = new Set<RepositorySnapshot>();
 
-  function pinSnapshot(id: string): void {
-    pinnedSnapshots.set(id, (pinnedSnapshots.get(id) ?? 0) + 1);
-  }
-
-  function unpinSnapshot(id: string): void {
-    const count = (pinnedSnapshots.get(id) ?? 0) - 1;
-    if (count > 0) {
-      pinnedSnapshots.set(id, count);
+  /** Disposes a retired snapshot once no running import still reads its checkout. */
+  function retireSnapshot(snapshot: RepositorySnapshot): void {
+    if (busySnapshots.has(snapshot)) {
+      retiredSnapshots.add(snapshot);
     } else {
-      pinnedSnapshots.delete(id);
-    }
-  }
-
-  async function releaseSnapshotIfUnused(id: string | null): Promise<void> {
-    if (id === null) return;
-    if ((pinnedSnapshots.get(id) ?? 0) > 0) return;
-    if (current !== null && current.snapshotId === id) return;
-    try {
-      await api.releaseGitSnapshot(id);
-    } catch {
-      // The snapshot handle was already released by a cancelled discovery.
+      snapshot.dispose();
     }
   }
 
@@ -107,7 +93,7 @@ export function createUrlImportSession(): UrlImportSession {
     const previous = current;
     current = null;
     if (previous !== null) {
-      await releaseSnapshotIfUnused(previous.snapshotId);
+      retireSnapshot(previous.snapshot);
     }
     if (requestGeneration !== generation) {
       throw cancelledOperationError();
@@ -122,17 +108,17 @@ export function createUrlImportSession(): UrlImportSession {
     };
     inflight = entry;
     let registered = false;
-    let pendingSnapshot: string | null = null;
+    let pendingSnapshot: RepositorySnapshot | null = null;
     let handedOff = false;
     try {
-      await api.registerTask(taskId);
+      api.registerTask(taskId);
       registered = true;
       if (requestGeneration !== generation) {
         api.cancelTask(taskId);
         throw cancelledOperationError();
       }
       const snapshot = await api.discoverUrlSnapshot(input, taskId);
-      pendingSnapshot = snapshot.id;
+      pendingSnapshot = snapshot;
       if (requestGeneration !== generation) {
         throw cancelledOperationError();
       }
@@ -152,7 +138,7 @@ export function createUrlImportSession(): UrlImportSession {
         }
         let source;
         try {
-          source = urlSource(snapshot.repository, snapshot.gitRef, item.path);
+          source = urlSource(snapshot.repository, snapshot.reference, item.path);
         } catch (error) {
           issues.push({ path: item.path, error: toAppError(error) });
           continue;
@@ -174,23 +160,23 @@ export function createUrlImportSession(): UrlImportSession {
       const view: UrlDiscovery = {
         session_id: randomUUID(),
         repository: snapshot.repository,
-        git_ref: snapshot.gitRef,
+        git_ref: snapshot.reference,
         revision: snapshot.revision,
         candidates: entries.map((candidate) => candidate.candidate),
         issues,
       };
       if (entries.length > 0) {
-        current = { view, entries, snapshotId: snapshot.id };
+        current = { view, entries, snapshot };
         handedOff = true;
       }
       return view;
     } finally {
       if (pendingSnapshot !== null && !handedOff) {
-        await releaseSnapshotIfUnused(pendingSnapshot);
+        retireSnapshot(pendingSnapshot);
       }
       if (registered) {
         try {
-          await api.unregisterTask(taskId);
+          api.unregisterTask(taskId);
         } catch {
           // Unregistering the discovery task's cancellation token never changes the discovery result.
         }
@@ -207,7 +193,7 @@ export function createUrlImportSession(): UrlImportSession {
     const previous = current;
     current = null;
     if (previous !== null) {
-      await releaseSnapshotIfUnused(previous.snapshotId);
+      retireSnapshot(previous.snapshot);
     }
   }
 
@@ -243,8 +229,8 @@ export function createUrlImportSession(): UrlImportSession {
       }
       selected.push(entry);
     }
-    const snapshotId = active.snapshotId;
-    pinSnapshot(snapshotId);
+    const snapshot = active.snapshot;
+    busySnapshots.add(snapshot);
     const report: LocalImportReport = { items: [] };
     const completed = new Set<string>();
     try {
@@ -259,7 +245,7 @@ export function createUrlImportSession(): UrlImportSession {
       if (roots.length > 0) {
         try {
           const validations = await api.validateUrlRoots(
-            snapshotId,
+            snapshot,
             roots,
             context.id,
             context.onEvent,
@@ -278,7 +264,7 @@ export function createUrlImportSession(): UrlImportSession {
         const ready = roots.filter((root) => !failures.has(root));
         if (ready.length > 0) {
           try {
-            await api.materializeUrlRoots(snapshotId, ready, context.id, context.onEvent);
+            await api.materializeUrlRoots(snapshot, ready, context.id, context.onEvent);
           } catch (error) {
             const failure = toAppError(error);
             for (const root of ready) {
@@ -293,7 +279,6 @@ export function createUrlImportSession(): UrlImportSession {
         const entry = selected[index];
         const candidate = entry.candidate;
         const itemPosition = index + 1;
-        let staged: StagedSkill | null = null;
         try {
           emitProgress(context, {
             phase: "validating",
@@ -331,22 +316,26 @@ export function createUrlImportSession(): UrlImportSession {
             report.items.push(item);
             continue;
           }
-          staged = await api.stageUrlSkill(
-            snapshotId,
+          const staged = await api.stageUrlSkill(
+            snapshot,
             candidate.path,
             entry.metadata,
             context.id,
           );
-          const handleId = staged.id;
-          const outcome = await context.runWithWriteLock(() =>
-            api.commitPrepared(
-              handleId,
-              candidate.source,
-              context.id,
-              context.onEvent,
-            ),
-            { exclusive: [LIBRARY_WRITE_KEY] },
-          );
+          let outcome;
+          try {
+            outcome = await context.runWithWriteLock(() =>
+              api.commitPrepared(
+                staged,
+                candidate.source,
+                context.id,
+                context.onEvent,
+              ),
+              { exclusive: [LIBRARY_WRITE_KEY] },
+            );
+          } finally {
+            staged.dispose();
+          }
           bySource.set(candidate.source.sourceKey, outcome.skill);
           const status = outcome.reused ? "existing" : "added";
           const item: LocalImportItem = {
@@ -373,26 +362,19 @@ export function createUrlImportSession(): UrlImportSession {
             unmanaged_copy: null,
           };
           report.items.push(item);
-        } finally {
-          if (staged !== null) {
-            try {
-              await api.releaseStagedSkill(staged.id);
-            } catch {
-              // Releasing a staged handle is best effort and never changes the report.
-            }
-          }
         }
       }
 
-      if (current !== null && current.snapshotId === snapshotId) {
+      if (current !== null && current.snapshot === snapshot) {
         const remainingEntries = current.entries.filter(
           (entry) => !completed.has(entry.candidate.id),
         );
         if (remainingEntries.length === 0) {
           current = null;
+          retireSnapshot(snapshot);
         } else {
           current = {
-            snapshotId,
+            snapshot,
             entries: remainingEntries,
             view: {
               ...current.view,
@@ -403,8 +385,10 @@ export function createUrlImportSession(): UrlImportSession {
       }
       return report;
     } finally {
-      unpinSnapshot(snapshotId);
-      await releaseSnapshotIfUnused(snapshotId);
+      busySnapshots.delete(snapshot);
+      if (retiredSnapshots.delete(snapshot)) {
+        snapshot.dispose();
+      }
     }
   }
 

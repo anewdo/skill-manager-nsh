@@ -1,7 +1,7 @@
 pub(crate) mod agents;
+pub(crate) mod artifacts;
 pub(crate) mod fs;
 pub(crate) mod git;
-pub(crate) mod handles;
 pub(crate) mod http;
 pub(crate) mod library;
 pub(crate) mod metadata;

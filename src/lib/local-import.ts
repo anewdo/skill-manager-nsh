@@ -40,7 +40,6 @@ import type {
   LocalDiscovery,
   LocalImportReport,
   OperationContext,
-  StagedSkill,
 } from "./types";
 
 const MAX_ENTRIES = 32768;
@@ -63,6 +62,7 @@ function failedSource(
     kind,
     digest: null,
     failed: true,
+    archive: null,
     issues: [{ path: issuePath, error }],
     candidates: [],
   };
@@ -89,46 +89,21 @@ export interface LocalImportSession {
 
 export function createLocalImportSession(): LocalImportSession {
   const state: LocalSessionState = emptyLocalState();
-  const pinnedArchives = new Map<string, number>();
+  const ownedArchives = new Set<ExtractedArchive>();
+  const importingArchives = new Set<ExtractedArchive>();
 
-  function pinArchives(ids: Iterable<string>): void {
-    for (const id of ids) {
-      pinnedArchives.set(id, (pinnedArchives.get(id) ?? 0) + 1);
-    }
-  }
-
-  function unpinArchives(ids: Iterable<string>): void {
-    for (const id of ids) {
-      const count = (pinnedArchives.get(id) ?? 0) - 1;
-      if (count > 0) {
-        pinnedArchives.set(id, count);
-      } else {
-        pinnedArchives.delete(id);
+  /** Disposes archives no longer referenced by session sources or running imports. */
+  function reapArchives(): void {
+    const referenced = new Set<ExtractedArchive>(importingArchives);
+    for (const source of state.sources) {
+      if (source.archive !== null) {
+        referenced.add(source.archive);
       }
     }
-  }
-
-  function archiveInUse(id: string): boolean {
-    if ((pinnedArchives.get(id) ?? 0) > 0) {
-      return true;
-    }
-    return state.sources.some((source) =>
-      source.candidates.some((record) => record.archiveId === id)
-    );
-  }
-
-  async function releaseUnused(archiveIds: Iterable<string | null>): Promise<void> {
-    const unique = new Set<string>();
-    for (const id of archiveIds) {
-      if (id !== null) unique.add(id);
-    }
-    for (const id of unique) {
-      if (archiveInUse(id)) continue;
-      try {
-        await api.releaseArchive(id);
-      } catch {
-        // A released archive handle is already gone when its operation was cancelled.
-      }
+    for (const archive of [...ownedArchives]) {
+      if (referenced.has(archive)) continue;
+      ownedArchives.delete(archive);
+      archive.dispose();
     }
   }
 
@@ -157,7 +132,6 @@ export function createLocalImportSession(): LocalImportSession {
         metadata,
         recordSource: folderRecordSource(root),
         takeover: null,
-        archiveId: null,
       };
     });
     return {
@@ -166,6 +140,7 @@ export function createLocalImportSession(): LocalImportSession {
       kind: "folder",
       digest: null,
       failed: false,
+      archive: null,
       issues: scan.issues.map((issue) => ({
         path: folderCandidatePath(path, issue.relativeRoot),
         error: issue.error,
@@ -179,32 +154,22 @@ export function createLocalImportSession(): LocalImportSession {
     oldDigest: string | null,
   ): Promise<LocalSourceRecord | null> {
     const id = localSourceId(path);
-    let extracted: ExtractedArchive;
+    let extracted: ExtractedArchive | null;
     try {
       extracted = await api.extractZip(path, oldDigest);
     } catch (error) {
       return failedSource(id, path, "zip", path, toAppError(error));
     }
-    if (!extracted.changed) {
+    if (extracted === null) {
       return null;
     }
-    const archiveId = extracted.id;
     const root = extracted.root;
     const digest = extracted.digest;
-    if (archiveId === null || root === null || digest === null) {
-      return failedSource(
-        id,
-        path,
-        "zip",
-        path,
-        appError("INTERNAL", "ZIP extraction returned an incomplete handle"),
-      );
-    }
     let scan;
     try {
       scan = await api.scanSkillCandidates(root);
     } catch (error) {
-      await releaseUnused([archiveId]);
+      extracted.dispose();
       return failedSource(id, path, "zip", path, toAppError(error));
     }
     const candidates: LocalCandidateRecord[] = scan.candidates.map((scanned) => {
@@ -223,11 +188,13 @@ export function createLocalImportSession(): LocalImportSession {
         metadata,
         recordSource: zipRecordSource(path, relativeRoot),
         takeover: null,
-        archiveId,
       };
     });
-    if (candidates.length === 0) {
-      await releaseUnused([archiveId]);
+    const keepArchive = candidates.length > 0;
+    if (keepArchive) {
+      ownedArchives.add(extracted);
+    } else {
+      extracted.dispose();
     }
     return {
       id,
@@ -235,6 +202,7 @@ export function createLocalImportSession(): LocalImportSession {
       kind: "zip",
       digest,
       failed: false,
+      archive: keepArchive ? extracted : null,
       issues: scan.issues.map((issue) => ({
         path: zipCandidatePath(path, issue.relativeRoot),
         error: issue.error,
@@ -331,7 +299,6 @@ export function createLocalImportSession(): LocalImportSession {
           sourceRoot: entry.path,
           sourceDirName: entry.name,
         },
-        archiveId: null,
       });
     }
     if (candidates.length === 0) {
@@ -343,6 +310,7 @@ export function createLocalImportSession(): LocalImportSession {
       kind: "agent",
       digest: null,
       failed: false,
+      archive: null,
       issues: [],
       candidates,
     };
@@ -376,8 +344,8 @@ export function createLocalImportSession(): LocalImportSession {
       if (source === null) {
         continue;
       }
-      const removed = insertSource(state, source);
-      await releaseUnused(removed.map((record) => record.archiveId));
+      insertSource(state, source);
+      reapArchives();
     }
     const result = snapshot();
     logDiscovery("discover", result);
@@ -392,20 +360,17 @@ export function createLocalImportSession(): LocalImportSession {
       const source = await discoverAgentSource(agent);
       if (source !== null) discovered.push(source);
     }
-    const removed: LocalCandidateRecord[] = [];
     const kept: LocalSourceRecord[] = [];
     for (const existing of state.sources) {
-      if (existing.kind === "agent") {
-        removed.push(...existing.candidates);
-      } else {
+      if (existing.kind !== "agent") {
         kept.push(existing);
       }
     }
     state.sources = kept;
     for (const source of discovered) {
-      removed.push(...insertSource(state, source));
+      insertSource(state, source);
     }
-    await releaseUnused(removed.map((record) => record.archiveId));
+    reapArchives();
     const result = snapshot();
     logDiscovery("scan-agents", result);
     return result;
@@ -416,37 +381,32 @@ export function createLocalImportSession(): LocalImportSession {
     const folderPaths = state.sources
       .filter((source) => source.kind === "folder")
       .map((source) => source.path);
-    // ZIP sources stay in state.sources so their extracted handles stay alive;
-    // release only once after all replacements are merged.
-    const removed = beginRescan(state);
+    // ZIP sources stay in state.sources so their extracted instances stay alive.
+    beginRescan(state);
     for (const path of folderPaths) {
       const source = await discoverFolder(path);
-      removed.push(...insertSource(state, source));
+      insertSource(state, source);
     }
     try {
       const agents = await resolvedAgents();
       for (const agent of agents) {
         const source = await discoverAgentSource(agent);
         if (source === null) continue;
-        removed.push(...insertSource(state, source));
+        insertSource(state, source);
       }
     } catch (error) {
       state.issues.push({ path: homeDirectory(), error: toAppError(error) });
     }
-    await releaseUnused(removed.map((record) => record.archiveId));
+    reapArchives();
     const result = snapshot();
     logDiscovery("rescan", result);
     return result;
   }
 
   async function discard(): Promise<LocalDiscovery> {
-    const removed: LocalCandidateRecord[] = [];
-    for (const source of state.sources) {
-      removed.push(...source.candidates);
-    }
     state.sources = [];
     state.issues = [];
-    await releaseUnused(removed.map((record) => record.archiveId));
+    reapArchives();
     return snapshot();
   }
 
@@ -484,11 +444,21 @@ export function createLocalImportSession(): LocalImportSession {
       selected.push(record);
     }
 
-    const archives = new Set<string>();
-    for (const record of selected) {
-      if (record.archiveId !== null) archives.add(record.archiveId);
+    const archivesByCandidateId = new Map<string, ExtractedArchive>();
+    for (const source of state.sources) {
+      if (source.archive === null) continue;
+      for (const record of source.candidates) {
+        archivesByCandidateId.set(record.candidate.id, source.archive);
+      }
     }
-    pinArchives(archives);
+    const selectedArchives = new Set<ExtractedArchive>();
+    for (const record of selected) {
+      const archive = archivesByCandidateId.get(record.candidate.id);
+      if (archive !== undefined) selectedArchives.add(archive);
+    }
+    for (const archive of selectedArchives) {
+      importingArchives.add(archive);
+    }
     const report: LocalImportReport = { items: [] };
     try {
       for (let index = 0; index < selected.length; index += 1) {
@@ -496,7 +466,6 @@ export function createLocalImportSession(): LocalImportSession {
         const candidate = record.candidate;
         const total = selected.length;
         const current = index + 1;
-        let staged: StagedSkill | null = null;
         try {
           emitProgress(context, {
             phase: "copying",
@@ -505,40 +474,43 @@ export function createLocalImportSession(): LocalImportSession {
             detail: candidate.name,
             cancellable: true,
           });
-          staged = await api.stageLocalSkill(record.root, record.metadata, context.id);
-          const handleId = staged.id;
-          emitProgress(context, {
-            phase: "validating",
-            current,
-            total,
-            detail: candidate.name,
-            cancellable: true,
-          });
-          // Look up any existing library Skill before taking the locks so a
-          // local re-import serializes with concurrent deploys of that Skill.
-          const installed =
-            record.recordSource !== null ? await api.storeSkills() : [];
-          const outcome = await context.runWithWriteLock(
-            () =>
-              record.takeover !== null && record.recordSource === null
-                ? api.commitTakeover(
-                    handleId,
-                    record.takeover,
-                    context.id,
-                    context.onEvent,
-                  )
-                : api.commitPrepared(
-                    handleId,
-                    record.recordSource,
-                    context.id,
-                    context.onEvent,
-                  ),
-            { exclusive: localCommitLockKeys(record.recordSource, installed) },
-          );
-          const item = localImportItemFromOutcome(candidate, outcome);
-          report.items.push(item);
-          const removed = forgetCandidates(state, new Set([candidate.id]));
-          await releaseUnused(removed.map((entry) => entry.archiveId));
+          const staged = await api.stageLocalSkill(record.root, record.metadata, context.id);
+          try {
+            emitProgress(context, {
+              phase: "validating",
+              current,
+              total,
+              detail: candidate.name,
+              cancellable: true,
+            });
+            // Look up any existing library Skill before taking the locks so a
+            // local re-import serializes with concurrent deploys of that Skill.
+            const installed =
+              record.recordSource !== null ? await api.storeSkills() : [];
+            const outcome = await context.runWithWriteLock(
+              () =>
+                record.takeover !== null && record.recordSource === null
+                  ? api.commitTakeover(
+                      staged,
+                      record.takeover,
+                      context.id,
+                      context.onEvent,
+                    )
+                  : api.commitPrepared(
+                      staged,
+                      record.recordSource,
+                      context.id,
+                      context.onEvent,
+                    ),
+              { exclusive: localCommitLockKeys(record.recordSource, installed) },
+            );
+            const item = localImportItemFromOutcome(candidate, outcome);
+            report.items.push(item);
+            forgetCandidates(state, new Set([candidate.id]));
+            reapArchives();
+          } finally {
+            staged.dispose();
+          }
         } catch (error) {
           const failure = toAppError(error);
           const status = failure.code === "CANCELLED" ? "cancelled" : "failed";
@@ -551,19 +523,13 @@ export function createLocalImportSession(): LocalImportSession {
             error: failure,
             unmanaged_copy: null,
           });
-        } finally {
-          if (staged !== null) {
-            try {
-              await api.releaseStagedSkill(staged.id);
-            } catch {
-              // Releasing a staged handle is best effort and never changes the report.
-            }
-          }
         }
       }
     } finally {
-      unpinArchives(archives);
-      await releaseUnused(archives);
+      for (const archive of selectedArchives) {
+        importingArchives.delete(archive);
+      }
+      reapArchives();
     }
     logImportReport("import", report);
     return report;

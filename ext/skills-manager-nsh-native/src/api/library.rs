@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
+use nsh_core::element::Instance;
 use nsh_core::prelude::*;
 
-use crate::api::handles;
+use crate::api::artifacts::{StagedSkill, take_staged_instance};
 use crate::api::native::{app_state, js_error, run_blocking_with_progress};
 use crate::core::library::{common, install, manage, update};
 use crate::core::model::{
@@ -40,20 +41,20 @@ impl LibraryNative {
         .await
     }
 
-    /// Commits one staged skill into the library.
+    /// Commits and consumes one staged skill into the library.
     pub async fn commit_prepared(
-        handle_id: String,
+        staged: Instance<StagedSkill>,
         source: Option<SkillSource>,
         task_id: String,
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<install::CommitOutcome, JsError> {
+        let downloaded = take_staged_instance(&staged)?;
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
-            let downloaded = handles::staged(&handle_id)?;
             install::commit_prepared(
                 &state.repo,
                 &state.store,
-                &downloaded,
+                downloaded.as_ref(),
                 source,
                 &context,
                 commit_progress(),
@@ -62,16 +63,16 @@ impl LibraryNative {
         .await
     }
 
-    /// Takes over one staged Agent candidate and records its deployment atomically.
+    /// Takes over and consumes one staged Agent candidate, recording its deployment atomically.
     pub async fn commit_takeover(
-        handle_id: String,
+        staged: Instance<StagedSkill>,
         origin: TakeoverOriginInput,
         task_id: String,
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<install::CommitOutcome, JsError> {
+        let downloaded = take_staged_instance(&staged)?;
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
-            let downloaded = handles::staged(&handle_id)?;
             let origin = install::TakeoverOrigin {
                 agent_key: origin.agent_key,
                 home: PathBuf::from(origin.home),
@@ -82,7 +83,7 @@ impl LibraryNative {
             install::commit_takeover(
                 &state.repo,
                 &state.store,
-                &downloaded,
+                downloaded.as_ref(),
                 &origin,
                 &context,
                 commit_progress(),
@@ -135,20 +136,20 @@ impl LibraryNative {
 
     /// Replaces one Skill's files and record, reporting any unsynced copies.
     pub async fn commit_update(
-        handle_id: String,
+        staged: Instance<StagedSkill>,
         id: String,
         expected_root_relpath: String,
         conflict_policy: UpdateConflictPolicy,
         task_id: String,
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<update::UpdateOutcome, JsError> {
+        let downloaded = take_staged_instance(&staged)?;
         let state = app_state().map_err(js_error)?;
         run_blocking_with_progress(task_id, on_event, move |context| {
-            let downloaded = handles::staged(&handle_id)?;
             update::commit_update(
                 &state.repo,
                 &state.store,
-                &downloaded,
+                downloaded.as_ref(),
                 update::UpdateCommit {
                     skill_id: id,
                     expected_root_relpath,

@@ -4,6 +4,7 @@ import { displayPath, isWindows, pathKey } from "./paths";
 import { LIBRARY_WRITE_KEY, skillSourceLockKey } from "./write-locks";
 import type {
   AppError,
+  ExtractedArchive,
   ImportCandidate,
   ImportCandidateOrigin,
   CommitOutcome,
@@ -23,7 +24,6 @@ export interface LocalCandidateRecord {
   metadata: SkillMetadata;
   recordSource: SkillSource | null;
   takeover: TakeoverOrigin | null;
-  archiveId: string | null;
 }
 
 export interface LocalSourceRecord {
@@ -32,6 +32,8 @@ export interface LocalSourceRecord {
   kind: "folder" | "zip" | "agent";
   digest: string | null;
   failed: boolean;
+  /** Owns the extracted temporary directory for ZIP sources; disposed when unreferenced. */
+  archive: ExtractedArchive | null;
   issues: { path: string; error: AppError }[];
   candidates: LocalCandidateRecord[];
 }
@@ -202,8 +204,8 @@ export function insertSource(
 }
 
 /**
- * Starts a rescan: keeps extracted ZIP sources (their archive handles are still
- * alive and owned by the session) and returns the non-ZIP candidates removed.
+ * Starts a rescan: keeps extracted ZIP sources (their archive instances are still
+ * owned by the session) and returns the non-ZIP candidates removed.
  */
 export function beginRescan(state: LocalSessionState): LocalCandidateRecord[] {
   const removed: LocalCandidateRecord[] = [];

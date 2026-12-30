@@ -105,7 +105,7 @@ export async function loadSkillPreview(
     const skillMd = await readSkillDocument(handle.root);
     const manifest = parseSkillManifest(skillMd, join(handle.root, "SKILL.md"));
     const preview: SkillPreview = {
-      source: { ...handle.source, digest: handle.digest ?? undefined },
+      source: { ...(handle.source ?? source), digest: handle.digest ?? undefined },
       relative_root: handle.relativeRoot,
       name: manifest.name,
       description: manifest.description,
@@ -116,7 +116,7 @@ export async function loadSkillPreview(
     previewInsert(source.sourceKey, preview);
     return preview;
   } finally {
-    await api.releaseDownloadedSource(handle.id).catch(() => undefined);
+    handle.dispose();
   }
 }
 

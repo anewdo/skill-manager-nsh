@@ -24,35 +24,50 @@ pub enum LocalSourceKind {
 }
 
 pub(crate) struct ArchiveDir {
-    path: PathBuf,
+    temp: Option<tempfile::TempDir>,
 }
 
 impl ArchiveDir {
-    pub(crate) fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
+    pub(crate) fn new(temp: tempfile::TempDir) -> Self {
+        Self { temp: Some(temp) }
     }
 }
 
 impl Drop for ArchiveDir {
     fn drop(&mut self) {
-        let path = self.path.clone();
-        if fs::remove_dir_all(&path).is_ok() || !path.exists() {
+        let Some(temp) = self.temp.take() else {
+            return;
+        };
+        if fs::remove_dir_all(temp.path()).is_ok() || !temp.path().exists() {
+            drop(temp);
             return;
         }
-        let _ = std::thread::Builder::new()
+        let path = temp.path().to_path_buf();
+        log::warn!(
+            "failed to remove extracted ZIP directory immediately; retrying in background: {}",
+            path.display()
+        );
+        if let Err(error) = std::thread::Builder::new()
             .name("local-import-cleanup".to_owned())
             .spawn(move || {
                 for _ in 0..20 {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                     if fs::remove_dir_all(&path).is_ok() || !path.exists() {
+                        drop(temp);
                         return;
                     }
                 }
-            });
+                log::warn!(
+                    "extracted ZIP cleanup retries exhausted; startup staging sweep will retry: {}",
+                    path.display()
+                );
+                drop(temp);
+            })
+        {
+            log::warn!(
+                "failed to spawn ZIP cleanup retry thread ({error}); TempDir drop and startup sweep remain as backstops"
+            );
+        }
     }
 }
 

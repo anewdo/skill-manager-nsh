@@ -1,10 +1,9 @@
 use nsh_core::prelude::*;
 
-use crate::api::handles;
 use crate::api::native::{js_error, run_blocking};
 use crate::core::tasks;
 
-/// Shared cancellation tokens and artifact lifetime for TSX-orchestrated operations.
+/// Shared cancellation tokens for TSX-orchestrated operations.
 #[module]
 pub struct TasksNative;
 
@@ -20,12 +19,11 @@ impl TasksNative {
         tasks::unregister(&id);
     }
 
-    /// Cancels all active operation tasks and drops every temporary artifact.
+    /// Cancels all active operation tasks; instances clean up via dispose or GC.
     pub async fn shutdown() -> std::result::Result<(), JsError> {
         run_blocking(|| {
             tasks::cancel_all();
             tasks::clear();
-            handles::release_all();
             Ok(())
         })
         .await

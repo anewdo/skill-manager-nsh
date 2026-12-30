@@ -20,11 +20,11 @@ import type {
   AppError,
   CheckUpdatesReport,
   GitRemoteTarget,
-  GitSnapshot,
   InstalledSkill,
   OperationEvent,
   OperationContext,
   OperationProgress,
+  RepositorySnapshot,
   SkillSource,
   UpdateCheckItem,
   UpdateConflictPolicy,
@@ -36,8 +36,7 @@ interface CheckSession {
   context: OperationContext;
   targets: Map<string, Promise<GitRemoteTarget>>;
   resolvedTargets: Map<string, GitRemoteTarget>;
-  snapshots: Map<string, Promise<GitSnapshot>>;
-  snapshotIds: Set<string>;
+  snapshots: Map<string, Promise<RepositorySnapshot>>;
 }
 
 interface CheckProgress {
@@ -110,41 +109,20 @@ async function cachedSnapshot(
   session: CheckSession,
   target: GitRemoteTarget,
   forward: (event: OperationEvent) => void,
-): Promise<GitSnapshot> {
+): Promise<RepositorySnapshot> {
   const key = cacheKey(target.url, target.reference);
   let pending = session.snapshots.get(key);
   if (pending === undefined) {
-    pending = api
-      .fetchGitSnapshot(
-        target.url,
-        target.reference,
-        target.revision,
-        session.context.id,
-        forward,
-      )
-      .then((snapshot) => {
-        session.snapshotIds.add(snapshot.id);
-        return snapshot;
-      });
+    pending = api.fetchGitSnapshot(
+      target.url,
+      target.reference,
+      target.revision,
+      session.context.id,
+      forward,
+    );
     session.snapshots.set(key, pending);
   }
   return await pending;
-}
-
-async function releaseDownloadedSourceQuietly(id: string): Promise<void> {
-  try {
-    await api.releaseDownloadedSource(id);
-  } catch {
-    // A finished operation already released its temporary handle.
-  }
-}
-
-async function releaseSnapshotDownloadQuietly(id: string): Promise<void> {
-  try {
-    await api.releaseSnapshotDownload(id);
-  } catch {
-    // A finished operation already released its temporary handle.
-  }
 }
 
 async function checkRemote(
@@ -166,7 +144,7 @@ async function checkRemote(
         downloaded.revision ?? downloaded.digest ?? null,
       );
     } finally {
-      await releaseDownloadedSourceQuietly(downloaded.id);
+      downloaded.dispose();
     }
   }
 
@@ -179,7 +157,7 @@ async function checkRemote(
   }
   const snapshot = await cachedSnapshot(session, target, forward);
   const inspected = await api.inspectSnapshotSkill(
-    snapshot.id,
+    snapshot,
     source,
     context.id,
     forward,
@@ -189,7 +167,7 @@ async function checkRemote(
     return byTree;
   }
   const staged = await api.stageSnapshotSkill(
-    snapshot.id,
+    snapshot,
     inspected.root,
     context.id,
     forward,
@@ -204,7 +182,7 @@ async function checkRemote(
       staged.revision ?? staged.digest ?? null,
     );
   } finally {
-    await releaseSnapshotDownloadQuietly(staged.id);
+    staged.dispose();
   }
 }
 
@@ -285,7 +263,6 @@ export async function checkUpdates(
     targets: new Map(),
     resolvedTargets: new Map(),
     snapshots: new Map(),
-    snapshotIds: new Set(),
   };
   const total = ids.length;
   let changed = false;
@@ -392,11 +369,10 @@ export async function checkUpdates(
       report.checked.push(item);
     }
   } finally {
-    for (const snapshotId of session.snapshotIds) {
-      try {
-        await api.releaseGitSnapshot(snapshotId);
-      } catch {
-        // The snapshot handle is already gone when its fetch was cancelled.
+    const cached = await Promise.allSettled(session.snapshots.values());
+    for (const result of cached) {
+      if (result.status === "fulfilled") {
+        result.value.dispose();
       }
     }
   }
@@ -423,7 +399,7 @@ export async function applyUpdate(
     emitProgress(context, { phase: "validating", cancellable: true });
     return await context.runWithWriteLock(() =>
       api.commitUpdate(
-        downloaded.id,
+        downloaded,
         validated.skill.id,
         validated.skill.rootRelpath,
         policy,
@@ -433,6 +409,6 @@ export async function applyUpdate(
       { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey(validated.skill.id)] },
     );
   } finally {
-    await releaseDownloadedSourceQuietly(downloaded.id);
+    downloaded.dispose();
   }
 }
