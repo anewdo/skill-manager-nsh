@@ -4,6 +4,7 @@ import { loadAgentAdapters, resolveAgents, type ResolvedAgentView } from "./agen
 import { appError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
 import { logDiscovery, logImportReport } from "./import-log";
+import { localStateFromBaseline, readSkillContentSummary, skillRootPath } from "./library";
 import {
   agentCandidateIdentity,
   agentCandidatePath,
@@ -21,6 +22,7 @@ import {
   localImportItemFromOutcome,
   localSnapshot,
   localSourceId,
+  localSourceSkill,
   makeOrigin,
   zipCandidateIdentity,
   zipCandidatePath,
@@ -30,6 +32,7 @@ import {
   type LocalSourceRecord,
 } from "./local-import-model";
 import {
+  appDataDirectory,
   displayPath,
   homeDirectory,
   nameKey,
@@ -39,6 +42,7 @@ import type {
   ExtractedArchive,
   LocalDiscovery,
   LocalImportReport,
+  LocalReimportChange,
   OperationContext,
 } from "./types";
 
@@ -84,7 +88,12 @@ export interface LocalImportSession {
   scanAgents(): Promise<LocalDiscovery>;
   rescan(): Promise<LocalDiscovery>;
   discard(): Promise<LocalDiscovery>;
-  importSelected(ids: string[], context: OperationContext): Promise<LocalImportReport>;
+  inspectSelected(ids: string[]): Promise<LocalReimportChange[]>;
+  importSelected(
+    ids: string[],
+    context: OperationContext,
+    confirmedLocal: readonly LocalReimportChange[],
+  ): Promise<LocalImportReport>;
 }
 
 export function createLocalImportSession(): LocalImportSession {
@@ -410,10 +419,7 @@ export function createLocalImportSession(): LocalImportSession {
     return snapshot();
   }
 
-  async function importSelected(
-    ids: string[],
-    context: OperationContext,
-  ): Promise<LocalImportReport> {
+  function selectedRecords(ids: string[]): LocalCandidateRecord[] {
     const uniqueIds: string[] = [];
     const seen = new Set<string>();
     for (const id of ids) {
@@ -443,6 +449,47 @@ export function createLocalImportSession(): LocalImportSession {
       }
       selected.push(record);
     }
+    return selected;
+  }
+
+  async function inspectSelected(ids: string[]): Promise<LocalReimportChange[]> {
+    const selected = selectedRecords(ids).filter(
+      (record) => record.candidate.origin.kind !== "agent",
+    );
+    if (selected.length === 0) return [];
+    const installed = await api.storeSkills();
+    const dataDir = appDataDirectory();
+    const changes: LocalReimportChange[] = [];
+    for (const record of selected) {
+      const skill = localSourceSkill(record.recordSource, installed);
+      if (skill === undefined) continue;
+      const root = skillRootPath(dataDir, skill.rootRelpath);
+      const summary = await readSkillContentSummary(root);
+      if (summary === null) continue;
+      if (localStateFromBaseline(skill.baselineHash, summary.hash) === "modified") {
+        changes.push({
+          candidate_id: record.candidate.id,
+          display_name: skill.displayName,
+          skillId: skill.id,
+          currentHash: summary.hash,
+        });
+      }
+    }
+    return changes;
+  }
+
+  async function importSelected(
+    ids: string[],
+    context: OperationContext,
+    confirmedLocal: readonly LocalReimportChange[],
+  ): Promise<LocalImportReport> {
+    const selected = selectedRecords(ids);
+    const confirmations = new Map(
+      confirmedLocal.map(({ candidate_id, skillId, currentHash }) => [
+        candidate_id,
+        { skillId, currentHash },
+      ]),
+    );
 
     const archivesByCandidateId = new Map<string, ExtractedArchive>();
     for (const source of state.sources) {
@@ -506,6 +553,7 @@ export function createLocalImportSession(): LocalImportSession {
                       record.recordSource,
                       context.id,
                       context.onEvent,
+                      confirmations.get(candidate.id) ?? null,
                     ),
               { exclusive: localCommitLockKeys(record.recordSource, installed) },
             );
@@ -549,7 +597,7 @@ export function createLocalImportSession(): LocalImportSession {
     return await addPaths(paths);
   }
 
-  return { snapshot, choose, addPaths, scanAgents, rescan, discard, importSelected };
+  return { snapshot, choose, addPaths, scanAgents, rescan, discard, inspectSelected, importSelected };
 }
 
 export const localImportSession: LocalImportSession = createLocalImportSession();

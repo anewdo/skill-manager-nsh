@@ -133,13 +133,25 @@ export async function loadSkillDetail(id: string): Promise<SkillDetail> {
   const dataDir = appDataDirectory();
   const root = skillRootPath(dataDir, skill.rootRelpath);
   const now = Date.now();
+  const summary = await readSkillContentSummary(root);
+  if (summary === null) {
+    const updated = await api.updateSkillLocalState(id, null, "missing", now);
+    return { skill: updated, local: missingLocalInfo(root, now) };
+  }
+  const state = localStateFromBaseline(skill.baselineHash, summary.hash);
+  const updated = await api.updateSkillLocalState(id, summary.hash, state, now);
+  const local = await localSkillInfo(root, state, summary, now);
+  return { skill: updated, local };
+}
+
+/** Reads a real library directory's summary without updating its stored state. */
+export async function readSkillContentSummary(root: string): Promise<ContentSummary | null> {
   let rootStats;
   try {
     rootStats = await lstat(root);
   } catch (error) {
     if (isEnoent(error)) {
-      const updated = await api.updateSkillLocalState(id, null, "missing", now);
-      return { skill: updated, local: missingLocalInfo(root, now) };
+      return null;
     }
     throw appError("IO", toAppError(error).message);
   }
@@ -149,11 +161,7 @@ export async function loadSkillDetail(id: string): Promise<SkillDetail> {
       `skill root must be a real directory: ${displayPath(root)}`,
     );
   }
-  const summary = await api.contentSummary(root);
-  const state = localStateFromBaseline(skill.baselineHash, summary.hash);
-  const updated = await api.updateSkillLocalState(id, summary.hash, state, now);
-  const local = await localSkillInfo(root, state, summary, now);
-  return { skill: updated, local };
+  return await api.contentSummary(root);
 }
 
 function missingLocalInfo(root: string, inspectedAt: number): LocalSkillInfo {
@@ -223,17 +231,16 @@ async function readDetailSkillMd(
 
 /** Deletes the given Skills one by one and reports each outcome. */
 export async function deleteSkills(
-  ids: string[],
-  confirmModified: boolean,
+  skills: readonly Pick<InstalledSkill, "id" | "localState">[],
   context: OperationContext,
 ): Promise<DeleteReport> {
-  if (ids.length === 0) {
+  if (skills.length === 0) {
     throw appError("INVALID_INPUT", "at least one skill id is required");
   }
   const report: DeleteReport = { deleted: [], failed: [], cancelled: false };
-  const total = ids.length;
-  for (let index = 0; index < ids.length; index += 1) {
-    const id = ids[index];
+  const total = skills.length;
+  for (let index = 0; index < skills.length; index += 1) {
+    const skill = skills[index];
     try {
       emitProgress(context, {
         phase: "deleting",
@@ -250,7 +257,12 @@ export async function deleteSkills(
       throw failure;
     }
     try {
-      const item = await api.deleteSkill(id, confirmModified, context.id, context.onEvent);
+      const item = await api.deleteSkill(
+        skill.id,
+        skill.localState === "modified",
+        context.id,
+        context.onEvent,
+      );
       report.deleted.push(item);
     } catch (error) {
       const failure = toAppError(error);
@@ -261,7 +273,7 @@ export async function deleteSkills(
         report.cancelled = true;
         break;
       }
-      report.failed.push({ id, error: failure });
+      report.failed.push({ id: skill.id, error: failure });
     }
   }
   return report;

@@ -5,6 +5,7 @@ import type {
   ImportCandidate,
   LocalDiscovery,
   LocalImportReport,
+  LocalReimportChange,
   OperationSnapshot,
 } from "../../lib/types";
 import type { AppStore } from "../../store";
@@ -53,8 +54,15 @@ export function createImportController(store: AppStore) {
   const localSelectedIds = signal<ReadonlySet<string>>(new Set<string>());
   const localCandidates = computed(() => localDiscovery().candidates);
   const localLoading = signal(false);
+  const localChecking = signal(false);
+  const localReimport = signal<{
+    candidates: ImportCandidate[];
+    changes: LocalReimportChange[];
+  } | null>(null);
   const localPendingId = signal<string | null>(null);
-  const localBusy = computed(() => localLoading() || localPendingId() !== null);
+  const localBusy = computed(
+    () => localLoading() || localChecking() || localReimport() !== null || localPendingId() !== null,
+  );
   const localReport = signal<LocalImportReport | null>(null);
   const localReportOpen = signal(false);
   let agentPathsScanned = false;
@@ -216,18 +224,51 @@ export function createImportController(store: AppStore) {
     if (id !== null) store.cancelOperation(id);
   }
 
-  function importLocalSelected(): void {
-    if (localBusy() || localSelected() === 0) return;
-    submitted = localCandidates().filter((candidate) => localSelectedIds().has(candidate.id));
+  function startLocalImport(
+    candidates: ImportCandidate[],
+    confirmedLocal: readonly LocalReimportChange[],
+  ): void {
+    submitted = candidates;
     const ids = submitted.map((candidate) => candidate.id);
     localReport.set(null);
     localPendingId.set(
       store.startOperation({
         kind: "import_local",
-        run: (task) => localImportSession.importSelected(ids, task),
+        run: (task) => localImportSession.importSelected(ids, task, confirmedLocal),
         onTerminal: (snapshot) => void settleLocal(snapshot),
       }),
     );
+  }
+
+  async function importLocalSelected(): Promise<void> {
+    if (localBusy() || localSelected() === 0) return;
+    const candidates = localCandidates().filter((candidate) => localSelectedIds().has(candidate.id));
+    localChecking.set(true);
+    try {
+      const changes = await localImportSession.inspectSelected(
+        candidates.map((candidate) => candidate.id),
+      );
+      if (changes.length > 0) {
+        localReimport.set({ candidates, changes });
+      } else {
+        startLocalImport(candidates, []);
+      }
+    } catch (error) {
+      store.notify("error", store.errorText(toAppError(error)));
+    } finally {
+      localChecking.set(false);
+    }
+  }
+
+  function closeLocalReimport(): void {
+    localReimport.set(null);
+  }
+
+  function confirmLocalReimport(): void {
+    const confirmation = localReimport();
+    if (confirmation === null) return;
+    localReimport.set(null);
+    startLocalImport(confirmation.candidates, confirmation.changes);
   }
 
   return {
@@ -237,6 +278,8 @@ export function createImportController(store: AppStore) {
     localCandidates,
     localDiscovery,
     localLoading,
+    localChecking,
+    localReimport,
     localBusy,
     localPendingId,
     localReport,
@@ -261,5 +304,7 @@ export function createImportController(store: AppStore) {
     toggleLocal,
     toggleAllLocal,
     importLocalSelected,
+    closeLocalReimport,
+    confirmLocalReimport,
   };
 }

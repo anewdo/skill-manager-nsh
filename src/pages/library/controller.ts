@@ -278,17 +278,15 @@ export function createLibraryController(store: AppStore) {
     if (items.length === 0) {
       return;
     }
-    const confirmModified = items.some((skill) => skill.localState === "modified");
-    const ids = items.map((skill) => skill.id);
     store.startOperation({
       kind: "delete",
       locks: {
         exclusive: [
           LIBRARY_WRITE_KEY,
-          ...ids.map((skillId) => skillSourceLockKey(skillId)),
+          ...items.map((skill) => skillSourceLockKey(skill.id)),
         ],
       },
-      run: (task) => deleteSkills(ids, confirmModified, task),
+      run: (task) => deleteSkills(items, task),
       onTerminal: report,
     });
   }
@@ -447,6 +445,9 @@ export function createLibraryController(store: AppStore) {
         const result = snapshot.result as DeleteReport | null;
         const deleted = result?.deleted.length ?? 0;
         const failures = result?.failed ?? [];
+        if (failures.some((failure) => failure.error.code === "LOCAL_MODIFIED")) {
+          void store.refreshSkills();
+        }
         clearSelection();
         selecting.set(false);
         if (failures.length === 0) {

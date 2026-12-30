@@ -17,6 +17,7 @@ fn run_install(
         store,
         &downloaded,
         Some(source),
+        None,
         &context,
         progress("installing", false),
     )
@@ -276,6 +277,7 @@ fn cancelled_reinstall_keeps_a_stale_lineage_record_until_commit() {
         &store,
         &downloaded(&repo, "demo", "restored"),
         Some(source("owner/repo")),
+        None,
         &test_context(true),
         progress("installing", false),
     )
@@ -334,6 +336,7 @@ fn local_reimport_refuses_to_overwrite_modified_copies() {
             &store,
             &staged,
             Some(source.clone()),
+            None,
             &test_context(false),
             progress("installing", false),
         )
@@ -350,8 +353,16 @@ fn local_reimport_refuses_to_overwrite_modified_copies() {
     )
     .unwrap();
 
-    for body in ["first", "second"] {
+    for (body, authorize) in [("first", false), ("second", false), ("second", true)] {
         write_skill(&source_root, "alpha", body);
+        let library_root = skill_path(&repo, &local_source.root_relpath);
+        if authorize {
+            write_skill(&library_root, "alpha", "library edit");
+        }
+        let confirmation = install::LocalReimportConfirmation {
+            skill_id: local_source.id.clone(),
+            current_hash: content_hash(&library_root).unwrap(),
+        };
         let metadata = crate::core::metadata::SkillMetadata {
             name: "alpha".to_string(),
             description: "Demo skill".to_string(),
@@ -368,6 +379,7 @@ fn local_reimport_refuses_to_overwrite_modified_copies() {
             &store,
             &staged,
             Some(source.clone()),
+            authorize.then_some(&confirmation),
             &test_context(false),
             progress("installing", false),
         )
@@ -385,5 +397,10 @@ fn local_reimport_refuses_to_overwrite_modified_copies() {
                 .unwrap()
                 .contains("user edit in copy")
         );
+        assert_eq!(
+            content_hash(&library_root).unwrap(),
+            confirmation.current_hash
+        );
+        assert_eq!(stored(&store, &local_source.id), local_source);
     }
 }

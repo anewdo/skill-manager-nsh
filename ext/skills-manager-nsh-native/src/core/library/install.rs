@@ -10,8 +10,9 @@ use uuid::Uuid;
 
 use super::common::{
     cleanup_parent_directories, create_parent_directories, deployed_error, ensure_target_missing,
-    last_component, target_conflict,
+    last_component, local_modified_error, target_conflict,
 };
+use super::inspect::inspect_local;
 use crate::core::agents::common::is_link;
 use crate::core::agents::paths as agent_paths;
 use crate::core::central_repo::CentralRepo;
@@ -50,6 +51,12 @@ pub struct CommitOutcome {
     #[prop(nullable)]
     pub unmanaged_copy: Option<String>,
     pub copy_failures: Vec<CopySyncFailure>,
+}
+
+#[derive(Debug, JsObject)]
+pub struct LocalReimportConfirmation {
+    pub skill_id: String,
+    pub current_hash: String,
 }
 
 /// Canonicalizes an install source and rejects live duplicates before any
@@ -129,6 +136,7 @@ pub(crate) fn commit_prepared(
     store: &Store,
     downloaded: &DownloadedSkill,
     source: Option<SkillSource>,
+    confirmed_local: Option<&LocalReimportConfirmation>,
     context: &OperationContext,
     commit_progress: OperationProgress,
 ) -> Result<CommitOutcome> {
@@ -163,10 +171,32 @@ pub(crate) fn commit_prepared(
                 .is_some_and(|installed| installed.source_key == local.source_key)
         })
     {
-        let library_path = repo.skill_path(&existing_skill.root_relpath)?;
-        let identical = existing_skill.baseline_hash.as_deref() == Some(hash.as_str())
-            && fs::symlink_metadata(&library_path).is_ok()
-            && files_identical(&downloaded.skill_root, &library_path)?;
+        let inspection = inspect_local(repo, existing_skill)?;
+        let current_hash = inspection
+            .summary
+            .as_ref()
+            .map(|summary| summary.hash.as_str());
+        if inspection.state == LocalState::Modified
+            && !confirmed_local.is_some_and(|confirmation| {
+                confirmation.skill_id == existing_skill.id
+                    && Some(confirmation.current_hash.as_str()) == current_hash
+            })
+        {
+            context.check_cancelled()?;
+            store.update_local_state(
+                &existing_skill.id,
+                current_hash,
+                LocalState::Modified,
+                Utc::now().timestamp_millis(),
+            )?;
+            context.library_changed();
+            return Err(local_modified_error(
+                existing_skill,
+                "local changes must be confirmed before reimporting this skill",
+            ));
+        }
+        let identical =
+            inspection.state == LocalState::Clean && current_hash == Some(hash.as_str());
         if identical {
             context.check_cancelled()?;
             ensure_copies_unmodified(store, &existing_skill.id)?;

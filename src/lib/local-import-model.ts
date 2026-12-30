@@ -260,15 +260,19 @@ export function localCommitLockKeys(
   recordSource: SkillSource | null,
   installed: readonly InstalledSkill[],
 ): string[] {
-  if (recordSource === null) {
-    return [LIBRARY_WRITE_KEY];
-  }
-  const existing = installed.find(
-    (skill) => skill.source?.sourceKey === recordSource.sourceKey,
-  );
+  const existing = localSourceSkill(recordSource, installed);
   return existing === undefined
     ? [LIBRARY_WRITE_KEY]
     : [LIBRARY_WRITE_KEY, skillSourceLockKey(existing.id)];
+}
+
+export function localSourceSkill(
+  source: SkillSource | null,
+  installed: readonly InstalledSkill[],
+): InstalledSkill | undefined {
+  return source === null
+    ? undefined
+    : installed.find((skill) => skill.source?.sourceKey === source.sourceKey);
 }
 
 /**

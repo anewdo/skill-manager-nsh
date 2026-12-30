@@ -1,4 +1,4 @@
-import { List, View } from "nsh";
+import { List, Scroll, View } from "nsh";
 import { AgentBrand } from "../../../components/agent-brand";
 import { Icon } from "../../../components/icon";
 import {
@@ -73,6 +73,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
           label={text("import.action", { count: c.localSelected() })}
           icon="download"
           variant="primary"
+          busy={c.localChecking()}
           disabled={c.localBusy() || c.localSelected() === 0}
           onPress={c.importLocalSelected}
           testID="import-local-submit"
@@ -252,6 +253,36 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
           </List>
         )}
       </If>
+
+      <Modal
+        open={c.localReimport() !== null}
+        title={text("import.local.overwrite.title")}
+        closeLabel={text("common.close")}
+        onClose={c.closeLocalReimport}
+        footer={
+          <>
+            <Button
+              label={text("common.cancel")}
+              variant="ghost"
+              onPress={c.closeLocalReimport}
+              testID="import-local-overwrite-cancel"
+            />
+            <Button
+              label={text("import.local.overwrite.action")}
+              variant="danger"
+              onPress={c.confirmLocalReimport}
+              testID="import-local-overwrite-confirm"
+            />
+          </>
+        }
+      >
+        <Banner tone="warning" message={text("import.local.overwrite.message")} />
+        <Scroll class="max-h-[240px]" contentClass="gap-2" testID="import-local-overwrite-list">
+          <Each of={c.localReimport()?.changes ?? []} key={(change) => change.candidate_id}>
+            {(change) => <Label>{change().display_name}</Label>}
+          </Each>
+        </Scroll>
+      </Modal>
 
       <Modal
         open={c.localReportOpen()}

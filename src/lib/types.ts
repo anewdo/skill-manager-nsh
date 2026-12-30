@@ -5,6 +5,7 @@ import type {
   DeployMode,
   InstalledSkill,
   Language,
+  LocalReimportConfirmation,
   LocalState,
   OperationEvent,
   OperationProgress,
@@ -44,6 +45,7 @@ export type {
   GithubMirrorSettings,
   InstalledSkill,
   Language,
+  LocalReimportConfirmation,
   LocalState,
   OperationEvent,
   OperationProgress,
@@ -238,6 +240,11 @@ export interface ImportCandidate {
   origin: ImportCandidateOrigin;
   /** 文件夹绝对路径，或带包内位置的 ZIP 压缩包路径。 */
   path: string;
+}
+
+export interface LocalReimportChange extends LocalReimportConfirmation {
+  candidate_id: string;
+  display_name: string;
 }
 
 export type LocalImportSourceStatus = "ready" | "empty" | "invalid" | "failed";

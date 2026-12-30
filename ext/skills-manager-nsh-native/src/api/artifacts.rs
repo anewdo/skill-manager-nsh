@@ -322,6 +322,7 @@ mod tests {
             &store,
             taken.as_ref(),
             None,
+            None,
             &test_context(false),
             common::progress("installing", false),
         )

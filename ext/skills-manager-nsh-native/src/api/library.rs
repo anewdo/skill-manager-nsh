@@ -45,6 +45,7 @@ impl LibraryNative {
     pub async fn commit_prepared(
         staged: Instance<StagedSkill>,
         source: Option<SkillSource>,
+        confirmed_local: Option<install::LocalReimportConfirmation>,
         task_id: String,
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<install::CommitOutcome, JsError> {
@@ -56,6 +57,7 @@ impl LibraryNative {
                 &state.store,
                 downloaded.as_ref(),
                 source,
+                confirmed_local.as_ref(),
                 &context,
                 commit_progress(),
             )

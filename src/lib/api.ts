@@ -31,6 +31,7 @@ import type {
   GitRemoteTarget,
   GitVerification,
   InstalledSkill,
+  LocalReimportConfirmation,
   LocalState,
   OperationEvent,
   PathInfo,
@@ -147,8 +148,9 @@ export async function commitPrepared(
   source: SkillSource | null,
   taskId: string,
   onEvent: OperationEventCallback,
+  confirmedLocal: LocalReimportConfirmation | null = null,
 ): Promise<CommitOutcome> {
-  return await LibraryNative.commitPrepared(staged, source, taskId, onEvent);
+  return await LibraryNative.commitPrepared(staged, source, confirmedLocal, taskId, onEvent);
 }
 
 /** Takes over and consumes one staged Agent candidate instance atomically. */

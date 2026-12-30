@@ -50,12 +50,14 @@ fn commit_local(
     store: &Arc<Store>,
     downloaded: DownloadedSkill,
     source: SkillSource,
+    confirmed_local: Option<&install::LocalReimportConfirmation>,
 ) -> Result<install::CommitOutcome> {
     install::commit_prepared(
         repo,
         store,
         &downloaded,
         Some(source),
+        confirmed_local,
         &test_context(false),
         progress("installing", false),
     )
@@ -73,6 +75,7 @@ fn folder_source_imports_reuses_and_updates_with_its_recorded_path() {
         &store,
         stage_local(&repo, &source_root, &expected("alpha")),
         source.clone(),
+        None,
     )
     .unwrap();
     assert!(!first.reused);
@@ -95,6 +98,7 @@ fn folder_source_imports_reuses_and_updates_with_its_recorded_path() {
         &store,
         stage_local(&repo, &source_root, &expected("alpha")),
         source.clone(),
+        None,
     )
     .unwrap();
     assert!(same.reused);
@@ -111,6 +115,7 @@ fn folder_source_imports_reuses_and_updates_with_its_recorded_path() {
         &store,
         stage_local(&repo, &source_root, &expected("alpha")),
         source,
+        None,
     )
     .unwrap();
     assert!(!changed.reused);
@@ -121,6 +126,106 @@ fn folder_source_imports_reuses_and_updates_with_its_recorded_path() {
             .unwrap()
             .contains("second body")
     );
+}
+
+#[test]
+fn folder_reimport_preserves_unconfirmed_library_changes() {
+    let (temp, repo, store) = setup();
+    let source_root = temp.path().join("source/alpha");
+    let source = folder_source(&source_root);
+    let skill = add_existing(&repo, &store, "existing", source.clone(), "alpha", "first");
+    let library_root = skill_path(&repo, &skill.root_relpath);
+    write_skill(&library_root, "alpha", "library edit");
+    let library_content = fs::read_to_string(library_root.join("SKILL.md")).unwrap();
+    let current_hash = content_hash(&library_root).unwrap();
+
+    for source_body in ["first", "source update", "library edit"] {
+        write_skill(&source_root, "alpha", source_body);
+        let error = commit_local(
+            &repo,
+            &store,
+            stage_local(&repo, &source_root, &expected("alpha")),
+            source.clone(),
+            None,
+        )
+        .unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::LocalModified);
+        assert_eq!(error.details.as_ref().unwrap()["skillId"], skill.id);
+        assert_eq!(error.details.as_ref().unwrap()["displayName"], "alpha");
+        assert_eq!(
+            fs::read_to_string(library_root.join("SKILL.md")).unwrap(),
+            library_content
+        );
+        let current = stored(&store, &skill.id);
+        assert_eq!(current.baseline_hash, skill.baseline_hash);
+        assert_eq!(current.source, skill.source);
+        assert_eq!(current.current_hash.as_deref(), Some(current_hash.as_str()));
+        assert_eq!(current.local_state, LocalState::Modified);
+        assert!(staging_entries(&repo).is_empty());
+    }
+}
+
+#[test]
+fn zip_reimport_requires_confirmation_for_the_current_skill_and_content() {
+    let (temp, repo, store) = setup();
+    let source = SkillSource::zip(&temp.path().join("skills.zip"), "alpha");
+    let skill = add_existing(&repo, &store, "existing", source.clone(), "alpha", "first");
+    let library_root = skill_path(&repo, &skill.root_relpath);
+    write_skill(&library_root, "alpha", "confirmed edit");
+    let stale = install::LocalReimportConfirmation {
+        skill_id: skill.id.clone(),
+        current_hash: content_hash(&library_root).unwrap(),
+    };
+    write_skill(&library_root, "alpha", "later edit");
+    let confirmed = install::LocalReimportConfirmation {
+        skill_id: skill.id.clone(),
+        current_hash: content_hash(&library_root).unwrap(),
+    };
+    let other_skill = install::LocalReimportConfirmation {
+        skill_id: "another-skill".to_string(),
+        current_hash: confirmed.current_hash.clone(),
+    };
+
+    for confirmation in [None, Some(&stale), Some(&other_skill)] {
+        let error = commit_local(
+            &repo,
+            &store,
+            downloaded(&repo, "alpha", "source update"),
+            source.clone(),
+            confirmation,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::LocalModified);
+        assert_eq!(content_hash(&library_root).unwrap(), confirmed.current_hash);
+        assert_eq!(stored(&store, &skill.id).baseline_hash, skill.baseline_hash);
+    }
+
+    let outcome = commit_local(
+        &repo,
+        &store,
+        downloaded(&repo, "alpha", "source update"),
+        source,
+        Some(&confirmed),
+    )
+    .unwrap();
+    assert!(outcome.updated);
+    assert!(!outcome.reused);
+    assert!(outcome.copy_failures.is_empty());
+    assert_eq!(outcome.skill.id, skill.id);
+    let updated = stored(&store, &skill.id);
+    assert_eq!(updated.local_state, LocalState::Clean);
+    assert_eq!(updated.baseline_hash, updated.current_hash);
+    assert_eq!(
+        updated.current_hash,
+        Some(content_hash(&library_root).unwrap())
+    );
+    assert!(
+        fs::read_to_string(library_root.join("SKILL.md"))
+            .unwrap()
+            .contains("source update")
+    );
+    assert!(staging_entries(&repo).is_empty());
 }
 
 #[test]
@@ -158,6 +263,7 @@ fn staged_metadata_change_requires_a_rescan_and_local_source_is_revalidated() {
         &store,
         stage_local(&repo, &source_root, &expected("alpha")),
         wrong,
+        None,
     )
     .unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
