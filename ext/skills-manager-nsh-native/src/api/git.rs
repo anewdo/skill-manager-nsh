@@ -43,14 +43,13 @@ impl GitNative {
             let parsed = github_input::parse(&input)?;
             let url = format!("https://github.com/{}.git", parsed.repository);
             let network = state.store.settings()?.network();
-            let (snapshot, candidates) = CoreRepositorySnapshot::discover(
+            let (snapshot, candidates, reference) = CoreRepositorySnapshot::discover(
                 &state.repo.staging_dir(),
                 &parsed,
                 &url,
                 &network,
                 &context,
             )?;
-            let reference = snapshot.reference.clone();
             Ok(RepositorySnapshot::new(
                 snapshot,
                 parsed.repository.clone(),
@@ -58,7 +57,7 @@ impl GitNative {
                     .into_iter()
                     .map(|(path, metadata)| {
                         let source =
-                            github_input::source(&parsed.repository, Some(&reference), &path);
+                            github_input::source(&parsed.repository, reference.as_deref(), &path);
                         let (source, source_error) = match source {
                             Ok(source) => (Some(source), None),
                             Err(error) => (None, Some(error)),
@@ -85,12 +84,15 @@ impl GitNative {
         task_id: String,
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<Vec<Instance<PreparedUrlRoot>>, JsError> {
-        let snapshot = snapshot_core_of(&snapshot)?;
+        let snapshot_core = snapshot_core_of(&snapshot)?;
+        let sources = snapshot
+            .with(|snapshot| snapshot.sources_for_roots(&roots))
+            .map_err(js_error)?;
         let state = app_state().map_err(js_error)?;
         let prepared = run_task(task_id, on_event, move |context| {
             let proxy = state.store.settings()?.proxy;
             prepare_roots(
-                &snapshot,
+                &snapshot_core,
                 &roots,
                 &state.repo.staging_dir(),
                 &proxy,
@@ -101,10 +103,11 @@ impl GitNative {
         // Wrap native instances into JS class instances back on the engine thread.
         Ok(prepared
             .into_iter()
-            .map(|item| match item.result {
+            .zip(sources)
+            .map(|(item, source)| match item.result {
                 Ok(downloaded) => PreparedUrlRoot::with_staged(
                     item.root,
-                    StagedSkill::from_downloaded(downloaded, None),
+                    StagedSkill::from_downloaded(downloaded, Some(source)),
                 ),
                 Err(error) => PreparedUrlRoot::failed(item.root, error),
             })

@@ -64,6 +64,91 @@ fn snapshot_for(
 }
 
 #[test]
+fn discovered_default_urls_share_lineage_and_keep_the_resolved_snapshot_reference() {
+    let remote = fixture();
+    git(remote.path(), &["branch", "-m", "stable"]);
+    git(remote.path(), &["branch", "next"]);
+    git(remote.path(), &["tag", "v1"]);
+    let (_temp, repo, store) = setup();
+    let context = test_context(false);
+    let network = NetworkSettings::default();
+    let url = reqwest::Url::from_file_path(remote.path())
+        .unwrap()
+        .to_string();
+    let default_source = input::source("owner/repo", None, "skills/one").unwrap();
+    for (input_url, actual_ref, source_ref) in [
+        ("owner/repo", "refs/heads/stable", None),
+        (
+            "owner/repo/tree/stable/skills/one",
+            "refs/heads/stable",
+            None,
+        ),
+        (
+            "owner/repo/blob/stable/skills/one/SKILL.md",
+            "refs/heads/stable",
+            None,
+        ),
+        (
+            "owner/repo/tree/next/skills/one",
+            "refs/heads/next",
+            Some("refs/heads/next"),
+        ),
+        (
+            "owner/repo/tree/v1/skills/one",
+            "refs/tags/v1",
+            Some("refs/tags/v1"),
+        ),
+    ] {
+        let parsed = input::parse(input_url).unwrap();
+        let (snapshot, candidates, reference) =
+            RepositorySnapshot::discover(&repo.staging_dir(), &parsed, &url, &network, &context)
+                .unwrap();
+        assert_eq!(snapshot.reference, actual_ref);
+        assert_eq!(reference.as_deref(), source_ref);
+        assert!(candidates.iter().any(|(root, _)| root == "skills/one"));
+        let source = input::source(&parsed.repository, reference.as_deref(), "skills/one").unwrap();
+        assert_eq!(source == default_source, source_ref.is_none());
+        let downloaded = download_into_staging(
+            &snapshot,
+            "skills/one",
+            &repo.staging_dir(),
+            &network.proxy,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(
+            downloaded.git_identity.as_ref().unwrap().reference,
+            actual_ref
+        );
+        let result = crate::core::library::install::commit_prepared(
+            &repo,
+            &store,
+            &downloaded,
+            Some(source),
+            None,
+            &context,
+            crate::core::library::common::progress("installing", false),
+        );
+        if input_url.contains("/stable/") {
+            assert_eq!(result.unwrap_err().code, ErrorCode::Conflict);
+        } else {
+            assert_eq!(
+                result.unwrap().skill.installed_revision.as_deref(),
+                Some(snapshot.revision.as_str())
+            );
+        }
+    }
+    assert_eq!(store.list_skills().unwrap().len(), 3);
+    git(remote.path(), &["checkout", "-b", "successor"]);
+    fs::write(remote.path().join("skills/one/new.txt"), "new default").unwrap();
+    let revision = commit(remote.path());
+    let target =
+        resolve_target(&url, default_source.git_ref.as_deref(), &network, &context).unwrap();
+    assert_eq!(target.reference, "refs/heads/successor");
+    assert_eq!(target.revision, revision);
+}
+
+#[test]
 fn snapshot_identity_and_content_track_the_skill_tree() {
     let remote = fixture();
     let (_temp, repo, _store) = setup();

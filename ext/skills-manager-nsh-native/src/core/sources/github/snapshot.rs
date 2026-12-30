@@ -79,7 +79,7 @@ impl RepositorySnapshot {
         url: &str,
         network: &NetworkSettings,
         observer: &dyn DownloadObserver,
-    ) -> Result<(Self, DiscoveredMetadata)> {
+    ) -> Result<(Self, DiscoveredMetadata, Option<String>)> {
         let remote_url = network::github_remote_url(network, url);
         let remote = run_git(
             ["ls-remote", "--symref", "--", remote_url.as_str()].map(OsString::from),
@@ -114,6 +114,8 @@ impl RepositorySnapshot {
         }
         let (reference, root, single) = input::resolve(input, &refs, &default)?;
         let snapshot = Self::fetch(staging, url, &reference, network, observer)?;
+        // 来源以真实 HEAD 归一化，快照仍保留本次下载实际解析的引用。
+        let source_reference = (reference != default).then_some(reference);
         let scope = if single {
             Some(if root.is_empty() {
                 "SKILL.md".to_string()
@@ -170,7 +172,7 @@ impl RepositorySnapshot {
             .zip(metadata)
             .map(|(entry, metadata)| (entry.root, metadata))
             .collect();
-        Ok((snapshot, candidates))
+        Ok((snapshot, candidates, source_reference))
     }
 
     pub fn fetch(
