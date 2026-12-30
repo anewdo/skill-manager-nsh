@@ -36,6 +36,7 @@ export interface OperationQueueOptions {
 export interface StartOperationInput<T> {
   kind: OperationKind;
   label?: OperationLabel;
+  readonly deploymentAgentKeys?: readonly string[];
   /**
    * Write locks held for the whole run. Declaring them schedules the task on the
    * concurrent lane: it stays `queued` only until conflicting keys are free and
@@ -427,6 +428,9 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       state: "queued",
       cancel_requested: false,
       ...(input.label !== undefined ? { label: input.label } : {}),
+      ...(input.deploymentAgentKeys !== undefined
+        ? { deploymentAgentKeys: input.deploymentAgentKeys }
+        : {}),
       progress: null,
       result: null,
       error: null,

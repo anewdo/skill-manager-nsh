@@ -1,8 +1,8 @@
-import { cleanup, computed, effect, linkedSignal, signal, type Signal, untracked } from "nsh";
+import { cleanup, computed, effect, linkedSignal, resource, signal, type Signal, untracked } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import * as api from "../../lib/api";
-import { previewAgentSkill, projectSkillsRoot, scanAgentDirectory } from "../../lib/agents";
-import { deployFailureText, loadDeploymentDrawer } from "../../lib/deploy";
+import { previewAgentSkill, scanAgentDirectory } from "../../lib/agents";
+import { agentKeysForTargets, deployFailureText, loadDeploymentDrawer } from "../../lib/deploy";
 import { appError, toAppError } from "../../lib/errors";
 import { appDataDirectory, displayPath, pathBaseName, pathKey } from "../../lib/paths";
 import {
@@ -24,12 +24,20 @@ import type {
   DeploymentDrawer,
   DeploymentOutcome,
   OperationSnapshot,
+  PendingInspection,
   Preset,
   PresetDeploymentOutcome,
   PresetSkillFailure,
 } from "../../lib/types";
 import type { AppStore } from "../../store";
-import { agentByKey, countSkills, filterEntries } from "./model";
+import {
+  agentByKey,
+  countSkills,
+  filterEntries,
+  workspaceGroups,
+  workspaceTargetKey,
+  type WorkspaceGroup,
+} from "./model";
 import {
   applyOutcome,
   candidateKey,
@@ -45,12 +53,13 @@ import {
 
 export type AgentsController = ReturnType<typeof createAgentsController>;
 
-/** One Agent's Skills directory in one scope, with the key its scans are cached under. */
+/** 当前作用域的目录目标，agentKey 仅用于调用原生部署原语。 */
 interface WorkspaceTarget {
   key: string;
   agentKey: string;
   root: string;
   scope: DeploymentScope;
+  deploymentAgentKeys: readonly string[];
 }
 
 interface DeploymentRequest {
@@ -87,20 +96,11 @@ function setKeyActive(
   state.set(next);
 }
 
-function targetKeyOf(scope: DeployScope, agentKey: string, root: string): string {
-  return `${scope}|${pathKey(root)}|${agentKey}`;
-}
-
 function presetPendingKey(targetKey: string, presetId: string): string {
   return `${targetKey}::${presetId}`;
 }
 
-/**
- * The Workspace page observes the selected Agent's Skills directory in the
- * chosen scope: its global directory or its directory inside the chosen
- * project. Snapshots stay keyed by target, so a slow scan finishes into the
- * target that started it and leaves every other target's result untouched.
- */
+/** 工作区按目录聚合当前作用域的成员，扫描、抽屉和操作状态均跟随目录目标。 */
 export function createAgentsController(store: AppStore) {
   const text = store.text;
 
@@ -136,7 +136,19 @@ export function createAgentsController(store: AppStore) {
   const presetPending = signal<ReadonlySet<string>>(new Set());
   const drawerSequences = new Map<string, number>();
 
-  const agent = computed(() => agentByKey(store.agents(), store.selectedAgentKey()));
+  const groups = computed(() => workspaceGroups(store.agents(), scope(), projectRoot()));
+  const group = computed(() => {
+    const list = groups();
+    return list.find((item) => item.members.some((member) => member.key === store.selectedAgentKey()))
+      ?? list[0] ?? null;
+  });
+  const agent = computed(() => group()?.members[0] ?? null);
+  const targetName = computed(
+    () => group()?.members.map((member) => member.display_name).join(" / ") ?? "",
+  );
+  function selectGroup(selected: WorkspaceGroup): void {
+    store.selectAgent(selected.members[0].key);
+  }
   const projectHistory = computed<string[]>(
     () => store.settings()?.projectHistory ?? [],
   );
@@ -154,22 +166,10 @@ export function createAgentsController(store: AppStore) {
     }
     return [{ path: selected, name: pathBaseName(selected) }, ...list];
   });
-  const targetRoot = computed<string | null>(() => {
-    const current = agent();
-    if (current === null) {
-      return null;
-    }
-    if (scope() === "global") {
-      return current.skills_path;
-    }
-    const root = projectRoot();
-    if (root === null) {
-      return null;
-    }
-    return projectSkillsRoot(current, root);
-  });
+  const targetRoot = computed(() => group()?.root ?? null);
+  const targetKey = computed(() => group()?.key ?? "");
   const drawerOpen = linkedSignal<boolean>(() => {
-    targetRoot();
+    targetKey();
     return false;
   });
   const projectUnavailable = computed(
@@ -179,12 +179,20 @@ export function createAgentsController(store: AppStore) {
       agent() !== null &&
       targetRoot() === null,
   );
-  const targetKey = computed(() => {
+  const pendingResource = resource(targetRoot, async (root) => ({
+    rootKey: pathKey(root),
+    inspection: await api.inspectPending(root),
+  }));
+  const pendingInspection = computed<PendingInspection>(() => {
+    const value = pendingResource();
     const root = targetRoot();
-    const current = agent();
-    return current === null || root === null
-      ? ""
-      : targetKeyOf(scope(), current.key, root);
+    return root !== null && value?.rootKey === pathKey(root) && !pendingResource.error()
+      ? value.inspection
+      : { paused: true, notes: [] };
+  });
+  const pendingError = computed(() => {
+    const error = pendingResource.error();
+    return error == null ? null : toAppError(error);
   });
   const currentTarget = computed<WorkspaceTarget | null>(() => {
     const current = agent();
@@ -201,10 +209,14 @@ export function createAgentsController(store: AppStore) {
       return null;
     }
     return {
-      key: targetKeyOf(currentScope, current.key, root),
+      key: workspaceTargetKey(currentScope, root),
       agentKey: current.key,
       root,
       scope: deploymentScope,
+      deploymentAgentKeys: agentKeysForTargets(store.agents(), [{
+        rootPath: root,
+        projectRoot: deploymentScope.scope === "project" ? deploymentScope.projectRoot : null,
+      }]),
     };
   });
   const snapshot = computed<AgentDirectorySnapshot | null>(() => {
@@ -231,7 +243,6 @@ export function createAgentsController(store: AppStore) {
       return null;
     }
     return {
-      agentKey: target.agentKey,
       scope: target.scope.scope,
       rootKey: pathKey(target.root),
     };
@@ -240,14 +251,12 @@ export function createAgentsController(store: AppStore) {
     const index = new Map<string, Preset[]>();
     for (const preset of store.presets()) {
       for (const enabled of preset.enabledTargets) {
-        for (const agentKey of enabled.agentKeys) {
-          const key = targetKeyOf(enabled.scope, agentKey, enabled.rootPath);
-          const list = index.get(key);
-          if (list === undefined) {
-            index.set(key, [preset]);
-          } else {
-            list.push(preset);
-          }
+        const key = workspaceTargetKey(enabled.scope, enabled.rootPath);
+        const list = index.get(key);
+        if (list === undefined) {
+          index.set(key, [preset]);
+        } else {
+          list.push(preset);
         }
       }
     }
@@ -269,7 +278,7 @@ export function createAgentsController(store: AppStore) {
         preset,
         enabled: enabledIds.has(preset.id),
         disabled:
-          presetIsEmpty(preset) || current.deploy_paused || pendingNow,
+          presetIsEmpty(preset) || pendingInspection().paused || pendingNow,
         pending: pendingNow,
       };
     });
@@ -296,7 +305,7 @@ export function createAgentsController(store: AppStore) {
       optimistic(),
       modeOverrides(),
       deployPending(),
-      drawer()?.paused === true,
+      pendingInspection().paused,
       defaultDeployMode(),
     ).map((row) => {
       const names = coverageBySkill.get(row.candidate.skill_id) ?? [];
@@ -331,7 +340,7 @@ export function createAgentsController(store: AppStore) {
         const result = await scanAgentDirectory({
           agent: current,
           skills: store.skills(),
-          dataDir: await resolveDataDir(),
+          dataDir: resolveDataDir(),
           root: target.root,
         });
         if (sequences.get(key) === request) {
@@ -343,12 +352,12 @@ export function createAgentsController(store: AppStore) {
           scans.set({ ...scans(), [key]: result });
         }
       } catch (error) {
-      if (
-        sequences.get(key) === request &&
-        agentByKey(store.agents(), target.agentKey) !== null
-      ) {
-        store.notify("error", store.errorText(toAppError(error)));
-      }
+        if (
+          sequences.get(key) === request &&
+          agentByKey(store.agents(), target.agentKey) !== null
+        ) {
+          store.notify("error", store.errorText(toAppError(error)));
+        }
       } finally {
         if (sequences.get(key) === request) {
           setKeyActive(scanning, key, false);
@@ -367,6 +376,7 @@ export function createAgentsController(store: AppStore) {
   /** Re-reads detection and the shown target's directory. */
   function refresh(): void {
     void store.refreshAgents();
+    pendingResource.refetch();
     const target = currentTarget();
     if (target !== null) {
       void scan(target);
@@ -386,7 +396,7 @@ export function createAgentsController(store: AppStore) {
       }
       const result = await loadDeploymentDrawer({
         agent: current,
-        dataDir: await resolveDataDir(),
+        dataDir: resolveDataDir(),
         root: target.root,
       });
       if (drawerSequences.get(key) !== request) {
@@ -416,6 +426,7 @@ export function createAgentsController(store: AppStore) {
     drawerKey.set(target.key);
     drawerQuery.set("");
     drawerOpen.set(true);
+    pendingResource.refetch();
     void loadDrawer(target);
   }
 
@@ -425,6 +436,7 @@ export function createAgentsController(store: AppStore) {
 
   /** Re-reads the library and the target after the user tidied the folder. */
   function refreshDrawer(): void {
+    pendingResource.refetch();
     const key = drawerKey();
     const target = currentTarget();
     if (key !== null && target !== null && target.key === key) {
@@ -450,6 +462,7 @@ export function createAgentsController(store: AppStore) {
 
   /** Re-reads everything a refused deployment may have left stale. */
   function refreshFailedDeployment(target: WorkspaceTarget): void {
+    pendingResource.refetch();
     void store.refreshAgents();
     void scan(target);
     void loadDrawer(target);
@@ -551,7 +564,7 @@ export function createAgentsController(store: AppStore) {
       fresh,
       optimistic()[rowKey],
       false,
-      drawer()?.paused ?? false,
+      pendingInspection().paused,
     );
     if (state.disabled) {
       return;
@@ -567,10 +580,10 @@ export function createAgentsController(store: AppStore) {
     };
     store.startOperation({
       kind: next ? "deploy" : "undeploy",
+      deploymentAgentKeys: target.deploymentAgentKeys,
       label: {
         name: fresh.display_name,
-        source:
-          agentByKey(store.agents(), target.agentKey)?.display_name ?? target.agentKey,
+        source: targetName(),
       },
       locks: deploymentLocks(target.root, fresh.skill_id),
       run: (task) =>
@@ -608,7 +621,7 @@ export function createAgentsController(store: AppStore) {
       fresh,
       optimistic()[rowKey],
       false,
-      drawer()?.paused ?? false,
+      pendingInspection().paused,
     );
     if (state.disabled) {
       return;
@@ -667,6 +680,7 @@ export function createAgentsController(store: AppStore) {
     snapshot: OperationSnapshot,
   ): void {
     setKeyActive(presetPending, presetPendingKey(request.targetKey, request.presetId), false);
+    pendingResource.refetch();
     void store.refreshPresets();
 
     if (snapshot.state === "cancelled") {
@@ -717,7 +731,7 @@ export function createAgentsController(store: AppStore) {
     if (
       presetPending().has(pendingKey) ||
       presetIsEmpty(preset) ||
-      current.deploy_paused
+      pendingInspection().paused
     ) {
       return;
     }
@@ -731,6 +745,7 @@ export function createAgentsController(store: AppStore) {
     };
     store.startOperation({
       kind: "preset_sync",
+      deploymentAgentKeys: target.deploymentAgentKeys,
       label: { name: preset.name, source: "preset" },
       locks: presetTargetLocks(target.root, preset.id, preset.skillIds),
       run: (task) =>
@@ -840,6 +855,7 @@ export function createAgentsController(store: AppStore) {
       return;
     }
     untracked(() => {
+      pendingResource.refetch();
       const target = currentTarget();
       if (target === null) {
         return;
@@ -906,6 +922,12 @@ export function createAgentsController(store: AppStore) {
     projectUnavailable,
     query,
     agent,
+    groups,
+    group,
+    selectGroup,
+    targetName,
+    pendingInspection,
+    pendingError,
     snapshot,
     entries,
     filtered,

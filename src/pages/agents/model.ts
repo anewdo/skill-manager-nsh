@@ -1,7 +1,47 @@
 import type {
   AgentDirectoryEntry,
   AgentSummary,
+  DeployScope,
 } from "../../lib/types";
+import { projectSkillsRoot } from "../../lib/agents";
+import { pathKey } from "../../lib/paths";
+
+export interface WorkspaceGroup {
+  key: string;
+  root: string | null;
+  members: AgentSummary[];
+}
+
+export function workspaceTargetKey(scope: DeployScope, root: string): string {
+  return `${scope}|${pathKey(root)}`;
+}
+
+/** 按可见 Agent 的顺序聚合当前作用域中的目录，无法解析项目目录的 Agent 单独保留。 */
+export function workspaceGroups(
+  agents: readonly AgentSummary[],
+  scope: DeployScope,
+  projectRoot: string | null,
+): WorkspaceGroup[] {
+  const groups = new Map<string, WorkspaceGroup>();
+  for (const agent of agents) {
+    if (!agent.visible) {
+      continue;
+    }
+    const root = scope === "global"
+      ? agent.skills_path
+      : projectRoot === null ? null : projectSkillsRoot(agent, projectRoot);
+    const key = root === null
+      ? `${scope}|unavailable|${agent.key}`
+      : workspaceTargetKey(scope, root);
+    const group = groups.get(key);
+    if (group === undefined) {
+      groups.set(key, { key, root, members: [agent] });
+    } else {
+      group.members.push(agent);
+    }
+  }
+  return [...groups.values()];
+}
 
 export function agentByKey(
   agents: readonly AgentSummary[],

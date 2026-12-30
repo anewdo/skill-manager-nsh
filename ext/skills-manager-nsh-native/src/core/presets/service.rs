@@ -123,18 +123,12 @@ pub fn set_preset_enabled(
     let resolved = deploy_service::scope_root(&agent, home, &request.scope, enabled)?;
     let target = if enabled {
         Some(store.ensure_target(
-            agent_key,
             &resolved.skills_dir,
             request.scope.deploy_scope(),
             resolved.project_root.as_deref(),
         )?)
     } else {
-        deploy_service::find_target(
-            store,
-            agent_key,
-            &resolved.skills_dir,
-            request.scope.deploy_scope(),
-        )?
+        deploy_service::find_target(store, &resolved.skills_dir, request.scope.deploy_scope())?
     };
     let Some(target) = target else {
         return Ok(PresetDeploymentOutcome {
@@ -147,6 +141,7 @@ pub fn set_preset_enabled(
         });
     };
 
+    deploy_service::ensure_target_writable(store, repo, &target.id)?;
     store.set_target_preset(&target.id, preset_id, enabled)?;
     let quiet = context.without_deployment_changed();
     let total = skill_ids.len();

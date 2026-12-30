@@ -1,7 +1,7 @@
 import { join } from "path";
 import type { MessageKey, Translate } from "../i18n";
 import * as api from "./api";
-import { loadAgentAdapters } from "./agents";
+import { loadAgentAdapters, projectSkillsRoot } from "./agents";
 import { skillRootPath } from "./library";
 import { displayPath, nameKey, pathBaseName, pathKey } from "./paths";
 import type {
@@ -15,11 +15,38 @@ import type {
   DeploymentDrawer,
   DeploymentReason,
   InstalledSkill,
+  OperationSnapshot,
   PathInfo,
-  PendingInspection,
   SkillDeploymentPair,
   SkillDeploymentSummary,
 } from "./types";
+
+/** 从实际目录解析全部成员，包含未显示在工作区导航里的 Agent。 */
+export function agentKeysForTargets(
+  agents: readonly AgentSummary[],
+  targets: readonly { rootPath: string; projectRoot: string | null }[],
+): string[] {
+  return agents.filter((agent) => targets.some((target) => {
+    const root = target.projectRoot === null
+      ? agent.skills_path
+      : projectSkillsRoot(agent, target.projectRoot);
+    return root !== null && pathKey(root) === pathKey(target.rootPath);
+  })).map((agent) => agent.key);
+}
+
+/** 已有部署汇总提供技能库写操作涉及的 Agent。 */
+export function agentKeysForSkills(
+  deployments: Readonly<Record<string, readonly DeploymentAgent[]>>,
+  skillIds: readonly string[],
+): string[] {
+  return [...new Set(skillIds.flatMap((id) => (deployments[id] ?? []).map((agent) => agent.key)))];
+}
+
+export function busyDeploymentAgents(operations: readonly OperationSnapshot[]): ReadonlySet<string> {
+  return new Set(operations
+    .filter((operation) => operation.state === "queued" || operation.state === "running")
+    .flatMap((operation) => operation.deploymentAgentKeys ?? []));
+}
 
 /** What a deployment name holds, judged without following a link. */
 export type EntryState =
@@ -287,7 +314,6 @@ export function candidateFor(input: CandidateInput): DeploymentCandidate {
 
 export interface DrawerSources {
   agent: AgentSummary;
-  pending: PendingInspection | undefined;
   records: readonly AgentDeploymentRecord[];
   skills: readonly InstalledSkill[];
   dataDir: string;
@@ -298,7 +324,7 @@ export interface DrawerSources {
 
 /** Builds the drawer view from records and already observed paths. */
 export function buildDeploymentDrawer(input: DrawerSources): DeploymentDrawer {
-  const { agent, pending, records, skills, dataDir, info } = input;
+  const { agent, records, skills, dataDir, info } = input;
   const root = input.root ?? agent.skills_path;
   const occupied = new Map(records.map((record) => [record.dirKey, record.skillId]));
   const candidates = planCandidates(skills, records, root, dataDir).map((plan) =>
@@ -315,8 +341,6 @@ export function buildDeploymentDrawer(input: DrawerSources): DeploymentDrawer {
   return {
     agent_key: agent.key,
     root_path: displayPath(root),
-    paused: pending?.paused === true,
-    notes: pending?.notes ?? [],
     candidates,
   };
 }
@@ -330,8 +354,7 @@ export async function loadDeploymentDrawer(input: {
 }): Promise<DeploymentDrawer> {
   const { agent, dataDir } = input;
   const root = input.root ?? agent.skills_path;
-  const [pending, records, skills] = await Promise.all([
-    api.inspectPending([agent.key]),
+  const [records, skills] = await Promise.all([
     api.deploymentsForRoot(root),
     api.storeSkills(),
   ]);
@@ -350,7 +373,6 @@ export async function loadDeploymentDrawer(input: {
   });
   return buildDeploymentDrawer({
     agent,
-    pending: pending[agent.key],
     records,
     skills,
     dataDir,

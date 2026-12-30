@@ -7,6 +7,7 @@ export interface NavRowProps {
   selected: boolean;
   onPress: () => void;
   label: string;
+  children?: JSX.Element;
   /** The brand or icon shown before the label. */
   leading?: JSX.Element;
   /** Its hover surface, default `hover:bg-accent/60`. */
@@ -34,10 +35,14 @@ export function NavRow(props: NavRowProps) {
       )}
       testID={props.testID}
     >
-      {props.leading}
-      <Label lines={1} tone="muted" class={cx("flex-1", navLabelClass)}>
-        {props.label}
-      </Label>
+      {props.children ?? (
+        <>
+          {props.leading}
+          <Label lines={1} tone="muted" class={cx("flex-1", navLabelClass)}>
+            {props.label}
+          </Label>
+        </>
+      )}
     </Tab>
   );
 }

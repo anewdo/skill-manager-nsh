@@ -22,6 +22,7 @@ const BRANDS: Record<string, ImageAsset> = {
   pi,
   qoder,
   trae,
+  trae_cn: trae,
 };
 
 /** One shared presentation for built-in Agent logos and the fallback mark. */

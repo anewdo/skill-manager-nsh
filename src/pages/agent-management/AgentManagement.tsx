@@ -133,13 +133,15 @@ function AgentCardBody(props: {
 
   const editingField = (): AgentEditField | null => {
     const current = c.editing();
-    return current !== null && current.key === agent().key ? current.field : null;
+    return current !== null && current.key === agent().key && !c.isBusy(agent().key)
+      ? current.field : null;
   };
   const editButton = (field: AgentEditField) => (
     <IconButton
       icon="rename"
       size="sm"
       label={text("agents.edit")}
+      disabled={c.isBusy(agent().key)}
       onPress={() => c.startEdit(agent(), field)}
       testID={`agent-edit-${field}-${agent().key}`}
     />
@@ -195,6 +197,7 @@ function AgentCardBody(props: {
               tone="danger"
               size="sm"
               label={text("common.delete")}
+              disabled={c.isBusy(agent().key)}
               onPress={() => c.requestDelete(agent())}
               testID={`agent-delete-${agent().key}`}
             />
@@ -689,6 +692,7 @@ export function AgentManagementPage(props: { store: AppStore }) {
               label={text("common.delete")}
               variant="danger"
               busy={c.deleting()}
+              disabled={c.deletingBusy()}
               onPress={() => void c.confirmDelete()}
               testID="agent-delete-confirm"
             />

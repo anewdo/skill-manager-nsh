@@ -21,7 +21,6 @@ import type {
   AppError,
   InstalledSkill,
   PathInfo,
-  PendingInspection,
   Settings,
   SkillMetadata,
 } from "./types";
@@ -111,7 +110,6 @@ export async function computeAgentSummaries(input: {
   records: AgentRecord[];
   settings: Settings;
   home: string;
-  pending: Record<string, PendingInspection>;
 }): Promise<AgentSummary[]> {
   const hidden = new Set(input.settings.hiddenAgents);
   const agents: AgentSummary[] = resolveAgents(input).map((agent) => ({
@@ -124,8 +122,6 @@ export async function computeAgentSummaries(input: {
     skills_path: agent.skills_path,
     project_skills_relative: agent.project_skills_relative,
     path_exists: false,
-    deploy_paused: false,
-    deploy_notes: [],
   }));
 
   const paths: string[] = [];
@@ -134,11 +130,6 @@ export async function computeAgentSummaries(input: {
   }
   const infos = await api.inspectPaths(paths);
   agents.forEach((agent, index) => {
-    const pending = input.pending[agent.key];
-    if (pending !== undefined) {
-      agent.deploy_paused = pending.paused;
-      agent.deploy_notes = pending.notes;
-    }
     if (!agent.is_custom) {
       agent.detected = infos[index * 2]?.targetExists === true;
     }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::path::Path;
 
 use nsh_core::prelude::*;
 
@@ -58,20 +58,13 @@ impl AgentsNative {
             .collect()
     }
 
-    /// Inspects unfinished deployments for the given Agents.
+    /// Inspects unfinished deployments for one Skills directory.
     pub async fn inspect_pending(
-        agent_keys: Vec<String>,
-    ) -> std::result::Result<HashMap<String, PendingInspection>, JsError> {
+        root_path: String,
+    ) -> std::result::Result<PendingInspection, JsError> {
         run_short_blocking(move || {
             let state = app_state()?;
-            let mut inspections = HashMap::new();
-            for key in agent_keys {
-                inspections.insert(
-                    key.clone(),
-                    deploy::service::inspect_pending(&state.store, &state.repo, &key)?,
-                );
-            }
-            Ok(inspections)
+            deploy::service::inspect_pending(&state.store, &state.repo, Path::new(&root_path))
         })
         .await
     }

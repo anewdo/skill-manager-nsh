@@ -1,5 +1,6 @@
 import { computed, resource, signal } from "nsh";
 import * as api from "../../lib/api";
+import { agentKeysForSkills } from "../../lib/deploy";
 import { toAppError } from "../../lib/errors";
 import { deleteSkills, loadSkillDetail } from "../../lib/library";
 import { applyUpdate, checkUpdates } from "../../lib/update";
@@ -280,6 +281,7 @@ export function createLibraryController(store: AppStore) {
     }
     store.startOperation({
       kind: "delete",
+      deploymentAgentKeys: agentKeysForSkills(store.deployments(), items.map((skill) => skill.id)),
       locks: {
         exclusive: [
           LIBRARY_WRITE_KEY,
@@ -297,6 +299,7 @@ export function createLibraryController(store: AppStore) {
     updatingId.set(skill.id);
     store.startOperation({
       kind: "apply_update",
+      deploymentAgentKeys: agentKeysForSkills(store.deployments(), [skill.id]),
       run: (task) => applyUpdate(skill.id, policy, task),
       onTerminal: (snapshot) => {
         updatingId.set(null);

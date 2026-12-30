@@ -170,6 +170,7 @@ export function createPresetsController(store: AppStore) {
     const request: MembershipRequest = { skillId: skill.id };
     store.startOperation({
       kind: "preset_sync",
+      deploymentAgentKeys: current.enabledTargets.flatMap((target) => target.agentKeys),
       label: { name: current.name, source: "preset" },
       locks: presetMembershipLocks(
         current.enabledTargets.map((item) => item.rootPath),

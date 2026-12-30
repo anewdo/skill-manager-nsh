@@ -12,7 +12,7 @@ pub struct AgentAdapter {
     pub project_skills_dir: &'static str,
 }
 
-pub const FIRST_BATCH: [AgentAdapter; 9] = [
+pub const FIRST_BATCH: [AgentAdapter; 10] = [
     AgentAdapter {
         key: "claude_code",
         display_name: "Claude Code",
@@ -60,6 +60,13 @@ pub const FIRST_BATCH: [AgentAdapter; 9] = [
         display_name: "TRAE",
         skills_dir: ".trae/skills",
         detection_dir: ".trae",
+        project_skills_dir: ".trae/skills",
+    },
+    AgentAdapter {
+        key: "trae_cn",
+        display_name: "TRAE CN",
+        skills_dir: ".trae-cn/skills",
+        detection_dir: ".trae-cn",
         project_skills_dir: ".trae/skills",
     },
     AgentAdapter {

@@ -96,6 +96,14 @@ const invalidSkillReasonKeys: Record<string, MessageKey> = {
 export function describeError(error: AppError, t: Translate, context?: string): string {
   logError(error, context);
   if (
+    error.code === "CONFLICT" &&
+    typeof error.details === "object" &&
+    error.details !== null &&
+    (error.details as Record<string, unknown>).reason === "deployment_pending"
+  ) {
+    return t("agents.deploymentPending");
+  }
+  if (
     error.code === "INVALID_SKILL" &&
     typeof error.details === "object" &&
     error.details !== null

@@ -1,7 +1,8 @@
 import { expect, test } from "nsh/test";
 import { createOperationQueue } from "./queue";
+import { agentKeysForTargets, busyDeploymentAgents } from "./deploy";
 import { deploymentLocks, LIBRARY_WRITE_KEY } from "./write-locks";
-import type { AppError, OperationSnapshot, OperationContext } from "./types";
+import type { AgentSummary, AppError, OperationSnapshot, OperationContext } from "./types";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -16,6 +17,57 @@ function deferred<T>() {
 function progress(phase: string) {
   return { phase, cancellable: true };
 }
+
+test("deployment tasks protect every directory member from queueing through their terminal state", async () => {
+  const base: AgentSummary = {
+    key: "a", display_name: "A", is_custom: true, detected: true, visible: true,
+    main_path: "/shared", skills_path: "/shared/skills", path_exists: true,
+    project_skills_relative: ".shared/skills",
+  };
+  const agents = [
+    base,
+    { ...base, key: "b", visible: false },
+    { ...base, key: "c", skills_path: "/other/skills", project_skills_relative: ".other/skills" },
+  ];
+  const members = agentKeysForTargets(agents, [{ rootPath: "/shared/skills/", projectRoot: null }]);
+  expect(members).toEqual(["a", "b"]);
+  expect(agentKeysForTargets(agents, [{ rootPath: "/project/.shared/skills", projectRoot: "/project" }]))
+    .toEqual(["a", "b"]);
+
+  for (const state of ["succeeded", "failed", "cancelled"] as const) {
+    const queue = createOperationQueue({ cancelTask: () => {} });
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    const terminal = deferred<OperationSnapshot>();
+    const firstId = queue.start({
+      kind: "deploy", deploymentAgentKeys: members,
+      locks: deploymentLocks("/shared/skills", "one"),
+      run: () => { started.resolve(); return gate.promise; },
+      onTerminal: terminal.resolve,
+    });
+    expect([...busyDeploymentAgents(Object.values(queue.operations()))]).toEqual(["a", "b"]);
+    await started.promise;
+    const secondId = queue.start({
+      kind: "undeploy", deploymentAgentKeys: members,
+      locks: deploymentLocks("/shared/skills", "one"), run: async () => {},
+    });
+    expect(queue.operation(firstId)?.state).toBe("running");
+    expect(queue.operation(secondId)?.state).toBe("queued");
+    queue.cancel(secondId);
+    expect([...busyDeploymentAgents(Object.values(queue.operations()))]).toEqual(["a", "b"]);
+    if (state === "succeeded") {
+      gate.resolve();
+    } else {
+      if (state === "cancelled") {
+        queue.cancel(firstId);
+        expect([...busyDeploymentAgents(Object.values(queue.operations()))]).toEqual(["a", "b"]);
+      }
+      gate.reject({ code: state === "cancelled" ? "CANCELLED" : "IO", message: state, retryable: false });
+    }
+    expect((await terminal.promise).state).toBe(state);
+    expect([...busyDeploymentAgents(Object.values(queue.operations()))]).toEqual([]);
+  }
+});
 
 async function flush(times = 6): Promise<void> {
   for (let index = 0; index < times; index += 1) {

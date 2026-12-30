@@ -67,7 +67,7 @@ pub fn create(
 ///
 /// The old global and project directories stop being used by this Agent: their
 /// deployments are released and what cannot be cleaned is reported as
-/// warnings. A directory another Agent still uses is only unlinked.
+/// warnings. A directory another Agent still uses keeps its files and records.
 pub fn update(
     store: &Store,
     repo: &CentralRepo,
@@ -116,23 +116,26 @@ pub fn update(
         ensure_directory(global)?;
     }
 
+    let previous_projects = if project_changed {
+        store.project_targets_for_agent(key)?
+    } else {
+        Vec::new()
+    };
+    store.update_agent(&record)?;
     let mut release = deploy::service::ReleaseReport::default();
-    if project_changed {
-        for target in store.project_targets_for_agent(key)? {
-            merge_release(
-                &mut release,
-                deploy::service::release_root(store, repo, Path::new(&target.root_path), key)?,
-            );
-        }
+    for target in previous_projects {
+        merge_release(
+            &mut release,
+            deploy::service::release_root(store, repo, Path::new(&target.root_path))?,
+        );
     }
-    store.update_agent(&record, &previous_global_path)?;
     if !paths::same_path(
         Path::new(&previous_global_path),
         Path::new(&record.global_skills_path),
     ) {
         merge_release(
             &mut release,
-            deploy::service::release_root(store, repo, Path::new(&previous_global_path), key)?,
+            deploy::service::release_root(store, repo, Path::new(&previous_global_path))?,
         );
     }
     Ok((record, release))
@@ -154,16 +157,17 @@ pub fn delete(
         .agent_record(key)?
         .ok_or_else(|| AppError::new(ErrorCode::NotFound, "agent was not found"))?;
     let mut release = deploy::service::ReleaseReport::default();
-    for target in store.project_targets_for_agent(key)? {
+    let previous_projects = store.project_targets_for_agent(key)?;
+    store.delete_agent(key)?;
+    for target in previous_projects {
         merge_release(
             &mut release,
-            deploy::service::release_root(store, repo, Path::new(&target.root_path), key)?,
+            deploy::service::release_root(store, repo, Path::new(&target.root_path))?,
         );
     }
-    store.delete_agent(key)?;
     merge_release(
         &mut release,
-        deploy::service::release_root(store, repo, Path::new(&record.global_skills_path), key)?,
+        deploy::service::release_root(store, repo, Path::new(&record.global_skills_path))?,
     );
     Ok(release)
 }
@@ -218,8 +222,7 @@ fn is_child_of(child: &str, parent: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Rejects a directory equal to or overlapping a built-in Agent's, another
-/// custom Agent's, or the library's Skills directory.
+/// Rejects nested Agent directories and any overlap with the library.
 fn validate_occupancy(
     repo: &CentralRepo,
     home: &Path,
@@ -232,13 +235,10 @@ fn validate_occupancy(
     for adapter in registry::FIRST_BATCH.iter() {
         let builtin = paths::path_key(&registry::skills_path(adapter, home));
         match relation(&key, &builtin) {
-            Relation::Same => {
-                return Err(conflict("builtin", adapter.display_name));
-            }
             Relation::Inside | Relation::Contains => {
                 return Err(conflict("builtin_nested", adapter.display_name));
             }
-            Relation::Disjoint => {}
+            Relation::Same | Relation::Disjoint => {}
         }
     }
 
@@ -257,11 +257,10 @@ fn validate_occupancy(
         }
         let other = paths::path_key(Path::new(&record.global_skills_path));
         match relation(&key, &other) {
-            Relation::Same => return Err(conflict("custom", &record.display_name)),
             Relation::Inside | Relation::Contains => {
                 return Err(conflict("custom_nested", &record.display_name));
             }
-            Relation::Disjoint => {}
+            Relation::Same | Relation::Disjoint => {}
         }
     }
 

@@ -44,7 +44,7 @@ fn project_env(mode: DeployMode) -> Env {
 fn build_env(mode: DeployMode, temp: TempDir, root: PathBuf) -> Env {
     let repo = CentralRepo::new(temp.path().join("data"));
     repo.ensure().unwrap();
-    let store = Arc::new(Store::open(&repo).unwrap());
+    let store = Arc::new(Store::open_with_home(&repo, &temp.path().join("home")).unwrap());
     let mut settings = store.settings().unwrap();
     settings.deploy_mode = mode;
     store.save_settings(&settings).unwrap();
@@ -115,13 +115,23 @@ fn deploy_with_mode(
     enabled: bool,
     mode: Option<DeployMode>,
 ) -> crate::core::error::Result<super::common::DeploymentOutcome> {
+    deploy_global_for(env, &env.agent, skill_id, enabled, mode)
+}
+
+fn deploy_global_for(
+    env: &Env,
+    agent_key: &str,
+    skill_id: &str,
+    enabled: bool,
+    mode: Option<DeployMode>,
+) -> crate::core::error::Result<super::common::DeploymentOutcome> {
     let context = operations::test_context(false);
     service::set(
         &env.store,
         &env.repo,
         &env.home,
         service::DeploymentRequest {
-            agent_key: &env.agent,
+            agent_key,
             skill_id,
             enabled,
             mode,
@@ -346,6 +356,7 @@ fn shared_project_target_keeps_other_agent_state_when_one_agent_moves() {
     let project_root = paths::display(&project);
     let skill = add_skill(&env, "demo-id", "demo");
 
+    deploy_project_for(&env, &env.agent, &skill.id, true, &project_root).unwrap();
     let other = "second_agent".to_owned();
     env.store
         .insert_agent(&AgentRecord {
@@ -355,14 +366,16 @@ fn shared_project_target_keeps_other_agent_state_when_one_agent_moves() {
             project_skills_path: Some(".test-agent/skills".to_owned()),
         })
         .unwrap();
-    for agent in [&other, &env.agent] {
-        deploy_project_for(&env, agent, &skill.id, true, &project_root).unwrap();
-    }
     let target = env
         .store
         .project_targets_for_agent(&other)
         .unwrap()
         .remove(0);
+
+    assert_eq!(
+        env.store.target_agents(&target.id).unwrap(),
+        [other.clone(), env.agent.clone()]
+    );
 
     agent_config::update(
         &env.store,
@@ -383,7 +396,10 @@ fn shared_project_target_keeps_other_agent_state_when_one_agent_moves() {
         env.store.deploy_target(&target.id).unwrap(),
         Some(target.clone())
     );
-    assert_eq!(env.store.target_agents(&target.id).unwrap(), vec![other]);
+    assert_eq!(
+        env.store.target_agents(&target.id).unwrap(),
+        vec![other.clone()]
+    );
     assert!(
         env.store
             .deployment_record(&target.id, &skill.id)
@@ -391,6 +407,18 @@ fn shared_project_target_keeps_other_agent_state_when_one_agent_moves() {
             .is_some()
     );
     assert!(fs::symlink_metadata(project.join(".test-agent").join("skills").join("demo")).is_ok());
+    assert!(
+        deploy_project_for(&env, &other, &skill.id, false, &project_root)
+            .unwrap()
+            .changed
+    );
+    assert!(
+        env.store
+            .deployment_record(&target.id, &skill.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(fs::symlink_metadata(project.join(".test-agent/skills/demo")).is_err());
 }
 
 #[test]
@@ -412,12 +440,12 @@ fn reusing_a_root_in_another_scope_is_refused() {
     let project_root = paths::display(&project);
     let root = project.join(".test-agent").join("skills");
     env.store
-        .ensure_target(&env.agent, &root, DeployScope::Project, Some(&project_root))
+        .ensure_target(&root, DeployScope::Project, Some(&project_root))
         .unwrap();
 
     let error = env
         .store
-        .ensure_target(&env.agent, &root, DeployScope::Global, None)
+        .ensure_target(&root, DeployScope::Global, None)
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
     let details = error.details.as_ref().unwrap();
@@ -427,56 +455,56 @@ fn reusing_a_root_in_another_scope_is_refused() {
 }
 
 #[test]
-fn releasing_a_shared_root_only_unlinks_the_leaving_agent() {
-    let env = env(DeployMode::Link);
+fn deleting_a_member_keeps_the_shared_root_and_its_preset() {
+    use crate::core::presets::service::{self as presets, PresetDeploymentRequest};
+
+    let env = env(DeployMode::Copy);
     let skill = add_skill(&env, "demo-id", "demo");
-    deploy(&env, &skill.id, true).unwrap();
+    let preset = presets::create_preset(&env.store, "Shared").unwrap();
+    env.store.add_preset_skill(&preset.id, &skill.id).unwrap();
+    let toggle = |agent_key: &str, enabled| {
+        presets::set_preset_enabled(
+            &env.store,
+            &env.repo,
+            &env.home,
+            PresetDeploymentRequest {
+                agent_key,
+                preset_id: &preset.id,
+                enabled,
+                scope: service::DeploymentScope::Global,
+            },
+            &operations::test_context(false),
+        )
+        .unwrap()
+    };
+    assert_eq!(toggle(&env.agent, true).changed, 1);
     let target = env
         .store
         .global_target_for_agent(&env.agent)
         .unwrap()
         .unwrap();
-
-    let other = "second_agent";
-    env.store
-        .insert_agent(&AgentRecord {
-            key: other.to_owned(),
-            display_name: "Second Agent".to_owned(),
-            global_skills_path: paths::display(&env.root),
-            project_skills_path: None,
-        })
-        .unwrap();
-    let shared = env
-        .store
-        .ensure_target(other, &env.root, DeployScope::Global, None)
-        .unwrap();
-    assert_eq!(shared.id, target.id);
-
-    let other_skill = add_skill(&env, "other-skill-id", "other-skill");
-    service::set(
+    let other = agent_config::create(
         &env.store,
         &env.repo,
         &env.home,
-        service::DeploymentRequest {
-            agent_key: other,
-            skill_id: &other_skill.id,
-            enabled: true,
-            mode: Some(DeployMode::Link),
-            scope: service::DeploymentScope::Global,
+        agent_config::AgentDraft {
+            display_name: "Other".to_owned(),
+            global_skills_path: paths::display(&env.root),
+            project_skills_path: None,
         },
-        &operations::test_context(false),
     )
     .unwrap();
+    assert_eq!(env.store.target_agents(&target.id).unwrap().len(), 2);
 
-    let report = service::release_root(&env.store, &env.repo, &env.root, &env.agent).unwrap();
-
-    assert!(!report.changed);
-    assert!(report.failures.is_empty());
-    assert!(
-        env.store
-            .deployment_record(&target.id, &other_skill.id)
-            .unwrap()
-            .is_some()
+    let report = agent_config::delete(&env.store, &env.repo, &env.agent).unwrap();
+    assert!(!report.changed && report.failures.is_empty());
+    assert_eq!(
+        env.store.target_agents(&target.id).unwrap(),
+        std::slice::from_ref(&other.key)
+    );
+    assert_eq!(
+        env.store.preset_targets(&preset.id).unwrap(),
+        std::slice::from_ref(&target.id)
     );
     assert!(
         env.store
@@ -484,25 +512,22 @@ fn releasing_a_shared_root_only_unlinks_the_leaving_agent() {
             .unwrap()
             .is_some()
     );
-    assert_eq!(
-        env.store.target_agents(&target.id).unwrap(),
-        vec![other.to_owned()]
-    );
+    assert!(env.root.join("demo/SKILL.md").is_file());
+
+    assert_eq!(toggle(&other.key, false).changed, 1);
     assert!(
         env.store
-            .global_target_for_agent(&env.agent)
+            .deployment_record(&target.id, &skill.id)
             .unwrap()
             .is_none()
     );
-    assert_eq!(
-        env.store
-            .global_target_for_agent(other)
-            .unwrap()
-            .map(|item| item.id),
-        Some(target.id)
-    );
-    assert!(fs::symlink_metadata(env.root.join("other-skill")).is_ok());
-    assert!(fs::symlink_metadata(env.root.join("demo")).is_ok());
+    assert!(env.store.preset_targets(&preset.id).unwrap().is_empty());
+    assert!(!env.root.join("demo").exists());
+    assert_eq!(toggle(&other.key, true).changed, 1);
+    agent_config::delete(&env.store, &env.repo, &other.key).unwrap();
+    assert!(env.store.deploy_target(&target.id).unwrap().is_none());
+    assert!(env.store.preset_targets(&preset.id).unwrap().is_empty());
+    assert!(!env.root.join("demo").exists());
 }
 
 #[test]
@@ -593,7 +618,7 @@ fn adding_a_link_deploys_and_retracting_removes_only_the_link() {
     );
     assert!(deployment_record(&env, "one").is_none());
     assert!(env.root.is_dir());
-    assert!(env.store.pending_deployments(None).unwrap().is_empty());
+    assert!(env.store.pending_deployments().unwrap().is_empty());
 }
 
 #[test]
@@ -746,7 +771,7 @@ fn a_database_failure_removes_the_new_copy_and_keeps_no_marker() {
     assert_eq!(error.code, ErrorCode::Database);
     assert!(fs::symlink_metadata(env.root.join("demo")).is_err());
     assert!(deployment_record(&env, "one").is_none());
-    assert!(env.store.pending_deployments(None).unwrap().is_empty());
+    assert!(env.store.pending_deployments().unwrap().is_empty());
 }
 
 #[test]
@@ -776,7 +801,7 @@ fn an_unclear_marker_pauses_the_agent_and_blocks_writes() {
     add_skill(&env, "one", "demo");
     let target = env
         .store
-        .ensure_target(&env.agent, &env.root, DeployScope::Global, None)
+        .ensure_target(&env.root, DeployScope::Global, None)
         .unwrap();
     fs::create_dir_all(&env.root).unwrap();
     fs::write(env.root.join("demo"), b"something else").unwrap();
@@ -796,7 +821,7 @@ fn an_unclear_marker_pauses_the_agent_and_blocks_writes() {
         })
         .unwrap();
 
-    let inspection = service::inspect_pending(&env.store, &env.repo, &env.agent).unwrap();
+    let inspection = service::inspect_pending(&env.store, &env.repo, &env.root).unwrap();
     assert!(inspection.paused);
     let error = deploy(&env, "one", true).unwrap_err();
     assert_eq!(
@@ -806,12 +831,70 @@ fn an_unclear_marker_pauses_the_agent_and_blocks_writes() {
 }
 
 #[test]
-fn a_leftover_copy_pauses_the_agent_without_changing_anything() {
+fn pending_inspection_is_limited_to_the_current_project_directory() {
+    let (env, skill, project) = deployed_project(DeployMode::Copy);
+    let root = Path::new(&project).join(".test-agent/skills");
+    let target = env.store.target_for_root(&root).unwrap().unwrap();
+    env.store
+        .insert_pending(&PendingDeployment {
+            id: "project-pending".to_owned(),
+            operation: PendingOperation::Add,
+            agent_key: env.agent.clone(),
+            target_id: target.id,
+            skill_id: skill.id.clone(),
+            dir_name: "demo".to_owned(),
+            mode: DeployMode::Copy,
+            final_path: paths::display(&root.join("demo")),
+            backup_path: None,
+            recovery_failed: true,
+            created_at: 1,
+        })
+        .unwrap();
+
+    assert!(
+        service::inspect_pending(&env.store, &env.repo, &root)
+            .unwrap()
+            .paused
+    );
+    assert!(
+        !service::inspect_pending(&env.store, &env.repo, &env.root)
+            .unwrap()
+            .paused
+    );
+    let other_project = env._temp.path().join("other-project");
+    fs::create_dir_all(&other_project).unwrap();
+    let other_root = other_project.join(".test-agent/skills");
+    assert!(
+        !service::inspect_pending(&env.store, &env.repo, &other_root)
+            .unwrap()
+            .paused
+    );
+    deploy_project(&env, &skill.id, true, &paths::display(&other_project)).unwrap();
+    deploy(&env, &skill.id, true).unwrap();
+    assert!(
+        service::inspect_pending(&env.store, &env.repo, &root)
+            .unwrap()
+            .paused
+    );
+    assert!(
+        !service::inspect_pending(&env.store, &env.repo, &other_root)
+            .unwrap()
+            .paused
+    );
+    assert!(
+        !service::inspect_pending(&env.store, &env.repo, &env.root)
+            .unwrap()
+            .paused
+    );
+}
+
+#[test]
+fn a_leftover_copy_pauses_the_target_without_changing_anything() {
     let env = env(DeployMode::Copy);
     add_skill(&env, "one", "demo");
     let target = env
         .store
-        .ensure_target(&env.agent, &env.root, DeployScope::Global, None)
+        .ensure_target(&env.root, DeployScope::Global, None)
         .unwrap();
     fs::create_dir_all(&env.root).unwrap();
     let deployed = env.root.join("demo");
@@ -833,11 +916,11 @@ fn a_leftover_copy_pauses_the_agent_without_changing_anything() {
         })
         .unwrap();
 
-    let inspection = service::inspect_pending(&env.store, &env.repo, &env.agent).unwrap();
+    let inspection = service::inspect_pending(&env.store, &env.repo, &env.root).unwrap();
     assert!(inspection.paused);
     assert_eq!(inspection.notes.len(), 1);
     assert!(deployed.join("SKILL.md").is_file());
-    assert_eq!(env.store.pending_deployments(None).unwrap().len(), 1);
+    assert_eq!(env.store.pending_deployments().unwrap().len(), 1);
     assert!(!env.store.skill_is_deployed("one").unwrap());
 }
 
@@ -866,7 +949,7 @@ fn an_interrupted_copy_replacement_pauses_and_names_its_backup() {
         })
         .unwrap();
 
-    let inspection = service::inspect_pending(&env.store, &env.repo, &env.agent).unwrap();
+    let inspection = service::inspect_pending(&env.store, &env.repo, &env.root).unwrap();
     assert!(inspection.paused);
     assert!(inspection.notes[0].contains(&paths::display(&backup)));
     assert!(backup.join("SKILL.md").is_file());
@@ -881,7 +964,7 @@ fn a_live_in_process_copy_marker_does_not_pause_other_deployments() {
     add_skill(&env, "two", "other");
     let target = env
         .store
-        .ensure_target(&env.agent, &env.root, DeployScope::Global, None)
+        .ensure_target(&env.root, DeployScope::Global, None)
         .unwrap();
     fs::create_dir_all(&env.root).unwrap();
     // Mid-publish state: the final directory exists, but commit_deployment_add has not run yet.
@@ -906,13 +989,13 @@ fn a_live_in_process_copy_marker_does_not_pause_other_deployments() {
 
     // Untracked, this state looks like an interrupted leftover and pauses the Agent.
     assert!(
-        service::inspect_pending(&env.store, &env.repo, &env.agent)
+        service::inspect_pending(&env.store, &env.repo, &env.root)
             .unwrap()
             .paused
     );
 
     let guard = track_live_pending("pending-live");
-    let live_inspection = service::inspect_pending(&env.store, &env.repo, &env.agent).unwrap();
+    let live_inspection = service::inspect_pending(&env.store, &env.repo, &env.root).unwrap();
     assert!(!live_inspection.paused);
     assert!(live_inspection.notes.is_empty());
 
@@ -924,7 +1007,7 @@ fn a_live_in_process_copy_marker_does_not_pause_other_deployments() {
     drop(guard);
     // Once the worker guard is gone and the row remains, leftover handling applies again.
     assert!(
-        service::inspect_pending(&env.store, &env.repo, &env.agent)
+        service::inspect_pending(&env.store, &env.repo, &env.root)
             .unwrap()
             .paused
     );
@@ -942,7 +1025,7 @@ fn a_link_failure_reports_why_and_leaves_no_marker_or_record() {
     assert_eq!(error.details.as_ref().unwrap()["reason"], "link_failed");
     assert!(fs::symlink_metadata(env.root.join("demo")).is_err());
     assert!(deployment_record(&env, "one").is_none());
-    assert!(env.store.pending_deployments(None).unwrap().is_empty());
+    assert!(env.store.pending_deployments().unwrap().is_empty());
 }
 
 #[test]
@@ -961,11 +1044,11 @@ fn a_failed_rollback_keeps_the_marker_and_the_site() {
     assert_eq!(error.details.as_ref().unwrap()["reason"], "recovery_failed");
     assert!(env.root.join("demo").is_dir());
     assert!(deployment_record(&env, "one").is_none());
-    let pending = env.store.pending_deployments(None).unwrap();
+    let pending = env.store.pending_deployments().unwrap();
     assert_eq!(pending.len(), 1);
     assert!(pending[0].recovery_failed);
 
-    let inspection = service::inspect_pending(&env.store, &env.repo, &env.agent).unwrap();
+    let inspection = service::inspect_pending(&env.store, &env.repo, &env.root).unwrap();
     assert!(inspection.paused);
 }
 
@@ -987,7 +1070,7 @@ fn a_backup_that_cannot_be_cleaned_is_a_warning_after_commit() {
         .filter(|name| name.starts_with(super::common::BACKUP_PREFIX))
         .collect();
     assert_eq!(backups.len(), 1);
-    assert!(env.store.pending_deployments(None).unwrap().is_empty());
+    assert!(env.store.pending_deployments().unwrap().is_empty());
 }
 
 #[test]
@@ -1136,7 +1219,7 @@ fn changing_an_agent_path_releases_links_and_unfinished_markers() {
     );
     assert!(env.store.deployment_summary().unwrap().is_empty());
     assert!(!env.store.skill_is_deployed("one").unwrap());
-    assert!(env.store.pending_deployments(None).unwrap().is_empty());
+    assert!(env.store.pending_deployments().unwrap().is_empty());
     let targets = env.store.deploy_targets().unwrap();
     assert_eq!(targets.len(), 1);
     assert!(paths::same_path(
@@ -1165,7 +1248,7 @@ fn changing_only_an_agent_path_case_keeps_its_deployments() {
     let after = deployment_record(&env, "one").unwrap();
     assert_eq!(after.target_id, before.target_id);
     assert!(env.store.skill_is_deployed("one").unwrap());
-    assert!(env.store.pending_deployments(None).unwrap().is_empty());
+    assert!(env.store.pending_deployments().unwrap().is_empty());
     assert!(is_link(
         &fs::symlink_metadata(renamed.join("demo")).unwrap()
     ));
@@ -1191,7 +1274,7 @@ fn changing_an_agent_path_removes_clean_copies_and_keeps_modified_ones() {
     assert!(env.store.deployment_summary().unwrap().is_empty());
     assert!(!env.store.skill_is_deployed("one").unwrap());
     assert!(!env.store.skill_is_deployed("two").unwrap());
-    assert!(env.store.pending_deployments(None).unwrap().is_empty());
+    assert!(env.store.pending_deployments().unwrap().is_empty());
 }
 
 #[test]
@@ -1246,4 +1329,201 @@ fn an_update_refuses_while_a_deployed_copy_was_changed() {
     let error = service::ensure_copies_unmodified(&env.store, "one").unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
     assert_eq!(error.details.as_ref().unwrap()["reason"], "copy_modified");
+}
+
+#[test]
+fn deployment_summary_counts_codex_once_across_three_locations() {
+    let env = env(DeployMode::Copy);
+    let skill = add_skill(&env, "one", "demo");
+    deploy_global_for(&env, "codex", &skill.id, true, None).unwrap();
+    let first = env._temp.path().join("first");
+    let second = env._temp.path().join("second");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    let first_root = paths::display(&first);
+    let second_root = paths::display(&second);
+    deploy_project_for(&env, "codex", &skill.id, true, &first_root).unwrap();
+    deploy_project_for(&env, "codex", &skill.id, true, &second_root).unwrap();
+    assert_deployment_summary(&env, &skill.id, &["codex"], 3);
+
+    deploy_project_for(&env, "codex", &skill.id, false, &first_root).unwrap();
+    assert_deployment_summary(&env, &skill.id, &["codex"], 2);
+    assert!(!first.join(".codex/skills/demo").exists());
+    deploy_global_for(&env, "codex", &skill.id, false, None).unwrap();
+    assert_deployment_summary(&env, &skill.id, &["codex"], 1);
+    assert!(second.join(".codex/skills/demo/SKILL.md").is_file());
+    deploy_project_for(&env, "codex", &skill.id, false, &second_root).unwrap();
+    assert_deployment_summary(&env, &skill.id, &[], 0);
+    assert!(!second.join(".codex/skills/demo").exists());
+}
+
+#[test]
+fn deployment_summary_includes_three_members_of_one_location() {
+    let env = env(DeployMode::Copy);
+    let skill = add_skill(&env, "one", "demo");
+    deploy(&env, &skill.id, true).unwrap();
+    for key in ["z_agent", "a_agent"] {
+        env.store
+            .insert_agent(&AgentRecord {
+                key: key.to_owned(),
+                display_name: "Shared Agent".to_owned(),
+                global_skills_path: paths::display(&env.root),
+                project_skills_path: None,
+            })
+            .unwrap();
+    }
+    assert_deployment_summary(&env, &skill.id, &["a_agent", "test_agent", "z_agent"], 1);
+    assert!(env.root.join("demo/SKILL.md").is_file());
+    deploy_global_for(&env, "a_agent", &skill.id, false, None).unwrap();
+    assert_deployment_summary(&env, &skill.id, &[], 0);
+    assert!(!env.root.join("demo").exists());
+}
+
+fn assert_deployment_summary(env: &Env, skill_id: &str, agents: &[&str], locations: usize) {
+    assert_eq!(
+        env.store.deployment_summary().unwrap(),
+        agents
+            .iter()
+            .map(|key| (skill_id.to_owned(), (*key).to_owned()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        env.store
+            .deployment_records_for_skill(skill_id)
+            .unwrap()
+            .len(),
+        locations
+    );
+}
+
+#[test]
+fn trae_variants_share_the_project_target() {
+    let env = env(DeployMode::Copy);
+    let skill = add_skill(&env, "one", "demo");
+    let project = env._temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project_root = paths::display(&project);
+    deploy_project_for(&env, "trae", &skill.id, true, &project_root).unwrap();
+    let target = env
+        .store
+        .project_targets_for_agent("trae_cn")
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        env.store.target_agents(&target.id).unwrap(),
+        ["trae", "trae_cn"]
+    );
+    deploy_global_for(&env, "trae", &skill.id, true, None).unwrap();
+    deploy_global_for(&env, "trae_cn", &skill.id, true, None).unwrap();
+    assert_deployment_summary(&env, &skill.id, &["trae", "trae_cn"], 3);
+    deploy_global_for(&env, "trae", &skill.id, false, None).unwrap();
+    assert_deployment_summary(&env, &skill.id, &["trae", "trae_cn"], 2);
+    assert!(
+        deploy_project_for(&env, "trae_cn", &skill.id, false, &project_root)
+            .unwrap()
+            .changed
+    );
+    assert!(
+        env.store
+            .deployment_record(&target.id, &skill.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!project.join(".trae/skills/demo").exists());
+    assert_deployment_summary(&env, &skill.id, &["trae_cn"], 1);
+    assert!(env.home.join(".trae-cn/skills/demo/SKILL.md").is_file());
+    deploy_global_for(&env, "trae_cn", &skill.id, false, None).unwrap();
+    assert_deployment_summary(&env, &skill.id, &[], 0);
+}
+
+#[test]
+fn shared_target_keeps_pending_protection_when_its_original_member_is_deleted() {
+    use crate::core::presets::service::{self as presets, PresetDeploymentRequest};
+
+    let env = env(DeployMode::Copy);
+    let skill = add_skill(&env, "one", "demo");
+    deploy(&env, &skill.id, true).unwrap();
+    let target = env.store.target_for_root(&env.root).unwrap().unwrap();
+    let other = agent_config::create(
+        &env.store,
+        &env.repo,
+        &env.home,
+        agent_config::AgentDraft {
+            display_name: "Other".to_owned(),
+            global_skills_path: paths::display(&env.root),
+            project_skills_path: None,
+        },
+    )
+    .unwrap();
+    env.store
+        .insert_pending(&PendingDeployment {
+            id: "shared-pending".to_owned(),
+            operation: PendingOperation::Add,
+            agent_key: env.agent.clone(),
+            target_id: target.id.clone(),
+            skill_id: skill.id.clone(),
+            dir_name: "demo".to_owned(),
+            mode: DeployMode::Copy,
+            final_path: paths::display(&env.root.join("demo")),
+            backup_path: None,
+            recovery_failed: true,
+            created_at: 1,
+        })
+        .unwrap();
+    agent_config::delete(&env.store, &env.repo, &env.agent).unwrap();
+    assert_eq!(env.store.pending_deployments().unwrap().len(), 1);
+    assert!(
+        service::inspect_pending(&env.store, &env.repo, &env.root)
+            .unwrap()
+            .paused
+    );
+    for enabled in [true, false] {
+        let error = service::set(
+            &env.store,
+            &env.repo,
+            &env.home,
+            service::DeploymentRequest {
+                agent_key: &other.key,
+                skill_id: &skill.id,
+                enabled,
+                mode: Some(DeployMode::Link),
+                scope: service::DeploymentScope::Global,
+            },
+            &operations::test_context(false),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.details.as_ref().unwrap()["reason"],
+            "deployment_paused"
+        );
+    }
+    let preset = presets::create_preset(&env.store, "Blocked").unwrap();
+    env.store.add_preset_skill(&preset.id, &skill.id).unwrap();
+    let error = presets::set_preset_enabled(
+        &env.store,
+        &env.repo,
+        &env.home,
+        PresetDeploymentRequest {
+            agent_key: &other.key,
+            preset_id: &preset.id,
+            scope: service::DeploymentScope::Global,
+            enabled: true,
+        },
+        &operations::test_context(false),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.details.as_ref().unwrap()["reason"],
+        "deployment_paused"
+    );
+    assert!(env.store.preset_targets(&preset.id).unwrap().is_empty());
+    assert_eq!(
+        env.store
+            .deployment_record(&target.id, &skill.id)
+            .unwrap()
+            .unwrap()
+            .mode,
+        DeployMode::Copy
+    );
+    assert!(env.root.join("demo/SKILL.md").is_file());
 }

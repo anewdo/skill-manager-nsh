@@ -57,7 +57,6 @@ test("computes Agent summaries and recognizes only direct child paths", async ()
       hiddenAgents: ["alpha"],
     }),
     home: "/home/user",
-    pending: { codex: { paused: true, notes: ["pending"] } },
   });
 
   expect(summaries.map((agent) => agent.key)).toEqual([
@@ -67,8 +66,6 @@ test("computes Agent summaries and recognizes only direct child paths", async ()
     "zeta",
   ]);
   const codex = summaries[0];
-  expect(codex.deploy_paused).toBe(true);
-  expect(codex.deploy_notes).toEqual(["pending"]);
   expect(codex.visible).toBe(true);
   const alpha = summaries[2];
   expect(alpha.is_custom).toBe(true);

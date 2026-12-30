@@ -43,9 +43,7 @@ export interface AgentFieldError {
 }
 
 const conflictKeys: Record<string, MessageKey> = {
-  builtin: "agents.error.builtin",
   builtin_nested: "agents.error.builtinNested",
-  custom: "agents.error.custom",
   custom_nested: "agents.error.customNested",
   central_repo: "agents.error.centralRepo",
   central_repo_nested: "agents.error.centralRepoNested",

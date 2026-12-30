@@ -39,9 +39,8 @@ export function filterPresetSkills(
   });
 }
 
-/** One Agent's Skills directory to compare Preset Targets against. */
+/** 用目录和作用域匹配预设目标。 */
 export interface PresetTargetRef {
-  agentKey: string;
   scope: DeployScope;
   /** The comparison key of the target's Skills directory, already normalized. */
   rootKey: string;
@@ -50,7 +49,6 @@ export interface PresetTargetRef {
 function matchesTarget(target: PresetTarget, ref: PresetTargetRef): boolean {
   return (
     target.scope === ref.scope &&
-    target.agentKeys.includes(ref.agentKey) &&
     pathKey(target.rootPath) === ref.rootKey
   );
 }

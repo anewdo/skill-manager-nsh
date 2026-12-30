@@ -662,17 +662,9 @@ pub(crate) fn commit_takeover(
             "the source directory changed; rescan and select again",
         ));
     }
-    let inspection = deploy_service::inspect_pending(store, repo, &origin.agent_key)?;
-    if inspection.paused {
-        return Err(AppError::new(
-            ErrorCode::Conflict,
-            "this agent is paused until its unfinished deployment is checked",
-        )
-        .with_details(json!({
-            "reason": "deployment_paused",
-            "agent": origin.agent_key,
-            "notes": inspection.notes,
-        })));
+    let existing_target = deploy_service::find_target(store, &root, DeployScope::Global)?;
+    if let Some(target) = &existing_target {
+        deploy_service::ensure_target_writable(store, repo, &target.id)?;
     }
     let metadata = fs::symlink_metadata(&source_root)
         .map_err(|_| takeover_source_changed(origin, "the source directory is missing"))?;
@@ -731,7 +723,7 @@ pub(crate) fn commit_takeover(
     let dir_name = origin.source_dir_name.as_str();
     let dir_key = agent_paths::name_key(dir_name);
     let final_path = root.join(dir_name);
-    if let Some(target) = deploy_service::target_for_root(store, &root)?
+    if let Some(target) = &existing_target
         && let Some(other) = store
             .deployment_records_for_target(&target.id)?
             .into_iter()
@@ -753,7 +745,7 @@ pub(crate) fn commit_takeover(
 
     context.progress(commit_progress)?;
     deploy_service::ensure_root(&root)?;
-    let target = store.ensure_target(&origin.agent_key, &root, DeployScope::Global, None)?;
+    let target = store.ensure_target(&root, DeployScope::Global, None)?;
     let created_parents = match &plan {
         LibraryPlan::New {
             skill,

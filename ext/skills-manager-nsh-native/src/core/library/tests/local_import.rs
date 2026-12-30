@@ -355,6 +355,70 @@ fn takeover_refuses_when_the_agent_directory_changed() {
     assert!(store.list_skills().unwrap().is_empty());
 }
 
+#[test]
+fn takeover_respects_pending_protection_from_another_member_of_the_directory() {
+    use crate::core::model::{AgentRecord, DeployMode, PendingDeployment, PendingOperation};
+
+    let (temp, repo, store) = setup();
+    let home = temp.path().join("home");
+    let agent_root = home.join(".claude/skills");
+    let source_root = agent_root.join("alpha");
+    write_skill(&source_root, "alpha", "body");
+    store
+        .insert_agent(&AgentRecord {
+            key: "custom_other".to_owned(),
+            display_name: "Other".to_owned(),
+            global_skills_path: agent_paths::display(&agent_root),
+            project_skills_path: None,
+        })
+        .unwrap();
+    let target = store.target_for_root(&agent_root).unwrap().unwrap();
+    store
+        .insert_pending(&PendingDeployment {
+            id: "shared-takeover-pending".to_owned(),
+            operation: PendingOperation::Add,
+            agent_key: "custom_other".to_owned(),
+            target_id: target.id.clone(),
+            skill_id: "unfinished".to_owned(),
+            dir_name: "unfinished".to_owned(),
+            mode: DeployMode::Copy,
+            final_path: agent_paths::display(&agent_root.join("unfinished")),
+            backup_path: None,
+            recovery_failed: true,
+            created_at: 1,
+        })
+        .unwrap();
+    let staged = stage_local(&repo, &source_root, &expected("alpha"));
+    let origin = takeover_origin(&home, &source_root);
+    let before = fs::read(source_root.join("SKILL.md")).unwrap();
+    let error = install::commit_takeover(
+        &repo,
+        &store,
+        &staged,
+        &origin,
+        &test_context(false),
+        progress("installing", false),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.details.as_ref().unwrap()["reason"],
+        "deployment_paused"
+    );
+    assert_eq!(
+        store.target_agents(&target.id).unwrap(),
+        ["claude_code", "custom_other"]
+    );
+    assert_eq!(fs::read(source_root.join("SKILL.md")).unwrap(), before);
+    assert!(store.list_skills().unwrap().is_empty());
+    assert!(
+        store
+            .deployment_records_for_target(&target.id)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(store.pending_deployments().unwrap().len(), 1);
+}
+
 fn takeover_origin(home: &std::path::Path, source_root: &std::path::Path) -> TakeoverOrigin {
     let agent_root = agent_paths::normalize(&home.join(".claude").join("skills"));
     TakeoverOrigin {

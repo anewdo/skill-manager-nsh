@@ -392,9 +392,9 @@ export function agentAdapters(): AgentAdapter[] {
 }
 
 export async function inspectPending(
-  agentKeys: string[],
-): Promise<Record<string, PendingInspection>> {
-  return await AgentsNative.inspectPending(agentKeys);
+  rootPath: string,
+): Promise<PendingInspection> {
+  return await AgentsNative.inspectPending(rootPath);
 }
 
 export async function createAgent(draft: AgentDraft): Promise<AgentRecord> {

@@ -13,8 +13,6 @@ function agent(key: string, visible = true): AgentSummary {
     skills_path: `/home/${key}/skills`,
     project_skills_relative: `.${key}/skills`,
     path_exists: true,
-    deploy_paused: false,
-    deploy_notes: [],
   };
 }
 

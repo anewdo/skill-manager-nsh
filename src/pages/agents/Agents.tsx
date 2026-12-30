@@ -26,7 +26,6 @@ import type {
   AgentDirectoryEntry,
   AgentEntryKind,
   AgentManagedSource,
-  AgentSummary,
   DeployMode,
   DeployScope,
   DeploymentCandidate,
@@ -34,7 +33,7 @@ import type {
 import { gridColumnsFor } from "../../lib/window";
 import type { AppStore, TextFn } from "../../store";
 import { Toasts } from "../../shell/Toasts";
-import { createAgentsController } from "./controller";
+import { createAgentsController, type AgentsController } from "./controller";
 import type { DeploymentRowView } from "./deployment";
 import { AgentPreviewModal } from "./components/AgentPreviewModal";
 import { ProjectSelect } from "./components/ProjectSelect";
@@ -191,34 +190,50 @@ function DeploymentRow(props: {
   );
 }
 
-/** The page's left column: every visible Agent by logo and name. */
+/** 当前作用域的目录导航，展示各目录的可见成员。 */
 function AgentList(props: {
   store: AppStore;
-  agents: () => readonly AgentSummary[];
+  controller: AgentsController;
 }) {
   const text = props.store.text;
-  const agents = props.agents;
+  const c = props.controller;
   return (
     <View class="w-[180px] shrink-0 border-r border-border" testID="workspace-agents">
       <Scroll class="min-h-0 flex-1" contentClass="gap-0.5 px-3 py-2">
         <NavList>
-          <Each of={agents()} key={(agent) => agent.key}>
-            {(agent) => {
-              const selected = () => props.store.selectedAgentKey() === agent().key;
+          <Each of={c.groups()} key={(group) => group.key}>
+            {(group) => {
+              const selected = () => c.group()?.key === group().key;
               return (
                 <NavRow
                   selected={selected()}
-                  onPress={() => props.store.selectAgent(agent().key)}
-                  label={agent().display_name}
-                  leading={<AgentBrand agentKey={agent().key} size={20} />}
+                  onPress={() => c.selectGroup(group())}
+                  label={group().members.map((member) => member.display_name).join(" / ")}
                   class="px-3 py-1.5"
-                  testID={`workspace-agent-${agent().key}`}
-                />
+                  testID={`workspace-target-${group().key}`}
+                >
+                  <View class="flex-1 flex-col gap-1">
+                    <Each of={group().members} key={(member) => member.key}>
+                      {(member) => (
+                        <View class="flex-row items-center gap-2.5">
+                          <AgentBrand agentKey={member().key} size={20} />
+                          <Label
+                            class="flex-1"
+                            tone={selected() ? "onPrimary" : "muted"}
+                            variant={selected() ? "strong" : "body"}
+                          >
+                            {member().display_name}
+                          </Label>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </NavRow>
               );
             }}
           </Each>
         </NavList>
-        <If when={agents().length === 0}>
+        <If when={c.groups().length === 0}>
           {() => (
             <View class="px-3 py-2">
               <Label variant="caption" tone="muted">
@@ -237,9 +252,6 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
   const text = props.store.text;
   const c = createAgentsController(props.store);
   const columns = () => gridColumnsFor(windowSize().width);
-  const visibleAgents = computed(() =>
-    props.store.agents().filter((agent) => agent.visible),
-  );
   const viewState = computed<"no-agent" | "no-project" | "unavailable" | "ready">(() => {
     if (c.agent() === null) {
       return "no-agent";
@@ -339,7 +351,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
       </View>
 
       <View class="min-h-0 flex-1 flex-row">
-        <AgentList store={props.store} agents={visibleAgents} />
+        <AgentList store={props.store} controller={c} />
 
         <View class="min-w-0 flex-1">
           <If
@@ -352,22 +364,29 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                     when={viewState() === "unavailable"}
                     else={
                         <If when={c.agent()}>
-                          {(agent) => (
+                          {() => (
                             <View class="min-h-0 flex-1">
-                              <If when={agent().deploy_notes.length > 0}>
+                              <If when={c.pendingInspection().notes.length > 0}>
                                 {() => (
                                   <View class="pt-2 pb-3">
                                     <Notices>
                                       <Banner
-                                        tone={agent().deploy_paused ? "warning" : "info"}
+                                        tone={c.pendingInspection().paused ? "warning" : "info"}
                                         message={`${text(
-                                          agent().deploy_paused
+                                          c.pendingInspection().paused
                                             ? "agents.deploy.pausedBanner"
                                             : "agents.deploy.notesBanner",
-                                        )} ${agent().deploy_notes.join(" · ")}`}
+                                        )} ${c.pendingInspection().notes.join(" · ")}`}
                                       />
                                     </Notices>
                                   </View>
+                                )}
+                              </If>
+                              <If when={c.pendingError()}>
+                                {(error) => (
+                                  <Notices>
+                                    <Banner tone="danger" message={props.store.errorText(error())} />
+                                  </Notices>
                                 )}
                               </If>
 
@@ -555,7 +574,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
       </If>
       <Drawer
         open={c.drawerOpen()}
-        title={text("agents.deploy.title", { name: c.agent()?.display_name ?? "" })}
+        title={text("agents.deploy.title", { name: c.targetName() })}
         subtitle={c.drawer()?.root_path}
         closeLabel={text("common.close")}
         onClose={c.closeDrawer}
@@ -594,17 +613,20 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
             {() => <LoadingState label={text("common.loading")} />}
           </If>
 
-          <If when={(c.drawer()?.notes.length ?? 0) > 0}>
+          <If when={c.pendingInspection().notes.length > 0}>
             {() => (
               <Banner
-                tone={c.drawer()?.paused === true ? "warning" : "info"}
+                tone={c.pendingInspection().paused ? "warning" : "info"}
                 message={`${text(
-                  c.drawer()?.paused === true
+                  c.pendingInspection().paused
                     ? "agents.deploy.pausedBanner"
                     : "agents.deploy.notesBanner",
-                )} ${(c.drawer()?.notes ?? []).join(" · ")}`}
+                )} ${c.pendingInspection().notes.join(" · ")}`}
               />
             )}
+          </If>
+          <If when={c.pendingError()}>
+            {(error) => <Banner tone="danger" message={props.store.errorText(error())} />}
           </If>
 
           <If when={c.drawer() !== null && c.drawer()?.candidates.length === 0}>

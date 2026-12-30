@@ -97,12 +97,6 @@ fn create_schema(conn: &Connection) -> Result<()> {
             CHECK ((scope = 'project') = (project_path IS NOT NULL))
         );
 
-        CREATE TABLE target_agents (
-            target_id TEXT NOT NULL REFERENCES deploy_targets(id) ON DELETE CASCADE,
-            agent_key TEXT NOT NULL,
-            PRIMARY KEY (target_id, agent_key)
-        );
-
         CREATE TABLE presets (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -163,7 +157,7 @@ fn create_schema(conn: &Connection) -> Result<()> {
             recovery_failed INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL
         );
-        CREATE INDEX idx_pending_deployments_agent ON pending_deployments(agent_key);
+        CREATE INDEX idx_pending_deployments_target ON pending_deployments(target_id);
 
         CREATE TABLE settings (
             key TEXT PRIMARY KEY,

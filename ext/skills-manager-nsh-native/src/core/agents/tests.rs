@@ -16,7 +16,7 @@ fn context() -> (TempDir, CentralRepo, Store, std::path::PathBuf) {
     let temp = TempDir::new();
     let repo = CentralRepo::new(temp.path().join("data"));
     repo.ensure().unwrap();
-    let store = Store::open(&repo).unwrap();
+    let store = Store::open_with_home(&repo, &temp.path().join("home")).unwrap();
     let home = temp.path().join("home");
     fs::create_dir_all(&home).unwrap();
     (temp, repo, store, home)
@@ -256,42 +256,37 @@ fn create_saves_a_custom_agent_with_its_global_target() {
 }
 
 #[test]
-fn a_built_in_directory_is_refused_in_every_spelling() {
+fn builtin_directories_can_be_shared_but_cannot_be_nested() {
     let (_temp, repo, store, home) = context();
     let mut inputs = vec![
         format!("{}/.claude/skills/", home.display()),
         "~/.claude/skills".to_owned(),
         "~\\.claude\\skills\\".to_owned(),
-        home.join(".claude")
-            .join("skills")
-            .join("nested")
-            .display()
-            .to_string(),
-        home.join(".claude").display().to_string(),
     ];
     #[cfg(windows)]
     {
         inputs.push(format!("{}/.CLAUDE/Skills", home.display()));
         inputs.push(format!("{}/.claude//skills", home.display()));
     }
-
     for input in inputs {
-        let global = paths::parse_global_path(&input, &home).unwrap();
-        let is_nested =
-            paths::path_key(&global) != paths::path_key(&home.join(".claude").join("skills"));
+        config::create(&store, &repo, &home, draft_at("Shared", &input)).unwrap();
+    }
+    assert_eq!(store.deploy_targets().unwrap().len(), 1);
+    let target = store
+        .global_target_for_agent("claude_code")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.target_agents(&target.id).unwrap().len(),
+        store.agent_records().unwrap().len() + 1
+    );
+    for path in [home.join(".claude"), home.join(".claude/skills/nested")] {
         assert_conflict(
-            config::create(&store, &repo, &home, draft_at("X", &input)),
-            if is_nested {
-                "builtin_nested"
-            } else {
-                "builtin"
-            },
+            config::create(&store, &repo, &home, draft("Nested", &path, None)),
+            "builtin_nested",
             "Claude Code",
         );
     }
-
-    assert!(store.agent_records().unwrap().is_empty());
-    assert!(store.deploy_targets().unwrap().is_empty());
 }
 
 #[test]
@@ -301,11 +296,6 @@ fn custom_directories_must_not_overlap_each_other_or_the_library() {
     let first = directory(&family, "first");
     let saved = config::create(&store, &repo, &home, draft("First", &first, None)).unwrap();
 
-    assert_conflict(
-        config::create(&store, &repo, &home, draft("Same", &first, None)),
-        "custom",
-        "First",
-    );
     assert_conflict(
         config::create(
             &store,
@@ -342,7 +332,10 @@ fn custom_directories_must_not_overlap_each_other_or_the_library() {
         "skills",
     );
 
-    assert_eq!(store.agent_records().unwrap(), [saved]);
+    let shared = config::create(&store, &repo, &home, draft("Same", &first, None)).unwrap();
+    let records = store.agent_records().unwrap();
+    assert!(records.contains(&saved) && records.contains(&shared));
+    assert_eq!(records.len(), 2);
 }
 
 #[test]
@@ -557,58 +550,35 @@ fn project_skills_path_prefers_configured_then_derives_from_global() {
 }
 
 #[test]
-fn targets_keep_global_and_project_scopes_and_many_agent_links() {
-    let (temp, _repo, store, _home) = context();
-    let shared_root = temp.path().join("shared").join("skills");
-    let custom_root = temp.path().join("custom").join("skills");
-    let project_root_path = temp.path().join("work").join("app");
-    let project_skills = project_root_path.join(".claude").join("skills");
-
-    store
-        .insert_agent(&AgentRecord {
-            key: "claude_code".to_owned(),
-            display_name: "Claude Code".to_owned(),
-            global_skills_path: display(&shared_root),
-            project_skills_path: None,
-        })
-        .unwrap();
-    store
-        .insert_agent(&AgentRecord {
-            key: "custom_a".to_owned(),
-            display_name: "Custom A".to_owned(),
-            global_skills_path: display(&custom_root),
-            project_skills_path: None,
-        })
-        .unwrap();
-
+fn targets_resolve_current_members_in_global_and_project_scopes() {
+    let (temp, _repo, store, home) = context();
+    let shared_root = home.join(".claude/skills");
+    for key in ["custom_a", "custom_b"] {
+        store
+            .insert_agent(&AgentRecord {
+                key: key.to_owned(),
+                display_name: key.to_owned(),
+                global_skills_path: display(&shared_root),
+                project_skills_path: None,
+            })
+            .unwrap();
+    }
     let global = store
-        .ensure_target("claude_code", &shared_root, DeployScope::Global, None)
+        .ensure_target(&shared_root, DeployScope::Global, None)
         .unwrap();
-    let shared_again = store
-        .ensure_target("custom_a", &shared_root, DeployScope::Global, None)
-        .unwrap();
-    assert_eq!(shared_again, global);
-    let project_root = display(&project_root_path);
+    let project_root = temp.path().join("project");
     let project = store
         .ensure_target(
-            "claude_code",
-            &project_skills,
+            &project_root.join(".claude/skills"),
             DeployScope::Project,
-            Some(&project_root),
+            Some(&display(&project_root)),
         )
         .unwrap();
-
-    // insert_agent creates each Agent's own Global Target; custom_a also joins shared_root.
-    let targets = store.deploy_targets().unwrap();
-    assert_eq!(targets.len(), 3);
-    assert!(targets.contains(&global) && targets.contains(&project));
-    assert_eq!(
-        store.deploy_target(&project.id).unwrap(),
-        Some(project.clone())
-    );
-    assert_eq!(
-        store.target_agents(&global.id).unwrap(),
-        ["claude_code", "custom_a"]
-    );
-    assert_eq!(store.target_agents(&project.id).unwrap(), ["claude_code"]);
+    assert_eq!(store.deploy_targets().unwrap().len(), 2);
+    for target in [&global, &project] {
+        assert_eq!(
+            store.target_agents(&target.id).unwrap(),
+            ["claude_code", "custom_a", "custom_b"]
+        );
+    }
 }

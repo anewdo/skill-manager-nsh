@@ -68,21 +68,13 @@ pub fn set(
     request: DeploymentRequest<'_>,
     context: &OperationContext,
 ) -> Result<DeploymentOutcome> {
-    let inspection = inspect_pending(store, repo, request.agent_key)?;
-    if inspection.paused {
-        return Err(AppError::new(
-            ErrorCode::Conflict,
-            "this agent is paused until its unfinished deployment is checked",
-        )
-        .with_details(json!({
-            "reason": "deployment_paused",
-            "agent": request.agent_key,
-            "notes": inspection.notes,
-        })));
-    }
-
     let agent = agent_service::resolve(store, request.agent_key, home)?;
     let resolved = scope_root(&agent, home, &request.scope, request.enabled)?;
+    let target = find_target(store, &resolved.skills_dir, request.scope.deploy_scope())?;
+    if let Some(target) = &target {
+        ensure_target_writable(store, repo, &target.id)?;
+    }
+
     let skill = store
         .skill(request.skill_id)?
         .ok_or_else(|| AppError::new(ErrorCode::NotFound, "skill was not found"))?;
@@ -90,7 +82,7 @@ pub fn set(
     let placement = Placement {
         agent_key: request.agent_key,
         root: &resolved.skills_dir,
-        target: None,
+        target: target.as_ref(),
         scope: request.scope.deploy_scope(),
         project_root: resolved.project_root.as_deref(),
     };
@@ -152,29 +144,20 @@ pub(crate) fn scope_root(
     }
 }
 
-/// The Target an Agent already deploys into for this root and scope, if any.
+/// The Target matching one resolved Skills directory and scope.
 pub(crate) fn find_target(
     store: &Store,
-    agent_key: &str,
     root: &Path,
     scope: DeployScope,
 ) -> Result<Option<DeployTargetRecord>> {
-    match target_for_root(store, root)? {
-        Some(target)
-            if target.scope == scope
-                && store
-                    .target_agents(&target.id)?
-                    .iter()
-                    .any(|key| key == agent_key) =>
-        {
-            Ok(Some(target))
-        }
-        _ => Ok(None),
+    let target = store.target_for_root(root)?;
+    if let Some(target) = &target {
+        crate::core::store::ensure_target_scope(target, scope)?;
     }
+    Ok(target)
 }
 
-/// Where one deployment write lands: an Agent's resolved root, and the Target
-/// when the caller already holds it.
+/// Where one deployment write lands: an Agent's resolved root and its current Target.
 #[derive(Clone, Copy)]
 struct Placement<'a> {
     agent_key: &'a str,
@@ -194,18 +177,7 @@ pub fn set_on_target(
     mode: Option<DeployMode>,
     context: &OperationContext,
 ) -> Result<DeploymentOutcome> {
-    let inspection = inspect_pending_for_target(store, repo, &target.id)?;
-    if inspection.paused {
-        return Err(AppError::new(
-            ErrorCode::Conflict,
-            "this target is paused until its unfinished deployment is checked",
-        )
-        .with_details(json!({
-            "reason": "deployment_paused",
-            "target": target.id,
-            "notes": inspection.notes,
-        })));
-    }
+    ensure_target_writable(store, repo, &target.id)?;
 
     let agent_key = store
         .target_agents(&target.id)?
@@ -253,10 +225,7 @@ fn add(
     // Check everything before writing, including the Target row itself.
     let existing = match placement.target {
         Some(target) => store.deployment_record(&target.id, &skill.id)?,
-        None => match target_for_root(store, placement.root)? {
-            Some(target) => store.deployment_record(&target.id, &skill.id)?,
-            None => None,
-        },
+        None => None,
     };
     let new_deployment = NewDeployment {
         store,
@@ -309,11 +278,7 @@ fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOu
     let dir_key = paths::name_key(spec.dir_name);
     let final_path = root.join(spec.dir_name);
 
-    let existing_target = match placement.target {
-        Some(target) => Some(target.clone()),
-        None => target_for_root(spec.store, root)?,
-    };
-    if let Some(target) = existing_target
+    if let Some(target) = placement.target
         && let Some(other) = spec
             .store
             .deployment_records_for_target(&target.id)?
@@ -360,10 +325,9 @@ fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOu
     ensure_root(root)?;
     let target = match placement.target {
         Some(target) => target.clone(),
-        None => {
-            spec.store
-                .ensure_target(agent_key, root, placement.scope, placement.project_root)?
-        }
+        None => spec
+            .store
+            .ensure_target(root, placement.scope, placement.project_root)?,
     };
     let request = AddRequest {
         store: spec.store,
@@ -539,11 +503,7 @@ fn remove(
     context: &OperationContext,
 ) -> Result<DeploymentOutcome> {
     let agent_key = placement.agent_key;
-    let target = match placement.target {
-        Some(target) => Some(target.clone()),
-        None => find_target(store, agent_key, placement.root, placement.scope)?,
-    };
-    let Some(target) = target else {
+    let Some(target) = placement.target else {
         return Ok(unchanged(agent_key, &skill.id, None));
     };
     let record = match store.deployment_record(&target.id, &skill.id)? {
@@ -1169,34 +1129,23 @@ pub struct ReleaseReport {
 /// matches its baseline are removed; anything the app cannot vouch for stays on
 /// disk as unmanaged content. Records go either way, and a cleanup that failed
 /// is reported so the user can remove the rest by hand. A root another Agent
-/// still uses is only unlinked, leaving its files and records alone.
-pub fn release_root(
-    store: &Store,
-    repo: &CentralRepo,
-    root: &Path,
-    agent_key: &str,
-) -> Result<ReleaseReport> {
+/// still uses keeps its files and records.
+pub fn release_root(store: &Store, repo: &CentralRepo, root: &Path) -> Result<ReleaseReport> {
     let mut report = ReleaseReport::default();
-    if let Some(target) = target_for_root(store, root)? {
-        // Another Agent sharing the directory still depends on what is there;
-        // leaving only drops this Agent's link.
-        let shared = store
-            .target_agents(&target.id)?
-            .iter()
-            .any(|key| key != agent_key);
-        store.unlink_target_agent(agent_key, &target.id)?;
-        if !shared {
-            let records = store.deployment_records_for_target(&target.id)?;
-            report.changed = !records.is_empty();
-            for record in records {
-                if let Some(failure) = remove_released(store, repo, root, &record) {
-                    report.failures.push(failure);
-                }
-            }
-            store.forget_target(&target.id)?;
+    let Some(target) = store.target_for_root(root)? else {
+        return Ok(report);
+    };
+    if !store.target_agents(&target.id)?.is_empty() {
+        return Ok(report);
+    }
+    let records = store.deployment_records_for_target(&target.id)?;
+    report.changed = !records.is_empty();
+    for record in records {
+        if let Some(failure) = remove_released(store, repo, root, &record) {
+            report.failures.push(failure);
         }
     }
-    for marker in store.pending_deployments(Some(agent_key))? {
+    for marker in store.pending_deployments_for_target(&target.id)? {
         if let Err(error) = store.delete_pending(&marker.id) {
             report.failures.push(ReleaseFailure {
                 skill_id: marker.skill_id.clone(),
@@ -1205,6 +1154,7 @@ pub fn release_root(
             });
         }
     }
+    store.forget_target(&target.id)?;
     Ok(report)
 }
 
@@ -1260,13 +1210,16 @@ fn remove_released(
     }
 }
 
-/// Reads what unfinished deployments left for one Agent, without changing anything.
+/// Reads what unfinished deployments left for one Skills directory.
 pub fn inspect_pending(
     store: &Store,
     repo: &CentralRepo,
-    agent_key: &str,
+    root: &Path,
 ) -> Result<PendingInspection> {
-    inspect_pending_markers(store, repo, store.pending_deployments(Some(agent_key))?)
+    match store.target_for_root(root)? {
+        Some(target) => inspect_pending_for_target(store, repo, &target.id),
+        None => Ok(PendingInspection::default()),
+    }
 }
 
 /// Reads what unfinished deployments left for one Deploy Target.
@@ -1280,6 +1233,26 @@ pub fn inspect_pending_for_target(
         repo,
         store.pending_deployments_for_target(target_id)?,
     )
+}
+
+pub(crate) fn ensure_target_writable(
+    store: &Store,
+    repo: &CentralRepo,
+    target_id: &str,
+) -> Result<()> {
+    let inspection = inspect_pending_for_target(store, repo, target_id)?;
+    if inspection.paused {
+        return Err(AppError::new(
+            ErrorCode::Conflict,
+            "this target is paused until its unfinished deployment is checked",
+        )
+        .with_details(json!({
+            "reason": "deployment_paused",
+            "target": target_id,
+            "notes": inspection.notes,
+        })));
+    }
+    Ok(())
 }
 
 fn inspect_pending_markers(
@@ -1365,13 +1338,6 @@ fn inspect_pending_markers(
         }
     }
     Ok(inspection)
-}
-
-pub(crate) fn target_for_root(store: &Store, root: &Path) -> Result<Option<DeployTargetRecord>> {
-    Ok(store
-        .deploy_targets()?
-        .into_iter()
-        .find(|target| paths::same_path(Path::new(&target.root_path), root)))
 }
 
 pub(crate) fn validate_source(source: &Path) -> Result<()> {

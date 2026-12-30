@@ -30,7 +30,7 @@ fn env() -> Env {
     let temp = TempDir::new();
     let repo = CentralRepo::new(temp.path().join("data"));
     repo.ensure().unwrap();
-    let store = Arc::new(Store::open(&repo).unwrap());
+    let store = Arc::new(Store::open_with_home(&repo, &temp.path().join("home")).unwrap());
     let mut settings = store.settings().unwrap();
     settings.deploy_mode = DeployMode::Link;
     store.save_settings(&settings).unwrap();

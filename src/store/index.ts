@@ -1,8 +1,8 @@
-import { setColorScheme, signal, type Signal } from "nsh";
+import { computed, setColorScheme, signal, type Signal } from "nsh";
 import type { ToastMessage, ToastTone } from "../components/ui";
 import { computeAgentSummaries, loadAgentAdapters } from "../lib/agents";
 import * as api from "../lib/api";
-import { loadDeploymentSummary } from "../lib/deploy";
+import { busyDeploymentAgents, loadDeploymentSummary } from "../lib/deploy";
 import { appError, conflictSkillId, describeError, logError, toAppError } from "../lib/errors";
 import { loadSkillDescriptions, loadSkills } from "../lib/library";
 import { installFromSource } from "../lib/install";
@@ -66,6 +66,8 @@ export interface AppStore {
   /** The Agent shown by the Agents page; null when every Agent is hidden. */
   readonly selectedAgentKey: Signal<string | null>;
   readonly agentVisibilityPending: Signal<ReadonlySet<string>>;
+  /** 排队或运行中的部署写任务涉及的全部 Agent。 */
+  readonly agentDeploymentPending: () => ReadonlySet<string>;
   /** The operation shown as active: a running one first (transfer before maintenance, then the earliest started), otherwise the earliest queued one. */
   readonly activeOperation: Signal<OperationSnapshot | null>;
   readonly installs: Signal<InstallTracker[]>;
@@ -166,6 +168,7 @@ export function createAppStore(): AppStore {
     onActiveChange: (active) => autoUpdates?.queueBusyChanged(active !== null),
   });
   downloads = createDownloads(() => queue.operations());
+  const agentDeploymentPending = computed(() => busyDeploymentAgents(downloads.queue()));
   autoUpdates = createUpdateCheckScheduler({
     settings: () => settings(),
     skills: () => skills(),
@@ -303,18 +306,11 @@ export function createAppStore(): AppStore {
       }
       const adapters = await loadAgentAdapters();
       const records = await api.agentRecords();
-      const builtinKeys = new Set(adapters.map((adapter) => adapter.key));
-      const keys = [
-        ...adapters.map((adapter) => adapter.key),
-        ...records.filter((record) => !builtinKeys.has(record.key)).map((record) => record.key),
-      ];
-      const pending = await api.inspectPending(keys);
       const list = await computeAgentSummaries({
         adapters,
         records,
         settings: current,
         home: homeDirectory(),
-        pending,
       });
       if (request !== agentsRequest) {
         return;
@@ -405,11 +401,15 @@ export function createAppStore(): AppStore {
   async function createAgent(draft: AgentDraft): Promise<void> {
     await queue.runWithWriteLock(() => api.createAgent(draft));
     await refreshAgents();
+    await refreshDeployments();
     await refreshPresets();
   }
 
   async function updateAgent(key: string, patch: AgentPatch): Promise<void> {
-    const result = await queue.runWithWriteLock(() => api.updateAgent(key, patch));
+    const result = await queue.runWithWriteLock(() => {
+      ensureAgentIdle(key);
+      return api.updateAgent(key, patch);
+    });
     await refreshAgents();
     await refreshDeployments();
     await refreshPresets();
@@ -417,11 +417,22 @@ export function createAppStore(): AppStore {
   }
 
   async function deleteAgent(key: string): Promise<void> {
-    const result = await queue.runWithWriteLock(() => api.deleteAgent(key));
+    const result = await queue.runWithWriteLock(() => {
+      ensureAgentIdle(key);
+      return api.deleteAgent(key);
+    });
     await refreshAgents();
     await refreshDeployments();
     await refreshPresets();
     reportReleaseFailures(result.warnings);
+  }
+
+  function ensureAgentIdle(key: string): void {
+    if (agentDeploymentPending().has(key)) {
+      throw appError("CONFLICT", "Agent has pending deployment tasks", {
+        details: { reason: "deployment_pending" },
+      });
+    }
   }
 
   /** A site an old Agent directory still holds; the user has to remove it. */
@@ -618,6 +629,7 @@ export function createAppStore(): AppStore {
     presetsCollapsed,
     selectedAgentKey,
     agentVisibilityPending,
+    agentDeploymentPending,
     activeOperation: queue.activeOperation,
     installs,
     toasts: toasts.list,

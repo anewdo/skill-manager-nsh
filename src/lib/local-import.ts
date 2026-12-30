@@ -88,12 +88,18 @@ export interface LocalImportSession {
   scanAgents(): Promise<LocalDiscovery>;
   rescan(): Promise<LocalDiscovery>;
   discard(): Promise<LocalDiscovery>;
-  inspectSelected(ids: string[]): Promise<LocalReimportChange[]>;
+  inspectSelected(ids: string[]): Promise<LocalImportInspection>;
   importSelected(
     ids: string[],
     context: OperationContext,
     confirmedLocal: readonly LocalReimportChange[],
   ): Promise<LocalImportReport>;
+}
+
+export interface LocalImportInspection {
+  changes: LocalReimportChange[];
+  skillIds: string[];
+  takeoverRoots: string[];
 }
 
 export function createLocalImportSession(): LocalImportSession {
@@ -452,22 +458,26 @@ export function createLocalImportSession(): LocalImportSession {
     return selected;
   }
 
-  async function inspectSelected(ids: string[]): Promise<LocalReimportChange[]> {
-    const selected = selectedRecords(ids).filter(
-      (record) => record.candidate.origin.kind !== "agent",
-    );
-    if (selected.length === 0) return [];
+  async function inspectSelected(ids: string[]): Promise<LocalImportInspection> {
+    const records = selectedRecords(ids);
+    const selected = records.filter((record) => record.recordSource !== null);
+    const result: LocalImportInspection = {
+      changes: [],
+      skillIds: [],
+      takeoverRoots: records.flatMap((record) => record.takeover === null ? [] : [record.takeover.agentRoot]),
+    };
+    if (selected.length === 0) return result;
     const installed = await api.storeSkills();
     const dataDir = appDataDirectory();
-    const changes: LocalReimportChange[] = [];
     for (const record of selected) {
       const skill = localSourceSkill(record.recordSource, installed);
       if (skill === undefined) continue;
+      result.skillIds.push(skill.id);
       const root = skillRootPath(dataDir, skill.rootRelpath);
       const summary = await readSkillContentSummary(root);
       if (summary === null) continue;
       if (localStateFromBaseline(skill.baselineHash, summary.hash) === "modified") {
-        changes.push({
+        result.changes.push({
           candidate_id: record.candidate.id,
           display_name: skill.displayName,
           skillId: skill.id,
@@ -475,7 +485,7 @@ export function createLocalImportSession(): LocalImportSession {
         });
       }
     }
-    return changes;
+    return result;
   }
 
   async function importSelected(

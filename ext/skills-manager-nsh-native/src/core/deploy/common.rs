@@ -39,7 +39,7 @@ pub struct DeploymentOutcome {
     pub warning_path: Option<String>,
 }
 
-/// What a marker inspection found for one Agent.
+/// What a marker inspection found for one Deploy Target.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsObject)]
 pub struct PendingInspection {
     pub paused: bool,

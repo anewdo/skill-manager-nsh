@@ -82,8 +82,6 @@ function agent(skillsPath = ROOT): AgentSummary {
     skills_path: skillsPath,
     project_skills_relative: ".claude/skills",
     path_exists: true,
-    deploy_paused: false,
-    deploy_notes: [],
   };
 }
 
@@ -173,7 +171,6 @@ test("builds drawer candidates from library, records and inspected paths", () =>
 
   const drawer = buildDeploymentDrawer({
     agent: agent(),
-    pending: { paused: true, notes: [finalPath("demo")] },
     records: [
       record("one", "one", "link"),
       record("two", "two", "copy"),
@@ -209,8 +206,6 @@ test("builds drawer candidates from library, records and inspected paths", () =>
 
   expect(drawer.agent_key).toBe("test_agent");
   expect(drawer.root_path).toBe(ROOT);
-  expect(drawer.paused).toBe(true);
-  expect(drawer.notes).toEqual([finalPath("demo")]);
   expect(drawer.candidates).toEqual([
     { skill_id: "one", display_name: "alpha deployed link", state: "deployed", mode: "link" },
     { skill_id: "two", display_name: "beta deployed copy", state: "deployed", mode: "copy" },

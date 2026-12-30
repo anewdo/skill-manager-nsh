@@ -20,7 +20,7 @@ pub(super) use crate::core::store::Store;
 pub(super) fn setup() -> (TempDir, CentralRepo, Arc<Store>) {
     let temp = TempDir::new();
     let repo = CentralRepo::new(temp.path().join("repo"));
-    let store = Arc::new(Store::open(&repo).unwrap());
+    let store = Arc::new(Store::open_with_home(&repo, &temp.path().join("home")).unwrap());
     (temp, repo, store)
 }
 

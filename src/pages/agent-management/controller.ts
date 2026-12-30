@@ -1,4 +1,4 @@
-import { signal } from "nsh";
+import { computed, signal } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
@@ -47,6 +47,11 @@ export function createAgentManagementController(store: AppStore) {
   const deleteError = signal<string | null>(null);
   const deleting = signal(false);
   const refreshing = signal(false);
+  const isBusy = (key: string) => store.agentDeploymentPending().has(key);
+  const deletingBusy = computed(() => {
+    const target = deleteTarget();
+    return target !== null && isBusy(target.key);
+  });
 
   const cardDrag = createCardDrag({
     agents: () => store.agents(),
@@ -71,7 +76,7 @@ export function createAgentManagementController(store: AppStore) {
   }
 
   function startEdit(agent: AgentSummary, field: AgentEditField): void {
-    if (!agent.is_custom || saving()) {
+    if (!agent.is_custom || saving() || isBusy(agent.key)) {
       return;
     }
     editing.set({ key: agent.key, field });
@@ -111,7 +116,7 @@ export function createAgentManagementController(store: AppStore) {
 
   async function saveEdit(): Promise<void> {
     const current = editing();
-    if (current === null || saving()) {
+    if (current === null || saving() || isBusy(current.key)) {
       return;
     }
     const agent = store.agents().find((item) => item.key === current.key);
@@ -239,7 +244,7 @@ export function createAgentManagementController(store: AppStore) {
   }
 
   function requestDelete(agent: AgentSummary): void {
-    if (!agent.is_custom) {
+    if (!agent.is_custom || isBusy(agent.key)) {
       return;
     }
     deleteError.set(null);
@@ -255,7 +260,7 @@ export function createAgentManagementController(store: AppStore) {
 
   async function confirmDelete(): Promise<void> {
     const target = deleteTarget();
-    if (target === null || deleting()) {
+    if (target === null || deleting() || isBusy(target.key)) {
       return;
     }
     deleting.set(true);
@@ -273,6 +278,8 @@ export function createAgentManagementController(store: AppStore) {
   }
 
   return {
+    isBusy,
+    deletingBusy,
     pathLabel,
     refreshing,
     refresh,

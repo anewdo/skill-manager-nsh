@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -6,6 +7,7 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
+use super::agents::{paths, registry};
 use super::central_repo::CentralRepo;
 use super::error::{AppError, ErrorCode, Result};
 use super::migrations;
@@ -17,6 +19,11 @@ use super::model::{
 use super::sources::github::common::GitVerification;
 
 const SETTINGS_KEY: &str = "app";
+const PENDING_SELECT: &str = "
+    SELECT id, operation, agent_key, target_id, skill_id, dir_name, mode,
+           final_path, backup_path, recovery_failed, created_at
+    FROM pending_deployments
+";
 const SKILL_SELECT: &str = "
     SELECT id, display_name, root_relpath, root_key,
            source_type, source_key, source_json, installed_revision, remote_revision,
@@ -28,6 +35,7 @@ const SKILL_SELECT: &str = "
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
+    home: PathBuf,
 }
 
 /// One update check outcome and the lineage it is allowed to overwrite.
@@ -44,18 +52,22 @@ pub struct UpdateCheckRecord<'a> {
 
 impl Store {
     pub fn open(repo: &CentralRepo) -> Result<Self> {
+        Self::open_with_home(repo, &paths::home_directory()?)
+    }
+
+    pub(crate) fn open_with_home(repo: &CentralRepo, home: &Path) -> Result<Self> {
         repo.ensure()?;
-        Self::open_database(repo.database_path())
+        Self::from_connection(Connection::open(repo.database_path())?, home.to_path_buf())
     }
 
     pub fn open_database(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path)?;
-        Self::from_connection(conn)
+        Self::from_connection(conn, paths::home_directory()?)
     }
 
     #[cfg(test)]
     pub(crate) fn in_memory() -> Result<Self> {
-        Self::from_connection(Connection::open_in_memory()?)
+        Self::from_connection(Connection::open_in_memory()?, paths::home_directory()?)
     }
 
     #[cfg(test)]
@@ -64,12 +76,13 @@ impl Store {
         Ok(())
     }
 
-    fn from_connection(conn: Connection) -> Result<Self> {
+    fn from_connection(conn: Connection, home: PathBuf) -> Result<Self> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
         migrations::run_migrations(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            home,
         })
     }
 
@@ -376,7 +389,7 @@ impl Store {
         Ok(record)
     }
 
-    /// Saves a custom Agent, its global Target and their association at once.
+    /// Saves a custom Agent and ensures its global Target exists.
     pub fn insert_agent(&self, record: &AgentRecord) -> Result<()> {
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
@@ -394,7 +407,6 @@ impl Store {
         )?;
         attach_target(
             &transaction,
-            &record.key,
             Path::new(&record.global_skills_path),
             DeployScope::Global,
             None,
@@ -403,9 +415,8 @@ impl Store {
         Ok(())
     }
 
-    /// Saves one custom Agent; a moved global directory gets a new Target
-    /// association, and the Target it leaves is dropped when nothing uses it.
-    pub fn update_agent(&self, record: &AgentRecord, previous_global_path: &str) -> Result<()> {
+    /// Saves one custom Agent and ensures its current global Target exists.
+    pub fn update_agent(&self, record: &AgentRecord) -> Result<()> {
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
         let affected = transaction.execute(
@@ -424,31 +435,17 @@ impl Store {
         if affected == 0 {
             return Err(agent_not_found());
         }
-        let previous_key = crate::core::agents::paths::path_key(Path::new(previous_global_path));
-        if previous_key
-            != crate::core::agents::paths::path_key(Path::new(&record.global_skills_path))
-        {
-            transaction.execute(
-                "DELETE FROM target_agents
-                 WHERE agent_key = ?1 AND target_id IN (
-                    SELECT id FROM deploy_targets WHERE scope = 'global' AND root_key = ?2
-                 )",
-                params![record.key, previous_key],
-            )?;
-            attach_target(
-                &transaction,
-                &record.key,
-                Path::new(&record.global_skills_path),
-                DeployScope::Global,
-                None,
-            )?;
-            delete_orphan_targets(&transaction)?;
-        }
+        attach_target(
+            &transaction,
+            Path::new(&record.global_skills_path),
+            DeployScope::Global,
+            None,
+        )?;
         transaction.commit()?;
         Ok(())
     }
 
-    /// Removes a custom Agent with its Target associations and orphan Targets.
+    /// Removes a custom Agent; the caller releases its former Targets.
     pub fn delete_agent(&self, key: &str) -> Result<()> {
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
@@ -456,8 +453,6 @@ impl Store {
         if affected == 0 {
             return Err(agent_not_found());
         }
-        transaction.execute("DELETE FROM target_agents WHERE agent_key = ?1", [key])?;
-        delete_orphan_targets(&transaction)?;
         transaction.commit()?;
         Ok(())
     }
@@ -627,20 +622,22 @@ impl Store {
     }
 
     pub fn global_target_for_agent(&self, agent_key: &str) -> Result<Option<DeployTargetRecord>> {
-        let conn = self.conn()?;
-        let target = conn
-            .query_row(
-                "SELECT t.id, t.scope, t.root_path, t.root_key, t.project_path
-                 FROM deploy_targets t
-                 JOIN target_agents ta ON ta.target_id = t.id
-                 WHERE ta.agent_key = ?1 AND t.scope = 'global'
-                 ORDER BY t.id
-                 LIMIT 1",
-                [agent_key],
-                map_target,
-            )
-            .optional()?;
-        Ok(target)
+        let Some(agent) = self
+            .configured_agents()?
+            .into_iter()
+            .find(|agent| agent.key == agent_key)
+        else {
+            return Ok(None);
+        };
+        self.target_for_root(Path::new(&agent.global_skills_path))
+            .map(|target| target.filter(|target| target.scope == DeployScope::Global))
+    }
+
+    pub fn target_for_root(&self, root: &Path) -> Result<Option<DeployTargetRecord>> {
+        Ok(self.conn()?.query_row(
+            "SELECT id, scope, root_path, root_key, project_path FROM deploy_targets WHERE root_key = ?1",
+            [paths::path_key(root)], map_target,
+        ).optional()?)
     }
 
     pub fn deploy_targets(&self) -> Result<Vec<DeployTargetRecord>> {
@@ -668,13 +665,30 @@ impl Store {
     }
 
     pub fn target_agents(&self, target_id: &str) -> Result<Vec<String>> {
-        let conn = self.conn()?;
-        let mut statement = conn.prepare(
-            "SELECT agent_key FROM target_agents WHERE target_id = ?1 ORDER BY agent_key",
-        )?;
-        let agents = statement
-            .query_map([target_id], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let Some(target) = self.deploy_target(target_id)? else {
+            return Ok(Vec::new());
+        };
+        let mut keys = self
+            .configured_agents()?
+            .into_iter()
+            .filter(|agent| agent_uses_target(agent, &target, &self.home))
+            .map(|agent| agent.key)
+            .collect::<Vec<_>>();
+        keys.sort();
+        Ok(keys)
+    }
+
+    fn configured_agents(&self) -> Result<Vec<AgentRecord>> {
+        let mut agents = registry::FIRST_BATCH
+            .iter()
+            .map(|adapter| AgentRecord {
+                key: adapter.key.to_owned(),
+                display_name: adapter.display_name.to_owned(),
+                global_skills_path: paths::display(&registry::skills_path(adapter, &self.home)),
+                project_skills_path: Some(adapter.project_skills_dir.to_owned()),
+            })
+            .collect::<Vec<_>>();
+        agents.extend(self.agent_records()?);
         Ok(agents)
     }
 
@@ -682,77 +696,58 @@ impl Store {
     pub fn deployments_for_root(&self, root: &Path) -> Result<Vec<AgentDeploymentRecord>> {
         let conn = self.conn()?;
         let mut statement = conn.prepare(
-            "SELECT d.skill_id, d.dir_name, d.dir_key, d.mode, t.root_path
+            "SELECT d.skill_id, d.dir_name, d.dir_key, d.mode
              FROM deployments d
-             JOIN deploy_targets t ON t.id = d.target_id",
+             JOIN deploy_targets t ON t.id = d.target_id
+             WHERE t.root_key = ?1
+             ORDER BY d.dir_key",
         )?;
         let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                ))
+            .query_map([paths::path_key(root)], |row| {
+                let mode: String = row.get(3)?;
+                Ok(AgentDeploymentRecord {
+                    skill_id: row.get(0)?,
+                    dir_name: row.get(1)?,
+                    dir_key: row.get(2)?,
+                    mode: DeployMode::parse(&mode)
+                        .map_err(|error| invalid_text_column(3, error))?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut deployments = Vec::new();
-        for (skill_id, dir_name, dir_key, mode, root_path) in rows {
-            if super::agents::paths::same_path(Path::new(&root_path), root) {
-                deployments.push(AgentDeploymentRecord {
-                    skill_id,
-                    dir_name,
-                    dir_key,
-                    mode: DeployMode::parse(&mode)?,
-                });
-            }
-        }
-        Ok(deployments)
+        Ok(rows)
     }
 
-    /// The Target for one real Skills directory, associated with the Agent.
-    ///
-    /// Creating the row is the first deployment's responsibility; detection and scanning
-    /// never reach this. It runs in the deployment's own transaction so a
-    /// failure leaves neither the Target nor its association behind.
+    /// Finds or creates the Target for one real Skills directory.
     pub fn ensure_target(
         &self,
-        agent_key: &str,
         root_path: &Path,
         scope: DeployScope,
         project_root: Option<&str>,
     ) -> Result<DeployTargetRecord> {
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
-        let target = attach_target(&transaction, agent_key, root_path, scope, project_root)?;
+        let target = attach_target(&transaction, root_path, scope, project_root)?;
         transaction.commit()?;
         Ok(target)
     }
 
-    /// Every project Target an Agent is associated with, in id order.
+    /// Every project Target matching the Agent's current paths, in id order.
     pub fn project_targets_for_agent(&self, agent_key: &str) -> Result<Vec<DeployTargetRecord>> {
-        let conn = self.conn()?;
-        let mut statement = conn.prepare(
-            "SELECT t.id, t.scope, t.root_path, t.root_key, t.project_path
-             FROM deploy_targets t
-             JOIN target_agents ta ON ta.target_id = t.id
-             WHERE ta.agent_key = ?1 AND t.scope = 'project'
-             ORDER BY t.id",
-        )?;
-        let targets = statement
-            .query_map([agent_key], map_target)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(targets)
-    }
-
-    /// Stops associating one Agent with a Target.
-    pub fn unlink_target_agent(&self, agent_key: &str, target_id: &str) -> Result<()> {
-        self.conn()?.execute(
-            "DELETE FROM target_agents WHERE target_id = ?1 AND agent_key = ?2",
-            params![target_id, agent_key],
-        )?;
-        Ok(())
+        let Some(agent) = self
+            .configured_agents()?
+            .into_iter()
+            .find(|agent| agent.key == agent_key)
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .deploy_targets()?
+            .into_iter()
+            .filter(|target| {
+                target.scope == DeployScope::Project
+                    && agent_uses_target(&agent, target, &self.home)
+            })
+            .collect())
     }
 
     pub fn deployment_records_for_target(&self, target_id: &str) -> Result<Vec<DeploymentRecord>> {
@@ -820,17 +815,29 @@ impl Store {
 
     /// Which Agents each Skill is recorded as deployed to, ordered by key.
     pub fn deployment_summary(&self) -> Result<Vec<(String, String)>> {
+        let agents = self.configured_agents()?;
         let conn = self.conn()?;
         let mut statement = conn.prepare(
-            "SELECT d.skill_id, ta.agent_key
+            "SELECT t.id, t.scope, t.root_path, t.root_key, t.project_path, d.skill_id
              FROM deployments d
-             JOIN target_agents ta ON ta.target_id = d.target_id
-             ORDER BY d.skill_id, ta.agent_key",
+             JOIN deploy_targets t ON t.id = d.target_id",
         )?;
-        let rows = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        let deployments =
+            statement.query_map([], |row| Ok((map_target(row)?, row.get::<_, String>(5)?)))?;
+        let mut members = HashMap::new();
+        let mut rows = BTreeSet::new();
+        for deployment in deployments {
+            let (target, skill_id) = deployment?;
+            let keys = members.entry(target.id.clone()).or_insert_with(|| {
+                agents
+                    .iter()
+                    .filter(|agent| agent_uses_target(agent, &target, &self.home))
+                    .map(|agent| agent.key.as_str())
+                    .collect::<Vec<_>>()
+            });
+            rows.extend(keys.iter().map(|key| (skill_id.clone(), (*key).to_owned())));
+        }
+        Ok(rows.into_iter().collect())
     }
 
     /// Records one deployment and clears its pending marker.
@@ -928,25 +935,19 @@ impl Store {
         Ok(())
     }
 
-    /// Drops a Target no Agent is linked to, along with its deployments and Presets.
+    /// Drops a Target no Agent uses, along with its deployments and Presets.
     pub fn forget_target(&self, target_id: &str) -> Result<()> {
+        if !self.target_agents(target_id)?.is_empty() {
+            return Ok(());
+        }
         let conn = self.conn()?;
         let transaction = conn.unchecked_transaction()?;
         transaction.execute(
-            "DELETE FROM target_presets WHERE target_id = ?1
-             AND NOT EXISTS (SELECT 1 FROM target_agents WHERE target_id = ?1)",
+            "DELETE FROM target_presets WHERE target_id = ?1",
             [target_id],
         )?;
-        transaction.execute(
-            "DELETE FROM deployments WHERE target_id = ?1
-             AND NOT EXISTS (SELECT 1 FROM target_agents WHERE target_id = ?1)",
-            [target_id],
-        )?;
-        transaction.execute(
-            "DELETE FROM deploy_targets WHERE id = ?1
-             AND NOT EXISTS (SELECT 1 FROM target_agents WHERE target_id = ?1)",
-            [target_id],
-        )?;
+        transaction.execute("DELETE FROM deployments WHERE target_id = ?1", [target_id])?;
+        transaction.execute("DELETE FROM deploy_targets WHERE id = ?1", [target_id])?;
         transaction.commit()?;
         Ok(())
     }
@@ -994,71 +995,21 @@ impl Store {
         &self,
         target_id: &str,
     ) -> Result<Vec<PendingDeployment>> {
-        Ok(self
-            .pending_deployments(None)?
-            .into_iter()
-            .filter(|marker| marker.target_id == target_id)
-            .collect())
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(&format!("{PENDING_SELECT} WHERE target_id = ?1"))?;
+        Ok(statement
+            .query_map([target_id], map_pending)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Every marker, or the ones left for one Agent.
-    pub fn pending_deployments(&self, agent_key: Option<&str>) -> Result<Vec<PendingDeployment>> {
+    /// Every unfinished deployment marker.
+    pub fn pending_deployments(&self) -> Result<Vec<PendingDeployment>> {
         let conn = self.conn()?;
-        let mut statement = conn.prepare(
-            "SELECT id, operation, agent_key, target_id, skill_id, dir_name, mode,
-                    final_path, backup_path, recovery_failed, created_at
-             FROM pending_deployments",
-        )?;
+        let mut statement = conn.prepare(PENDING_SELECT)?;
         let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, String>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                    row.get::<_, i64>(9)?,
-                    row.get::<_, i64>(10)?,
-                ))
-            })?
+            .query_map([], map_pending)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut pending = Vec::new();
-        for (
-            id,
-            operation,
-            key,
-            target_id,
-            skill_id,
-            dir_name,
-            mode,
-            final_path,
-            backup,
-            recovery_failed,
-            created,
-        ) in rows
-        {
-            if agent_key.is_some_and(|wanted| wanted != key) {
-                continue;
-            }
-            pending.push(PendingDeployment {
-                id,
-                operation: PendingOperation::parse(&operation)?,
-                agent_key: key,
-                target_id,
-                skill_id,
-                dir_name,
-                mode: DeployMode::parse(&mode)?,
-                final_path,
-                backup_path: backup,
-                recovery_failed: recovery_failed != 0,
-                created_at: created,
-            });
-        }
-        Ok(pending)
+        Ok(rows)
     }
 }
 
@@ -1151,10 +1102,62 @@ fn map_target(row: &Row<'_>) -> rusqlite::Result<DeployTargetRecord> {
     })
 }
 
-/// Finds or creates a Target and links it to the Agent.
+fn map_pending(row: &Row<'_>) -> rusqlite::Result<PendingDeployment> {
+    let operation: String = row.get(1)?;
+    let mode: String = row.get(6)?;
+    Ok(PendingDeployment {
+        id: row.get(0)?,
+        operation: PendingOperation::parse(&operation)
+            .map_err(|error| invalid_text_column(1, error))?,
+        agent_key: row.get(2)?,
+        target_id: row.get(3)?,
+        skill_id: row.get(4)?,
+        dir_name: row.get(5)?,
+        mode: DeployMode::parse(&mode).map_err(|error| invalid_text_column(6, error))?,
+        final_path: row.get(7)?,
+        backup_path: row.get(8)?,
+        recovery_failed: row.get::<_, i64>(9)? != 0,
+        created_at: row.get(10)?,
+    })
+}
+
+pub(crate) fn ensure_target_scope(target: &DeployTargetRecord, scope: DeployScope) -> Result<()> {
+    if target.scope == scope {
+        return Ok(());
+    }
+    Err(AppError::new(
+        ErrorCode::Conflict,
+        "the directory is already used by a target in another scope",
+    )
+    .with_details(serde_json::json!({
+        "field": if scope == DeployScope::Project { "project_root" } else { "global" },
+        "reason": "scope_mismatch",
+        "scope": target.scope.as_str(),
+    })))
+}
+
+fn agent_uses_target(agent: &AgentRecord, target: &DeployTargetRecord, home: &Path) -> bool {
+    let global = Path::new(&agent.global_skills_path);
+    let root = match target.scope {
+        DeployScope::Global => global.to_path_buf(),
+        DeployScope::Project => {
+            let Some(project) = target.project_root.as_deref() else {
+                return false;
+            };
+            let Ok(relative) =
+                paths::project_skills_relative(global, agent.project_skills_path.as_deref(), home)
+            else {
+                return false;
+            };
+            paths::project_skills_root(Path::new(project), &relative)
+        }
+    };
+    paths::path_key(&root) == target.root_key
+}
+
+/// Finds or creates a Target for one directory.
 fn attach_target(
     conn: &Connection,
-    agent_key: &str,
     root_path: &Path,
     scope: DeployScope,
     project_root: Option<&str>,
@@ -1171,17 +1174,7 @@ fn attach_target(
         .optional()?;
     let target = match target {
         Some(target) => {
-            if target.scope != scope {
-                return Err(AppError::new(
-                    ErrorCode::Conflict,
-                    "the directory is already used by a target in another scope",
-                )
-                .with_details(serde_json::json!({
-                    "field": if scope == DeployScope::Project { "project_root" } else { "global" },
-                    "reason": "scope_mismatch",
-                    "scope": target.scope.as_str(),
-                })));
-            }
+            ensure_target_scope(&target, scope)?;
             target
         }
         None => {
@@ -1207,22 +1200,7 @@ fn attach_target(
             target
         }
     };
-    conn.execute(
-        "INSERT OR IGNORE INTO target_agents (target_id, agent_key) VALUES (?1, ?2)",
-        params![target.id, agent_key],
-    )?;
     Ok(target)
-}
-
-/// Drops Targets that no Agent uses and no Deployment refers to.
-fn delete_orphan_targets(conn: &Connection) -> Result<()> {
-    conn.execute(
-        "DELETE FROM deploy_targets
-         WHERE id NOT IN (SELECT target_id FROM target_agents)
-           AND id NOT IN (SELECT target_id FROM deployments)",
-        [],
-    )?;
-    Ok(())
 }
 
 fn query_column(conn: &Connection, sql: &str, value: &str) -> Result<Vec<String>> {

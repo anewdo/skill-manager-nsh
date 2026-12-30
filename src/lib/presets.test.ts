@@ -56,11 +56,10 @@ function enabledTarget(
 }
 
 function target(
-  agentKey: string,
   rootPath: string,
   scope: DeployScope = "global",
 ): PresetTargetRef {
-  return { agentKey, scope, rootKey: pathKey(rootPath) };
+  return { scope, rootKey: pathKey(rootPath) };
 }
 
 test("members follow the Preset order and skip Skills gone from the library", () => {
@@ -86,18 +85,16 @@ test("search matches names, paths and descriptions", () => {
   expect(filterPresetSkills(skills, "")).toHaveLength(2);
 });
 
-test("an enabled Target turns the Preset on for each of its Agents in that scope and root", () => {
+test("an enabled Target matches its scope and root independently of its members", () => {
   const shared = preset({
     enabledTargets: [enabledTarget("global", "/home/skills", "claude", "codex")],
   });
-  expect(isPresetEnabledForTarget(shared, target("claude", "/home/skills"))).toBe(true);
-  expect(isPresetEnabledForTarget(shared, target("codex", "/home/skills"))).toBe(true);
-  expect(isPresetEnabledForTarget(shared, target("other", "/home/skills"))).toBe(false);
-  expect(isPresetEnabledForTarget(shared, target("claude", "/elsewhere/skills"))).toBe(false);
+  expect(isPresetEnabledForTarget(shared, target("/home/skills"))).toBe(true);
+  expect(isPresetEnabledForTarget(shared, target("/elsewhere/skills"))).toBe(false);
   expect(
-    isPresetEnabledForTarget(shared, target("claude", "/work/app/.claude/skills", "project")),
+    isPresetEnabledForTarget(shared, target("/work/app/.claude/skills", "project")),
   ).toBe(false);
-  expect(isPresetEnabledForTarget(preset(), target("claude", "/home/skills"))).toBe(false);
+  expect(isPresetEnabledForTarget(preset(), target("/home/skills"))).toBe(false);
 
   const project = preset({
     enabledTargets: [
@@ -107,11 +104,11 @@ test("an enabled Target turns the Preset on for each of its Agents in that scope
   expect(
     isPresetEnabledForTarget(
       project,
-      target("claude", "/work/app/.claude/skills", "project"),
+      target("/work/app/.claude/skills", "project"),
     ),
   ).toBe(true);
   expect(
-    isPresetEnabledForTarget(project, target("claude", "/home/skills", "global")),
+    isPresetEnabledForTarget(project, target("/work/app/.claude/skills", "global")),
   ).toBe(false);
 });
 
@@ -130,16 +127,16 @@ test("coverage names the enabled Presets containing one Skill for the current Ta
     }),
     preset({ id: "p3", name: "Off" }),
   ];
-  expect(presetCoverage(presets, target("claude", "/home/skills"), "one")).toEqual([
+  expect(presetCoverage(presets, target("/home/skills"), "one")).toEqual([
     "Daily",
     "Work",
   ]);
-  expect(presetCoverage(presets, target("claude", "/home/skills"), "two")).toEqual(["Daily"]);
-  expect(presetCoverage(presets, target("claude", "/home/skills"), "three")).toEqual([]);
+  expect(presetCoverage(presets, target("/home/skills"), "two")).toEqual(["Daily"]);
+  expect(presetCoverage(presets, target("/home/skills"), "three")).toEqual([]);
   expect(
     presetCoverage(
       presets,
-      target("claude", "/work/app/.claude/skills", "project"),
+      target("/work/app/.claude/skills", "project"),
       "one",
     ),
   ).toEqual([]);

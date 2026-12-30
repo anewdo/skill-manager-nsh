@@ -108,6 +108,8 @@ export interface OperationSnapshot {
   state: OperationState;
   cancel_requested: boolean;
   label?: OperationLabel;
+  /** 任务可能写入的部署目录所包含的 Agent，覆盖排队到终态。 */
+  readonly deploymentAgentKeys?: readonly string[];
   progress: OperationProgress | null;
   result: unknown;
   error: AppError | null;
@@ -313,10 +315,6 @@ export interface AgentSummary {
   /** The project Skills directory its deployments resolve to; null when none can be derived. */
   project_skills_relative: string | null;
   path_exists: boolean;
-  /** An unfinished deployment left a site the app cannot judge. */
-  deploy_paused: boolean;
-  /** What those unfinished deployments left, for the Agent's page. */
-  deploy_notes: string[];
 }
 
 export type AgentEntryKind =
@@ -399,9 +397,6 @@ export interface DeploymentCandidate {
 export interface DeploymentDrawer {
   agent_key: string;
   root_path: string;
-  /** The Agent keeps a leftover site the app cannot judge; writes stay closed. */
-  paused: boolean;
-  notes: string[];
   candidates: DeploymentCandidate[];
 }
 
