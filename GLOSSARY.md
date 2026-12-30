@@ -25,7 +25,7 @@ _Avoid_: Scoped Name、owner 简写、Installation Lineage
 _Avoid_: 重命名远端 Skill、重新安装、修改 frontmatter
 
 **Skill Source**:
-Skill 的规范化远端出处；同一来源中的同一 Skill 具有稳定身份。不同托管平台、仓库、分支或 Tag、Skill 目录表示不同来源，默认分支的简写与显式地址表示同一来源。
+Skill 的规范化远端出处。同仓库、同 Skill 目录下，省略分支与显式指向导入时的默认分支属于同一来源，后续更新跟随仓库默认分支。其他分支、Tag、托管平台、仓库或 Skill 目录分别独立。
 _Avoid_: 下载地址、安装目录
 
 **Installed Skill**:
@@ -45,11 +45,11 @@ _Avoid_: 同名 Skill、Installation Lineage、相似 Skill
 _Avoid_: Agent 目录、云端备份
 
 **Content Baseline**:
-Installed Skill 上次成功安装或更新时所对应的内容状态，用于识别此后的本地变化。
+Installed Skill 上次成功安装或更新时的内容状态。新版判定包含资源内容，识别本地修改时使用下述轻量检查。
 _Avoid_: 当前文件哈希、远端版本号
 
 **Local Modification**:
-Installed Skill 的当前内容相对 Content Baseline 发生的任何增加、删除或修改。
+Installed Skill 相对 Content Baseline 检出的本地变化。文档、脚本、配置及未知类型核对内容，指定图片和音视频资源只核对相对路径和字节数。这样能减少大量小文件的读取，同路径同大小的资源替换不会触发修改保护。
 _Avoid_: 更新、未提交更改
 
 **Update**:
@@ -77,7 +77,7 @@ _Avoid_: Agent、同步目标
 _Avoid_: 同步、安装
 
 **Deployment Baseline**:
-一份复制 Deployment 上次成功部署时的完整目录内容状态，用于识别副本此后的文件增删、目录变化和内容修改。
+一份复制 Deployment 上次成功部署时的目录状态，用于撤回、删除或刷新前识别副本变化。资源文件沿用 Local Modification 的轻量检查，其余文件按原始内容核对，目录变化也计入。
 _Avoid_: Content Baseline、当前源内容
 
 **Preset Activation**:
