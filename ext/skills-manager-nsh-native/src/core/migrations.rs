@@ -159,7 +159,6 @@ fn create_schema(conn: &Connection) -> Result<()> {
             dir_name TEXT NOT NULL,
             mode TEXT NOT NULL CHECK (mode IN ('link', 'copy')),
             final_path TEXT NOT NULL,
-            staging_path TEXT,
             backup_path TEXT,
             recovery_failed INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL

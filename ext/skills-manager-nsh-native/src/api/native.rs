@@ -16,7 +16,7 @@ use crate::core::tasks;
 
 pub(crate) struct AppState {
     pub(crate) repo: CentralRepo,
-    pub(crate) store: Arc<Store>,
+    pub(crate) store: Store,
 }
 
 static APP_STATE: OnceLock<Result<Arc<AppState>>> = OnceLock::new();
@@ -43,7 +43,7 @@ impl AppNative {
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<DeploymentOutcome, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             let home = paths::home_directory()?;
             deploy_service::set(
                 &state.store,
@@ -71,10 +71,7 @@ pub(crate) fn app_state() -> Result<Arc<AppState>> {
             if let Err(error) = repo.sweep_staging_orphans() {
                 log::warn!("failed to sweep staging orphans: {error}");
             }
-            Ok(Arc::new(AppState {
-                repo,
-                store: Arc::new(store),
-            }))
+            Ok(Arc::new(AppState { repo, store }))
         })
         .clone()
 }
@@ -90,9 +87,24 @@ struct WorkerChannel<T> {
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Runs one native primitive call for an operation task on the shared blocking
-/// pool, relaying its progress events to the callback on the engine thread.
-pub(crate) async fn run_blocking_with_progress<T>(
+/// Runs a short read-only primitive on the tokio blocking pool without a task
+/// token or event channel.
+pub(crate) async fn run_short_blocking<T>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> std::result::Result<T, JsError>
+where
+    T: Send + 'static,
+{
+    capture_app_dirs().map_err(js_error)?;
+    blocking(work)
+        .await
+        .map_err(|error| js_error(AppError::internal(format!("blocking task failed: {error}"))))?
+        .map_err(js_error)
+}
+
+/// Runs a cancellable long task for an operation task on the tokio blocking
+/// pool, relaying its progress and lifecycle events to `on_event`.
+pub(crate) async fn run_task<T>(
     task_id: String,
     on_event: Callback<OperationEvent>,
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
@@ -100,27 +112,11 @@ pub(crate) async fn run_blocking_with_progress<T>(
 where
     T: Send + 'static,
 {
-    let channel = spawn_worker_thread(task_id, work).map_err(js_error)?;
+    let channel = spawn_task_worker(task_id, work).map_err(js_error)?;
     relay_worker_events(channel, on_event).await
 }
 
-/// Runs one native primitive call for an operation task on the shared blocking
-/// pool without emitting events.
-pub(crate) async fn run_blocking_silently<T>(
-    task_id: String,
-    work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
-) -> std::result::Result<T, JsError>
-where
-    T: Send + 'static,
-{
-    capture_app_dirs().map_err(js_error)?;
-    let token = tasks::token(&task_id).map_err(js_error)?;
-    let sink: OperationEventSink = Arc::new(|_| {});
-    let context = OperationContext::new(token, sink);
-    run_blocking(move || work(context)).await
-}
-
-fn spawn_worker_thread<T: Send + 'static>(
+fn spawn_task_worker<T: Send + 'static>(
     task_id: String,
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
 ) -> Result<WorkerChannel<T>> {
@@ -132,8 +128,8 @@ fn spawn_worker_thread<T: Send + 'static>(
         let _ = sink_sender.send(WorkerMessage::Event(event));
     });
     let context = OperationContext::new(token, sink);
-    // Runs on nsh's shared tokio blocking pool; the join handle is not
-    // awaited because completion and events still travel through the channel.
+    // Dispatched onto nsh's tokio blocking pool; completion and events travel
+    // through the channel so no thread handle needs to be joined.
     drop(blocking(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(context)))
             .unwrap_or_else(|_| Err(AppError::internal("operation panicked")));
@@ -251,19 +247,6 @@ fn post_progress(
 
 fn post_event(callback: &Callback<OperationEvent>, event: &OperationEvent) {
     callback.post(event.clone());
-}
-
-pub(crate) async fn run_blocking<T>(
-    work: impl FnOnce() -> Result<T> + Send + 'static,
-) -> std::result::Result<T, JsError>
-where
-    T: Send + 'static,
-{
-    capture_app_dirs().map_err(js_error)?;
-    blocking(work)
-        .await
-        .map_err(|error| js_error(AppError::internal(format!("blocking task failed: {error}"))))?
-        .map_err(js_error)
 }
 
 pub(crate) fn js_error(error: AppError) -> JsError {

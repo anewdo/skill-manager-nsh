@@ -1,4 +1,3 @@
-use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -314,26 +313,6 @@ impl Store {
         )
         .optional()
         .map_err(Into::into)
-    }
-
-    pub fn skill_by_marketplace_entry(
-        &self,
-        repository: &str,
-        marketplace_skill_id: &str,
-    ) -> Result<Option<InstalledSkill>> {
-        self.conn()?
-            .query_row(
-                &format!(
-                    "{SKILL_SELECT} WHERE source_type = 'github'
-                AND json_extract(source_json, '$.repository') = ?1
-                AND json_extract(source_json, '$.marketplace_skill_id') = ?2
-                AND json_extract(source_json, '$.git_ref') IS NULL"
-                ),
-                params![repository, marketplace_skill_id],
-                map_skill,
-            )
-            .optional()
-            .map_err(Into::into)
     }
 
     pub fn list_skills(&self) -> Result<Vec<InstalledSkill>> {
@@ -699,29 +678,6 @@ impl Store {
         Ok(agents)
     }
 
-    /// Deployment directory keys grouped by their target root's normalized path key.
-    pub fn deployment_dir_keys_by_root(&self) -> Result<HashMap<String, HashSet<String>>> {
-        let conn = self.conn()?;
-        let mut statement = conn.prepare(
-            "SELECT d.dir_key, t.root_path
-             FROM deployments d
-             JOIN deploy_targets t ON t.id = d.target_id",
-        )?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut grouped: HashMap<String, HashSet<String>> = HashMap::new();
-        for (dir_key, root_path) in rows {
-            grouped
-                .entry(super::agents::paths::path_key(Path::new(&root_path)))
-                .or_default()
-                .insert(dir_key);
-        }
-        Ok(grouped)
-    }
-
     /// Deployments whose target is the given directory. Reading only.
     pub fn deployments_for_root(&self, root: &Path) -> Result<Vec<AgentDeploymentRecord>> {
         let conn = self.conn()?;
@@ -999,8 +955,8 @@ impl Store {
         self.conn()?.execute(
             "INSERT INTO pending_deployments
                 (id, operation, agent_key, target_id, skill_id, dir_name, mode,
-                 final_path, staging_path, backup_path, recovery_failed, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                 final_path, backup_path, recovery_failed, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 pending.id,
                 pending.operation.as_str(),
@@ -1010,7 +966,6 @@ impl Store {
                 pending.dir_name,
                 pending.mode.as_str(),
                 pending.final_path,
-                pending.staging_path,
                 pending.backup_path,
                 pending.recovery_failed as i64,
                 pending.created_at,
@@ -1051,7 +1006,7 @@ impl Store {
         let conn = self.conn()?;
         let mut statement = conn.prepare(
             "SELECT id, operation, agent_key, target_id, skill_id, dir_name, mode,
-                    final_path, staging_path, backup_path, recovery_failed, created_at
+                    final_path, backup_path, recovery_failed, created_at
              FROM pending_deployments",
         )?;
         let rows = statement
@@ -1066,9 +1021,8 @@ impl Store {
                     row.get::<_, String>(6)?,
                     row.get::<_, String>(7)?,
                     row.get::<_, Option<String>>(8)?,
-                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, i64>(9)?,
                     row.get::<_, i64>(10)?,
-                    row.get::<_, i64>(11)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1082,7 +1036,6 @@ impl Store {
             dir_name,
             mode,
             final_path,
-            staging,
             backup,
             recovery_failed,
             created,
@@ -1100,7 +1053,6 @@ impl Store {
                 dir_name,
                 mode: DeployMode::parse(&mode)?,
                 final_path,
-                staging_path: staging,
                 backup_path: backup,
                 recovery_failed: recovery_failed != 0,
                 created_at: created,

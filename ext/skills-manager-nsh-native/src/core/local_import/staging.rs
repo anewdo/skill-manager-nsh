@@ -20,29 +20,6 @@ pub(crate) fn stage_skill(
     expected: &SkillMetadata,
     context: &dyn DownloadObserver,
 ) -> Result<DownloadedSkill> {
-    stage_tree(staging_dir, source_root, expected, context, true, false)
-}
-
-/// Stages a Git snapshot checkout: the tree already came from Git objects and
-/// `source_baseline` is only consumed by local takeover, so skip the two full
-/// source directory hashes and report copy progress instead.
-pub(crate) fn stage_git_checkout(
-    staging_dir: &Path,
-    source_root: &Path,
-    expected: &SkillMetadata,
-    context: &dyn DownloadObserver,
-) -> Result<DownloadedSkill> {
-    stage_tree(staging_dir, source_root, expected, context, false, true)
-}
-
-fn stage_tree(
-    staging_dir: &Path,
-    source_root: &Path,
-    expected: &SkillMetadata,
-    context: &dyn DownloadObserver,
-    verify_source_baseline: bool,
-    report_progress: bool,
-) -> Result<DownloadedSkill> {
     check_ancestors(source_root)?;
     if !fs::symlink_metadata(source_root)?.is_dir() {
         return Err(AppError::unsafe_path(
@@ -57,22 +34,12 @@ fn stage_tree(
             "candidate contains the application's staging directory",
         ));
     }
-    let source_baseline = if verify_source_baseline {
-        Some(baseline::compute(source_root)?)
-    } else {
-        None
-    };
-    let total_entries = if report_progress {
-        Some(
-            WalkDir::new(source_root)
-                .follow_links(false)
-                .into_iter()
-                .filter_entry(include_entry)
-                .count() as u64,
-        )
-    } else {
-        None
-    };
+    let source_baseline = baseline::compute(source_root)?;
+    let total_entries = WalkDir::new(source_root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(include_entry)
+        .count() as u64;
     let temp = tempfile::Builder::new()
         .prefix("local-import-")
         .tempdir_in(staging_dir)?;
@@ -85,10 +52,10 @@ fn stage_tree(
     let mut remaining = MAX_SKILL_BYTES;
     for (count, entry) in walker.enumerate() {
         context.check_cancelled()?;
-        if report_progress && (count % 128 == 0 || total_entries == Some(count as u64 + 1)) {
+        if count % 128 == 0 || total_entries == count as u64 + 1 {
             context.report(DownloadProgress {
                 current: count as u64,
-                total: total_entries,
+                total: Some(total_entries),
                 bytes: None,
                 bytes_total: None,
                 detail: Some("staging files".to_string()),
@@ -146,24 +113,20 @@ fn stage_tree(
         )
         .with_details(serde_json::json!({ "path": source_root.display().to_string(), "rescanRequired": true })));
     }
-    if let Some(expected_baseline) = &source_baseline
-        && baseline::compute(source_root)? != expected_baseline.as_str()
-    {
+    if baseline::compute(source_root)? != source_baseline {
         return Err(AppError::new(
             ErrorCode::Conflict,
             "candidate files changed while staging; rescan and select again",
         )
         .with_details(serde_json::json!({ "path": source_root.display().to_string(), "rescanRequired": true })));
     }
-    if report_progress {
-        context.report(DownloadProgress {
-            current: total_entries.unwrap_or(0),
-            total: total_entries,
-            bytes: None,
-            bytes_total: None,
-            detail: Some("staging files".to_string()),
-        })?;
-    }
+    context.report(DownloadProgress {
+        current: total_entries,
+        total: Some(total_entries),
+        bytes: None,
+        bytes_total: None,
+        detail: Some("staging files".to_string()),
+    })?;
     let base = temp.path().to_path_buf();
     let mut downloaded = DownloadedSkill::from_candidate(
         temp,
@@ -176,7 +139,7 @@ fn stage_tree(
         None,
         None,
     )?;
-    downloaded.source_baseline = source_baseline;
+    downloaded.source_baseline = Some(source_baseline);
     Ok(downloaded)
 }
 
@@ -204,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn git_checkout_staging_skips_source_baseline_and_reports_progress() {
+    fn local_staging_records_source_baseline_and_reports_progress() {
         let source = crate::core::test_support::TempDir::new();
         let staging = crate::core::test_support::TempDir::new();
         fs::create_dir_all(source.path().join("assets")).unwrap();
@@ -223,10 +186,9 @@ mod tests {
         let expected = crate::core::metadata::parse_skill_md(source.path()).unwrap();
         let observer = RecordingObserver::default();
 
-        let staged =
-            stage_git_checkout(staging.path(), source.path(), &expected, &observer).unwrap();
+        let staged = stage_skill(staging.path(), source.path(), &expected, &observer).unwrap();
 
-        assert!(staged.source_baseline.is_none());
+        assert!(staged.source_baseline.is_some());
         assert!(staged.skill_root.join("assets/a299.svg").is_file());
         assert!(source.path().join("assets/a299.svg").is_file());
         let reports = observer.reports.lock().unwrap();

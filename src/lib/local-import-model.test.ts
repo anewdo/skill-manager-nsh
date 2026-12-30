@@ -300,7 +300,7 @@ test("local commit lock keys include the installed skill source lock only on sou
   const unrelated = {
     ...installedSkillFixture(),
     id: "skill-other",
-    source: { ...folderSource, source_key: "folder:other" },
+    source: { ...folderSource, sourceKey: "folder:other" },
   };
   const installed = [matched, zipMatched, unrelated, installedSkillFixture()];
 

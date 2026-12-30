@@ -7,7 +7,7 @@ use crate::core::network::NetworkSettings;
 use crate::core::operations::test_context;
 use crate::core::sources::github::common::{GitIdentity, GitVerification};
 use crate::core::sources::github::input;
-use crate::core::sources::github::repository::prepare_download;
+use crate::core::sources::github::repository::download_into_staging;
 use crate::core::sources::github::snapshot::RepositorySnapshot;
 use crate::core::sources::github::updates::{resolve_target, skill_root};
 use crate::core::test_support::TempDir;
@@ -98,7 +98,7 @@ fn snapshot_identity_and_content_track_the_skill_tree() {
         .unwrap();
     assert_eq!(identity_one.reference, "refs/heads/main");
     assert_eq!(identity_one.revision, target.revision);
-    let downloaded_one = prepare_download(
+    let downloaded_one = download_into_staging(
         &snapshot,
         &root_one,
         &repo.staging_dir(),
@@ -112,7 +112,7 @@ fn snapshot_identity_and_content_track_the_skill_tree() {
         Some(target.revision.as_str())
     );
     let hash_one = content_hash(&downloaded_one.skill_root).unwrap();
-    let downloaded_two = prepare_download(
+    let downloaded_two = download_into_staging(
         &snapshot,
         &root_two,
         &repo.staging_dir(),
@@ -140,7 +140,7 @@ fn snapshot_identity_and_content_track_the_skill_tree() {
         .unwrap();
     assert_eq!(identity_one_after.tree, identity_one.tree);
     assert_eq!(identity_one_after.revision, revision_after_readme);
-    let downloaded_one_after = prepare_download(
+    let downloaded_one_after = download_into_staging(
         &snapshot_after_readme,
         &root_one,
         &repo.staging_dir(),
@@ -173,7 +173,7 @@ fn snapshot_identity_and_content_track_the_skill_tree() {
         .identity(&root_two, &network.proxy, &context)
         .unwrap();
     assert_ne!(identity_two_changed.tree, identity_two.tree);
-    let downloaded_two_changed = prepare_download(
+    let downloaded_two_changed = download_into_staging(
         &snapshot_changed,
         &root_two,
         &repo.staging_dir(),
@@ -247,7 +247,7 @@ fn staging_rejects_links_in_the_changed_tree() {
     );
 
     let before = staging_entries(&repo).len();
-    let error = prepare_download(
+    let error = download_into_staging(
         &snapshot,
         "skills/one",
         &repo.staging_dir(),

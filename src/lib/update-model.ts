@@ -8,7 +8,8 @@ import type {
 
 /** The verified content revision an update check resolved for one Skill. */
 export interface RemoteContent {
-  hash: string;
+  /** Normalized content hash, or null when a differing tree OID already proves a change. */
+  hash: string | null;
   revision: string | null;
   verification: GitVerification | null;
 }
@@ -118,7 +119,26 @@ export function downloadedRemoteContent(
   return { hash, revision, verification: null };
 }
 
+/**
+ * Reports a tree-OID change without staging and hashing every file. The stored
+ * verification is kept untouched because its contentHash still describes the old
+ * tree; applyUpdate re-downloads and records a fresh verification on commit.
+ */
+export function treeChangedRemoteContent(
+  verification: GitVerification,
+  revision: string,
+): RemoteContent {
+  return {
+    hash: null,
+    revision,
+    verification,
+  };
+}
+
 /** The update state a successful check records against the installed baseline. */
-export function updateStateFor(skill: InstalledSkill, remoteHash: string): UpdateState {
-  return skill.baselineHash === remoteHash ? "up_to_date" : "available";
+export function updateStateFor(
+  skill: InstalledSkill,
+  remoteHash: string | null,
+): UpdateState {
+  return remoteHash !== null && skill.baselineHash === remoteHash ? "up_to_date" : "available";
 }

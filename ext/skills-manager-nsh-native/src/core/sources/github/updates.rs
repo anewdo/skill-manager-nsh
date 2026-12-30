@@ -1,12 +1,14 @@
 use std::ffi::OsString;
 
+use super::common::GitIdentity;
 use super::process::run_git;
 use super::repository::resolve_skill_root;
 use super::snapshot::RepositorySnapshot;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{ProxySettings, SkillSource};
 use crate::core::network::{self, NetworkSettings};
-use crate::core::sources::common::DownloadObserver;
+use crate::core::skill_path::safe_relative_path;
+use crate::core::sources::common::{DownloadObserver, DownloadProgress};
 
 #[derive(Debug, Clone)]
 pub struct RemoteTarget {
@@ -78,6 +80,13 @@ pub fn skill_root(
     if let Some(root) = &source.subpath {
         return Ok(root.clone());
     }
+    observer.report(DownloadProgress {
+        current: 0,
+        total: None,
+        bytes: None,
+        bytes_total: None,
+        detail: Some("selecting skill".to_string()),
+    })?;
     resolve_skill_root(
         &snapshot.checkout,
         source
@@ -87,4 +96,37 @@ pub fn skill_root(
         proxy,
         observer,
     )
+}
+
+/// Resolves a snapshot Skill's root and tree identity. When a previously verified
+/// `known_root` is given, its tree OID is read directly with `ls-tree` (no blob
+/// reads, no candidate scan); `resolve_skill_root` only runs when that path is
+/// gone from the new revision.
+pub fn inspect_skill(
+    snapshot: &RepositorySnapshot,
+    source: &SkillSource,
+    known_root: Option<&str>,
+    proxy: &ProxySettings,
+    observer: &dyn DownloadObserver,
+) -> Result<(String, GitIdentity)> {
+    if let Some(root) = known_root
+        && (root.is_empty() || safe_relative_path(root).is_ok())
+    {
+        match snapshot.identity(root, proxy, observer) {
+            Ok(identity) => return Ok((root.to_string(), identity)),
+            Err(error) if is_missing_tree(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let root = skill_root(snapshot, source, proxy, observer)?;
+    let identity = snapshot.identity(&root, proxy, observer)?;
+    Ok((root, identity))
+}
+
+fn is_missing_tree(error: &AppError) -> bool {
+    error.code == ErrorCode::NotFound
+        && error
+            .details
+            .as_ref()
+            .is_some_and(|details| details["reason"] == "path_not_found")
 }

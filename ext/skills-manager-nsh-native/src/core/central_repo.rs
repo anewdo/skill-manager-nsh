@@ -4,15 +4,13 @@ use std::sync::OnceLock;
 
 use super::error::{AppError, Result};
 
-type AppDirs = (PathBuf, PathBuf);
+static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-static APP_DIRS: OnceLock<AppDirs> = OnceLock::new();
-
-/// Resolves the app's data and cache directories from NSH's engine context.
-/// Native calls that hand work to a blocking thread must call this on the
-/// engine thread first, since NSH's ambient directories are thread-local.
+/// Resolves the app's data directory from NSH's engine context. Native calls
+/// that hand work to a blocking thread must call this on the engine thread
+/// first, since NSH's ambient directories are thread-local.
 pub fn capture_app_dirs() -> Result<()> {
-    if APP_DIRS.get().is_some() {
+    if APP_DATA_DIR.get().is_some() {
         return Ok(());
     }
     // Hosts without a per-app directory (such as the headless test runner) keep
@@ -20,35 +18,28 @@ pub fn capture_app_dirs() -> Result<()> {
     let data_dir = nsh_core::data_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join(".skills-manager-nsh")))
         .ok_or_else(|| AppError::internal("cannot determine the app data directory"))?;
-    let cache_dir = nsh_core::cache_dir().unwrap_or_else(|| data_dir.join("cache"));
-    let _ = APP_DIRS.set((data_dir, cache_dir));
+    let _ = APP_DATA_DIR.set(data_dir);
     Ok(())
 }
 
 #[derive(Debug, Clone)]
 pub struct CentralRepo {
     root: PathBuf,
-    cache_root: PathBuf,
 }
 
 impl CentralRepo {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        let root = root.into();
-        let cache_root = root.join("cache");
-        Self { root, cache_root }
+        Self { root: root.into() }
     }
 
     pub fn default_location() -> Result<Self> {
         capture_app_dirs()?;
-        let Some((root, cache_root)) = APP_DIRS.get() else {
+        let Some(root) = APP_DATA_DIR.get() else {
             return Err(AppError::internal(
                 "cannot determine the app data directory",
             ));
         };
-        Ok(Self {
-            root: root.clone(),
-            cache_root: cache_root.clone(),
-        })
+        Ok(Self { root: root.clone() })
     }
 
     pub fn root(&self) -> &Path {
@@ -63,26 +54,12 @@ impl CentralRepo {
         self.root.join("skills")
     }
 
-    pub fn git_cache_dir(&self) -> PathBuf {
-        self.cache_root.join("git")
-    }
-
-    pub fn market_cache_dir(&self) -> PathBuf {
-        self.cache_root.join("market")
-    }
-
     pub fn staging_dir(&self) -> PathBuf {
         self.root.join("staging")
     }
 
     pub fn ensure(&self) -> Result<()> {
-        for path in [
-            self.root.clone(),
-            self.skills_root(),
-            self.git_cache_dir(),
-            self.market_cache_dir(),
-            self.staging_dir(),
-        ] {
+        for path in [self.root.clone(), self.skills_root(), self.staging_dir()] {
             fs::create_dir_all(path)?;
         }
         Ok(())
@@ -196,9 +173,8 @@ mod tests {
 
         assert!(repo.database_path().ends_with("skills-manager.db"));
         assert!(repo.skills_root().is_dir());
-        assert!(repo.git_cache_dir().is_dir());
-        assert!(repo.market_cache_dir().is_dir());
         assert!(repo.staging_dir().is_dir());
+        assert!(!repo.root().join("cache").exists());
         assert!(!repo.root().join("logs").exists());
         assert!(!repo.root().join("trash").exists());
         assert_eq!(fs::read(sentinel).unwrap(), b"do not touch");

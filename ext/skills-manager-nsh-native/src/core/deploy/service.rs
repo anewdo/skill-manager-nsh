@@ -411,7 +411,6 @@ fn add_link(request: &AddRequest<'_>) -> Result<DeploymentOutcome> {
         dir_name,
         mode: DeployMode::Link,
         final_path,
-        staging_path: None,
         backup_path: None,
     });
     let _live = insert_tracked_pending(store, &pending)?;
@@ -478,7 +477,6 @@ fn add_copy(request: &AddRequest<'_>) -> Result<DeploymentOutcome> {
         dir_name,
         mode: DeployMode::Copy,
         final_path,
-        staging_path: Some(&staging_root),
         backup_path: None,
     });
     let _live = insert_tracked_pending(store, &pending)?;
@@ -731,7 +729,6 @@ fn remove_link(
         dir_name: &record.dir_name,
         mode: record.mode,
         final_path,
-        staging_path: None,
         backup_path: None,
     });
     let _live = insert_tracked_pending(store, &pending)?;
@@ -837,7 +834,6 @@ fn remove_copy(
         dir_name: &record.dir_name,
         mode: record.mode,
         final_path,
-        staging_path: None,
         backup_path: Some(&backup_path),
     });
     let _live = insert_tracked_pending(store, &pending)?;
@@ -1072,7 +1068,6 @@ fn refresh_copy(
         dir_name: &record.dir_name,
         mode: DeployMode::Copy,
         final_path: &final_path,
-        staging_path: Some(&staging_root),
         backup_path: Some(&backup_path),
     });
     let _live = insert_tracked_pending(store, &pending).map_err(|error| {
@@ -1454,7 +1449,6 @@ pub(crate) struct PendingSpec<'a> {
     pub(crate) dir_name: &'a str,
     pub(crate) mode: DeployMode,
     pub(crate) final_path: &'a Path,
-    pub(crate) staging_path: Option<&'a Path>,
     pub(crate) backup_path: Option<&'a Path>,
 }
 
@@ -1476,7 +1470,6 @@ pub(crate) fn new_pending(spec: PendingSpec<'_>) -> PendingDeployment {
         dir_name: spec.dir_name.to_owned(),
         mode: spec.mode,
         final_path: paths::display(spec.final_path),
-        staging_path: spec.staging_path.map(paths::display),
         backup_path: spec.backup_path.map(paths::display),
         recovery_failed: false,
         created_at: Utc::now().timestamp_millis(),

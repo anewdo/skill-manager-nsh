@@ -1,6 +1,6 @@
 use nsh_core::prelude::*;
 
-use crate::api::native::{app_state, js_error, run_blocking, run_blocking_with_progress};
+use crate::api::native::{app_state, js_error, run_short_blocking, run_task};
 use crate::core::agents::paths;
 use crate::core::deploy::service::DeploymentScope;
 use crate::core::operations::OperationEvent;
@@ -15,7 +15,7 @@ pub struct PresetsNative;
 impl PresetsNative {
     /// Returns every Preset with its members and enabled Targets.
     pub async fn list() -> std::result::Result<Vec<PresetView>, JsError> {
-        run_blocking(|| {
+        run_short_blocking(|| {
             let state = app_state()?;
             preset_service::list_presets(&state.store)
         })
@@ -24,7 +24,7 @@ impl PresetsNative {
 
     /// Creates a Preset and returns it.
     pub async fn create(name: String) -> std::result::Result<PresetView, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let state = app_state()?;
             preset_service::create_preset(&state.store, &name)
         })
@@ -33,7 +33,7 @@ impl PresetsNative {
 
     /// Renames a Preset and returns it.
     pub async fn rename(id: String, name: String) -> std::result::Result<PresetView, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let state = app_state()?;
             preset_service::rename_preset(&state.store, &id, &name)
         })
@@ -42,7 +42,7 @@ impl PresetsNative {
 
     /// Removes a Preset. Deployments stay as they are.
     pub async fn delete(id: String) -> std::result::Result<(), JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let state = app_state()?;
             preset_service::delete_preset(&state.store, &id)
         })
@@ -58,7 +58,7 @@ impl PresetsNative {
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<PresetSyncOutcome, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             preset_service::set_preset_membership(
                 &state.store,
                 &state.repo,
@@ -81,7 +81,7 @@ impl PresetsNative {
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<PresetDeploymentOutcome, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             let home = paths::home_directory()?;
             preset_service::set_preset_enabled(
                 &state.store,

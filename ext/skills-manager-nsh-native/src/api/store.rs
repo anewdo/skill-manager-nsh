@@ -2,7 +2,7 @@ use std::path::Path;
 
 use nsh_core::prelude::*;
 
-use crate::api::native::{app_state, run_blocking};
+use crate::api::native::{app_state, run_short_blocking};
 use crate::core::agents::paths;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::model::{
@@ -64,12 +64,12 @@ pub struct StoreNative;
 impl StoreNative {
     /// Returns every Skill record in listing order.
     pub async fn skills() -> std::result::Result<Vec<InstalledSkill>, JsError> {
-        run_blocking(|| app_state()?.store.list_skills()).await
+        run_short_blocking(|| app_state()?.store.list_skills()).await
     }
 
     /// Reads one Skill record, or null when it does not exist.
     pub async fn skill(id: String) -> std::result::Result<Option<InstalledSkill>, JsError> {
-        run_blocking(move || app_state()?.store.skill(&id)).await
+        run_short_blocking(move || app_state()?.store.skill(&id)).await
     }
 
     /// Updates one Skill's observed local state and returns its record.
@@ -79,7 +79,7 @@ impl StoreNative {
         local_state: LocalState,
         updated_at: i64,
     ) -> std::result::Result<InstalledSkill, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let store = &app_state()?.store;
             store.update_local_state(&id, current_hash.as_deref(), local_state, updated_at)?;
             store
@@ -93,7 +93,7 @@ impl StoreNative {
     pub async fn git_verification(
         id: String,
     ) -> std::result::Result<Option<GitVerification>, JsError> {
-        run_blocking(move || app_state()?.store.git_verification(&id)).await
+        run_short_blocking(move || app_state()?.store.git_verification(&id)).await
     }
 
     /// Records one update check result when the Skill still has the expected lineage.
@@ -106,7 +106,7 @@ impl StoreNative {
         last_error: Option<String>,
         verification: Option<GitVerification>,
     ) -> std::result::Result<bool, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             app_state()?.store.update_update_check(&UpdateCheckRecord {
                 id: &id,
                 expected_baseline_hash: expected.baseline_hash.as_deref(),
@@ -123,7 +123,7 @@ impl StoreNative {
 
     /// Returns every Skill and Agent pair recorded as deployed.
     pub async fn deployment_pairs() -> std::result::Result<Vec<SkillDeploymentPair>, JsError> {
-        run_blocking(|| {
+        run_short_blocking(|| {
             let pairs = app_state()?
                 .store
                 .deployment_summary()?
@@ -140,7 +140,7 @@ impl StoreNative {
 
     /// Returns every custom Agent record.
     pub async fn agent_records() -> std::result::Result<Vec<AgentRecordView>, JsError> {
-        run_blocking(|| {
+        run_short_blocking(|| {
             let state = app_state()?;
             let home = paths::home_directory()?;
             let records = state.store.agent_records()?;
@@ -156,7 +156,7 @@ impl StoreNative {
     pub async fn deployments_for_root(
         root: String,
     ) -> std::result::Result<Vec<AgentDeploymentRecord>, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let state = app_state()?;
             state.store.deployments_for_root(Path::new(&root))
         })
@@ -165,12 +165,12 @@ impl StoreNative {
 
     /// Reads the persisted application settings.
     pub async fn get_settings() -> std::result::Result<Settings, JsError> {
-        run_blocking(|| app_state()?.store.settings()).await
+        run_short_blocking(|| app_state()?.store.settings()).await
     }
 
     /// Replaces the persisted application settings.
     pub async fn save_settings(settings: Settings) -> std::result::Result<Settings, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let store = &app_state()?.store;
             store.save_settings(&settings)?;
             Ok(settings)

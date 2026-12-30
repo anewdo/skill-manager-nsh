@@ -49,6 +49,7 @@ export type {
   OperationProgress,
   PathInfo,
   PendingInspection,
+  PreparedUrlRoot,
   Preset,
   PresetDeploymentOutcome,
   PresetSkillFailure,
@@ -76,7 +77,6 @@ export type {
   UpdateConflictPolicy,
   UpdateOutcome,
   UpdateState,
-  UrlRootValidation,
   ValidatedUpdate,
 } from "skills-manager-nsh-native";
 

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use nsh_core::prelude::*;
 
-use crate::api::native::{app_state, run_blocking};
+use crate::api::native::{app_state, run_short_blocking};
 use crate::api::store::AgentRecordView;
 use crate::core::agents::{config, paths, registry};
 use crate::core::deploy;
@@ -62,7 +62,7 @@ impl AgentsNative {
     pub async fn inspect_pending(
         agent_keys: Vec<String>,
     ) -> std::result::Result<HashMap<String, PendingInspection>, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let state = app_state()?;
             let mut inspections = HashMap::new();
             for key in agent_keys {
@@ -80,7 +80,7 @@ impl AgentsNative {
     pub async fn create(
         draft: config::AgentDraft,
     ) -> std::result::Result<AgentRecordView, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let state = app_state()?;
             let home = paths::home_directory()?;
             config::create(&state.store, &state.repo, &home, draft)
@@ -95,7 +95,7 @@ impl AgentsNative {
         patch: AgentPatchFields,
         clear_project_skills_path: bool,
     ) -> std::result::Result<AgentUpdateResult, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let state = app_state()?;
             let home = paths::home_directory()?;
             let patch = config::AgentPatch {
@@ -119,7 +119,7 @@ impl AgentsNative {
 
     /// Removes a custom Agent and releases its Skills directory.
     pub async fn delete(agent_key: String) -> std::result::Result<AgentDeleteResult, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let state = app_state()?;
             let release = config::delete(&state.store, &state.repo, &agent_key)?;
             Ok(AgentDeleteResult {

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use nsh_core::prelude::*;
 
-use crate::api::native::{app_state, run_blocking};
+use crate::api::native::{app_state, run_short_blocking};
 use crate::core::http;
 use crate::core::model::ConnectivityCheck;
 
@@ -18,7 +18,7 @@ impl HttpNative {
         timeout_ms: u64,
         max_bytes: u64,
     ) -> std::result::Result<String, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let proxy = app_state()?.store.settings()?.proxy;
             http::get_text(
                 &proxy,
@@ -32,7 +32,7 @@ impl HttpNative {
 
     /// Probes the download sources through the configured proxy.
     pub async fn test_connectivity() -> std::result::Result<Vec<ConnectivityCheck>, JsError> {
-        run_blocking(|| {
+        run_short_blocking(|| {
             let proxy = app_state()?.store.settings()?.proxy;
             http::test_connectivity(&proxy)
         })

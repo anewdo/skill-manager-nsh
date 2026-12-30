@@ -245,23 +245,9 @@ impl RepositorySnapshot {
         Ok(snapshot)
     }
 
-    pub fn validate_roots(
-        &self,
-        roots: &[String],
-        proxy: &ProxySettings,
-        observer: &dyn DownloadObserver,
-    ) -> Result<Vec<Result<()>>> {
-        if roots.is_empty() {
-            return Ok(Vec::new());
-        }
-        let tree = self.tree(roots, proxy, observer)?;
-        Ok(roots
-            .iter()
-            .map(|root| validate_tree(&tree, root))
-            .collect())
-    }
-
-    fn tree(
+    /// Reads the recursive `ls-tree` listing (with blob sizes) once for the
+    /// requested roots. Includes the whole HEAD tree when `""` is requested.
+    pub(crate) fn tree(
         &self,
         roots: &[String],
         proxy: &ProxySettings,
@@ -284,40 +270,6 @@ impl RepositorySnapshot {
         Ok(run_git(args, proxy, false, None, observer)?.stdout)
     }
 
-    pub fn materialize(
-        &self,
-        roots: &[String],
-        proxy: &ProxySettings,
-        observer: &dyn DownloadObserver,
-    ) -> Result<()> {
-        let tree = self.tree(roots, proxy, observer)?;
-        for root in roots {
-            validate_tree(&tree, root)?;
-        }
-        self.prefetch_missing_blobs(&tree, proxy, observer)?;
-        if roots.iter().any(String::is_empty) {
-            self.git(&["sparse-checkout", "disable"], proxy, observer)?;
-        } else {
-            let patterns: Vec<_> = roots.iter().map(|root| sparse_pattern(root)).collect();
-            let mut args = vec!["sparse-checkout", "set", "--no-cone", "--"];
-            args.extend(patterns.iter().map(String::as_str));
-            self.git(&args, proxy, observer)?;
-        }
-        self.git_with_step(
-            &[
-                "checkout",
-                "--detach",
-                "--force",
-                "--progress",
-                &self.revision,
-            ],
-            proxy,
-            Some("preparing files"),
-            observer,
-        )?;
-        Ok(())
-    }
-
     /// Checks out a single validated skill directly into a fresh staging
     /// `work_tree`, using Git objects fetched into this snapshot's git dir while
     /// keeping `.git` and the index outside `work_tree`. No second file copy is
@@ -333,9 +285,26 @@ impl RepositorySnapshot {
         let tree = self.tree(&roots, proxy, observer)?;
         validate_tree(&tree, root)?;
         self.prefetch_missing_blobs(&tree, proxy, observer)?;
+        self.checkout_prefetched_into_staging(root, work_tree, proxy, observer)
+    }
 
+    /// Checks out one already-validated, already-prefetched root into its own
+    /// isolated `work_tree`. For `root == ""` sparse-checkout is simply left
+    /// disabled for this checkout only, without touching any shared worktree.
+    pub(crate) fn checkout_prefetched_into_staging(
+        &self,
+        root: &str,
+        work_tree: &Path,
+        proxy: &ProxySettings,
+        observer: &dyn DownloadObserver,
+    ) -> Result<()> {
         let git_dir = self.checkout.join(".git");
-        let index_file = git_dir.join("staging-index");
+        // Private index per staged root; lives inside the root's TempDir and is
+        // cleaned up with it, so concurrent staging never shares an index lock.
+        let index_file = work_tree
+            .parent()
+            .map(|parent| parent.join("staging-index"))
+            .unwrap_or_else(|| git_dir.join("staging-index"));
         fs::create_dir_all(work_tree)?;
         let mut sparse_args: Vec<&str> = Vec::new();
         if root.is_empty() {
@@ -382,7 +351,7 @@ impl RepositorySnapshot {
         Ok(())
     }
 
-    fn prefetch_missing_blobs(
+    pub(crate) fn prefetch_missing_blobs(
         &self,
         tree_bytes: &[u8],
         proxy: &ProxySettings,
@@ -475,7 +444,7 @@ fn sparse_pattern(root: &str) -> String {
     pattern
 }
 
-fn validate_tree(tree: &[u8], root: &str) -> Result<()> {
+pub(crate) fn validate_tree(tree: &[u8], root: &str) -> Result<()> {
     let mut seen = std::collections::BTreeMap::new();
     let mut budget = crate::core::skill_path::PathBudget::default();
     let mut count = 0;

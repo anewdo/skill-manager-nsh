@@ -20,13 +20,10 @@ pub struct PathInfo {
     pub is_link: bool,
     pub is_dir: bool,
     pub is_file: bool,
-    /// Size of the entry itself, from `lstat`.
-    #[prop(nullable)]
-    pub size: Option<u64>,
     /// The link target resolved against the entry's parent.
     #[prop(nullable)]
     pub link_target: Option<String>,
-    /// `fs::canonicalize` result, when it succeeded.
+    /// `fs::canonicalize` result, when resolved (always for links in `scan_directory`).
     #[prop(nullable)]
     pub canonical: Option<String>,
     /// `fs::canonicalize` failed with NotFound (a dangling link).
@@ -35,11 +32,6 @@ pub struct PathInfo {
     pub target_exists: bool,
     /// `fs::metadata` (following links) reports a directory.
     pub target_is_dir: bool,
-    /// `fs::metadata` (following links) reports a regular file.
-    pub target_is_file: bool,
-    /// Size of the followed target, from `stat`.
-    #[prop(nullable)]
-    pub target_size: Option<u64>,
     /// `fs::metadata` (following links) failed with an error other than NotFound.
     #[prop(nullable)]
     pub target_error: Option<String>,
@@ -73,7 +65,9 @@ pub struct DirectoryScan {
 /// Reads at most `max_entries + 1` names; `truncated` is true when the
 /// directory holds more than `max_entries` entries.
 pub(crate) fn scan_directory(root: &Path, max_entries: u64) -> Result<DirectoryScan> {
-    let root_info = inspect(root);
+    // Directory consumers only read `canonical` for links; skip canonicalizing
+    // regular directories and files on every scan entry.
+    let root_info = inspect_with(root, false);
     if !root_info.target_exists || !root_info.target_is_dir {
         return Ok(DirectoryScan {
             root: root_info,
@@ -98,7 +92,7 @@ pub(crate) fn scan_directory(root: &Path, max_entries: u64) -> Result<DirectoryS
         .into_iter()
         .map(|name| {
             let path = root.join(&name);
-            let info = inspect(&path);
+            let info = inspect_with(&path, false);
             let metadata = read_entry_metadata(&path, &info);
             ScannedDirectoryEntry {
                 name,
@@ -145,6 +139,10 @@ fn read_linked_metadata(root: &Path) -> Result<SkillMetadata> {
 }
 
 pub(crate) fn inspect(path: &Path) -> PathInfo {
+    inspect_with(path, true)
+}
+
+fn inspect_with(path: &Path, canonicalize_non_links: bool) -> PathInfo {
     let mut info = PathInfo::default();
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -152,7 +150,6 @@ pub(crate) fn inspect(path: &Path) -> PathInfo {
             info.is_link = is_link(&metadata);
             info.is_dir = metadata.is_dir();
             info.is_file = metadata.is_file();
-            info.size = Some(metadata.len());
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return info,
         Err(error) => {
@@ -181,17 +178,17 @@ pub(crate) fn inspect(path: &Path) -> PathInfo {
         Ok(metadata) => {
             info.target_exists = true;
             info.target_is_dir = metadata.is_dir();
-            info.target_is_file = metadata.is_file();
-            info.target_size = Some(metadata.len());
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => info.target_error = Some(error.to_string()),
     }
 
-    match fs::canonicalize(path) {
-        Ok(canonical) => info.canonical = Some(paths::display(&canonical)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => info.dangling = true,
-        Err(error) => info.canonical_error = Some(error.to_string()),
+    if info.is_link || canonicalize_non_links {
+        match fs::canonicalize(path) {
+            Ok(canonical) => info.canonical = Some(paths::display(&canonical)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => info.dangling = true,
+            Err(error) => info.canonical_error = Some(error.to_string()),
+        }
     }
     info
 }

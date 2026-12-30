@@ -106,23 +106,19 @@ fn normalize_commit_source(
 fn validate_local_source(source: SkillSource) -> Result<SkillSource> {
     let invalid = || AppError::invalid_input("local import source does not match its path");
     let path = source.path.as_deref().ok_or_else(invalid)?;
-    if !Path::new(path).is_absolute() {
+    let path_ref = Path::new(path);
+    if !path_ref.is_absolute() {
         return Err(invalid());
     }
-    let expected_key = match source.source_type {
-        SourceType::Folder => {
-            if source.subpath.is_some() {
-                return Err(invalid());
-            }
-            format!("folder:{}", agent_paths::path_key(Path::new(path)))
-        }
-        SourceType::Zip => {
-            let subpath = source.subpath.as_deref().ok_or_else(invalid)?;
-            format!("zip:{}#{}", agent_paths::path_key(Path::new(path)), subpath)
-        }
-        SourceType::GitHub | SourceType::WellKnown => return Err(invalid()),
+    let canonical = match source.source_type {
+        SourceType::Folder if source.subpath.is_none() => SkillSource::folder(path_ref),
+        SourceType::Zip => match source.subpath.as_deref() {
+            Some(subpath) => SkillSource::zip(path_ref, subpath),
+            None => return Err(invalid()),
+        },
+        SourceType::Folder | SourceType::GitHub | SourceType::WellKnown => return Err(invalid()),
     };
-    if source.source_key != expected_key {
+    if source.source_key != canonical.source_key {
         return Err(invalid());
     }
     Ok(source)

@@ -13,6 +13,7 @@ import {
   reusableVerification,
   reusedByRevision,
   reusedByTree,
+  treeChangedRemoteContent,
   updateStateFor,
   type RemoteContent,
 } from "./update-model";
@@ -20,6 +21,7 @@ import type {
   AppError,
   CheckUpdatesReport,
   GitRemoteTarget,
+  GitVerification,
   InstalledSkill,
   OperationEvent,
   OperationContext,
@@ -125,6 +127,33 @@ async function cachedSnapshot(
   return await pending;
 }
 
+function reportCheckStep(
+  forward: (event: OperationEvent) => void,
+  detail: string,
+): void {
+  forward({
+    type: "progress",
+    progress: { phase: "checking", detail, cancellable: true },
+  });
+}
+
+/** Aligns stored verification lineage with canonical source formatting. */
+async function canonicalVerification(
+  previous: GitVerification | null,
+): Promise<GitVerification | null> {
+  if (previous === null) {
+    return null;
+  }
+  try {
+    return {
+      ...previous,
+      source: await api.canonicalizeSource(previous.source),
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function checkRemote(
   session: CheckSession,
   skill: InstalledSkill,
@@ -138,34 +167,50 @@ async function checkRemote(
   if (source.sourceType !== "github") {
     const downloaded = await api.downloadSource(source, context.id, forward);
     try {
+      reportCheckStep(forward, "verifying file contents");
       const summary = await api.contentSummary(downloaded.root);
       return downloadedRemoteContent(
         summary.hash,
         downloaded.revision ?? downloaded.digest ?? null,
       );
     } finally {
-      downloaded.dispose();
+      try {
+        reportCheckStep(forward, "cleaning up");
+      } finally {
+        downloaded.dispose();
+      }
     }
   }
 
   const target = await cachedTarget(session, source, forward);
-  const previous = await api.gitVerification(skill.id);
+  const previous = await canonicalVerification(await api.gitVerification(skill.id));
   const applicable = reusableVerification(previous, skill, source, target.reference);
   const byRevision = reusedByRevision(applicable, target.revision);
   if (byRevision !== null) {
     return byRevision;
   }
   const snapshot = await cachedSnapshot(session, target, forward);
+  reportCheckStep(forward, "comparing skill trees");
   const inspected = await api.inspectSnapshotSkill(
     snapshot,
     source,
     context.id,
     forward,
+    applicable?.identity.root ?? null,
   );
   const byTree = reusedByTree(applicable, inspected.root, inspected.identity);
   if (byTree !== null) {
     return byTree;
   }
+  // Tree OID differs from the verified baseline: Git's cryptographic tree hash
+  // already proves content changed, so skip downloading and hashing every file.
+  if (applicable !== null) {
+    return treeChangedRemoteContent(applicable, inspected.identity.revision);
+  }
+
+  // Only unverified Skills (no reusable tree baseline) still stage to compute
+  // the newline-normalized content hash once; the result stores a verification.
+  reportCheckStep(forward, "preparing files");
   const staged = await api.stageSnapshotSkill(
     snapshot,
     inspected.root,
@@ -173,6 +218,7 @@ async function checkRemote(
     forward,
   );
   try {
+    reportCheckStep(forward, "verifying file contents");
     const summary = await api.contentSummary(staged.root);
     return downloadedGitContent(
       source,
@@ -182,7 +228,11 @@ async function checkRemote(
       staged.revision ?? staged.digest ?? null,
     );
   } finally {
-    staged.dispose();
+    try {
+      reportCheckStep(forward, "cleaning up");
+    } finally {
+      staged.dispose();
+    }
   }
 }
 

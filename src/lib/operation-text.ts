@@ -36,6 +36,8 @@ const gitStepKeys: Record<string, MessageKey> = {
   "selecting skill": "operation.git.selecting",
   "preparing files": "operation.git.preparing",
   "reading skill metadata": "operation.git.reading",
+  "comparing skill trees": "operation.git.comparing",
+  "verifying file contents": "operation.git.verifying",
 };
 
 /** What an operation is, in a few words: the Skill an install fetches, else what it does. */
@@ -64,14 +66,19 @@ function gitStepText(t: Translate, detail: string): string | null {
   if (key !== undefined) {
     return t(key);
   }
-  const transfer = /^(Receiving objects|Writing files) \((\d+)\/(\d+)\)$/.exec(detail);
+  const transfer = /^(Receiving objects|Writing files|Resolving deltas) \((\d+)\/(\d+)\)$/.exec(
+    detail,
+  );
   if (transfer === null) {
     return null;
   }
-  return t(
-    transfer[1] === "Receiving objects" ? "operation.git.receiving" : "operation.git.writing",
-    { current: transfer[2], total: transfer[3] },
-  );
+  const transferKey: MessageKey =
+    transfer[1] === "Receiving objects"
+      ? "operation.git.receiving"
+      : transfer[1] === "Writing files"
+        ? "operation.git.writing"
+        : "operation.git.resolving";
+  return t(transferKey, { current: transfer[2], total: transfer[3] });
 }
 
 /** The step the backend reported in English, in the user's language when it is a known one. */

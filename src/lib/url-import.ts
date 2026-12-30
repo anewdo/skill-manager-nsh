@@ -3,7 +3,6 @@ import * as api from "./api";
 import { appError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
 import { cancelledOperationError } from "./queue";
-import { urlSource } from "./url-source";
 import { LIBRARY_WRITE_KEY } from "./write-locks";
 import type {
   AppError,
@@ -12,14 +11,13 @@ import type {
   LocalImportReport,
   OperationContext,
   RepositorySnapshot,
-  SkillMetadata,
+  StagedSkill,
   UrlCandidate,
   UrlDiscovery,
 } from "./types";
 
 interface CandidateEntry {
   candidate: UrlCandidate;
-  metadata: SkillMetadata;
 }
 
 interface ActiveSession {
@@ -136,11 +134,14 @@ export function createUrlImportSession(): UrlImportSession {
           });
           continue;
         }
-        let source;
-        try {
-          source = urlSource(snapshot.repository, snapshot.reference, item.path);
-        } catch (error) {
-          issues.push({ path: item.path, error: toAppError(error) });
+        const source = item.source;
+        if (source === null) {
+          issues.push({
+            path: item.path,
+            error:
+              item.sourceError ??
+              appError("INVALID_INPUT", "invalid URL candidate source"),
+          });
           continue;
         }
         const existing = bySource.get(source.sourceKey) ?? null;
@@ -152,7 +153,7 @@ export function createUrlImportSession(): UrlImportSession {
           source,
           existing,
         };
-        entries.push({ candidate, metadata: item.metadata });
+        entries.push({ candidate });
       }
       if (requestGeneration !== generation) {
         throw cancelledOperationError();
@@ -236,23 +237,33 @@ export function createUrlImportSession(): UrlImportSession {
     try {
       const bySource = await installedBySource();
       const roots: string[] = [];
+      const seenRoots = new Set<string>();
       for (const entry of selected) {
-        if (!bySource.has(entry.candidate.source.sourceKey)) {
-          roots.push(entry.candidate.path);
-        }
+        if (bySource.has(entry.candidate.source.sourceKey)) continue;
+        if (seenRoots.has(entry.candidate.path)) continue;
+        seenRoots.add(entry.candidate.path);
+        roots.push(entry.candidate.path);
       }
       const failures = new Map<string, AppError>();
+      const stagedByRoot = new Map<string, StagedSkill>();
       if (roots.length > 0) {
         try {
-          const validations = await api.validateUrlRoots(
+          const prepared = await api.prepareUrlRoots(
             snapshot,
             roots,
             context.id,
             context.onEvent,
           );
-          for (const validation of validations) {
-            if (validation.error !== null) {
-              failures.set(validation.root, validation.error);
+          for (const item of prepared) {
+            const staged = item.staged();
+            if (staged !== null) {
+              stagedByRoot.set(item.root, staged);
+            } else {
+              failures.set(
+                item.root,
+                item.error ??
+                  appError("INTERNAL", `URL root preparation failed: ${item.root}`),
+              );
             }
           }
         } catch (error) {
@@ -261,108 +272,108 @@ export function createUrlImportSession(): UrlImportSession {
             failures.set(root, failure);
           }
         }
-        const ready = roots.filter((root) => !failures.has(root));
-        if (ready.length > 0) {
-          try {
-            await api.materializeUrlRoots(snapshot, ready, context.id, context.onEvent);
-          } catch (error) {
-            const failure = toAppError(error);
-            for (const root of ready) {
-              failures.set(root, failure);
-            }
-          }
-        }
       }
 
       const total = selected.length;
-      for (let index = 0; index < selected.length; index += 1) {
-        const entry = selected[index];
-        const candidate = entry.candidate;
-        const itemPosition = index + 1;
-        try {
-          emitProgress(context, {
-            phase: "validating",
-            current: itemPosition,
-            total,
-            detail: candidate.name,
-            cancellable: true,
-          });
-          const existing = bySource.get(candidate.source.sourceKey) ?? null;
-          if (existing !== null) {
+      try {
+        for (let index = 0; index < selected.length; index += 1) {
+          const entry = selected[index];
+          const candidate = entry.candidate;
+          const itemPosition = index + 1;
+          try {
+            emitProgress(context, {
+              phase: "validating",
+              current: itemPosition,
+              total,
+              detail: candidate.name,
+              cancellable: true,
+            });
+            const existing = bySource.get(candidate.source.sourceKey) ?? null;
+            if (existing !== null) {
+              const item: LocalImportItem = {
+                candidate_id: candidate.id,
+                name: candidate.name,
+                path: candidate.path,
+                status: "existing",
+                skill: existing,
+                error: null,
+                unmanaged_copy: null,
+              };
+              report.items.push(item);
+              completed.add(candidate.id);
+              continue;
+            }
+            const rootError = failures.get(candidate.path);
+            if (rootError !== undefined) {
+              const item: LocalImportItem = {
+                candidate_id: candidate.id,
+                name: candidate.name,
+                path: candidate.path,
+                status: rootError.code === "CANCELLED" ? "cancelled" : "failed",
+                skill: null,
+                error: rootError,
+                unmanaged_copy: null,
+              };
+              report.items.push(item);
+              continue;
+            }
+            const staged = stagedByRoot.get(candidate.path);
+            if (staged === undefined) {
+              throw appError("INTERNAL", `missing prepared staging for root: ${candidate.path}`);
+            }
+            stagedByRoot.delete(candidate.path);
+            let outcome;
+            try {
+              outcome = await context.runWithWriteLock(
+                () =>
+                  api.commitPrepared(
+                    staged,
+                    candidate.source,
+                    context.id,
+                    context.onEvent,
+                  ),
+                { exclusive: [LIBRARY_WRITE_KEY] },
+              );
+            } finally {
+              staged.dispose();
+            }
+            bySource.set(candidate.source.sourceKey, outcome.skill);
+            const status = outcome.reused ? "existing" : "added";
             const item: LocalImportItem = {
               candidate_id: candidate.id,
               name: candidate.name,
               path: candidate.path,
-              status: "existing",
-              skill: existing,
+              status,
+              skill: outcome.skill,
               error: null,
               unmanaged_copy: null,
             };
             report.items.push(item);
             completed.add(candidate.id);
-            continue;
-          }
-          const rootError = failures.get(candidate.path);
-          if (rootError !== undefined) {
+          } catch (error) {
+            const failure = toAppError(error);
+            const status = failure.code === "CANCELLED" ? "cancelled" : "failed";
             const item: LocalImportItem = {
               candidate_id: candidate.id,
               name: candidate.name,
               path: candidate.path,
-              status: "failed",
+              status,
               skill: null,
-              error: rootError,
+              error: failure,
               unmanaged_copy: null,
             };
             report.items.push(item);
-            continue;
           }
-          const staged = await api.stageUrlSkill(
-            snapshot,
-            candidate.path,
-            entry.metadata,
-            context.id,
-          );
-          let outcome;
-          try {
-            outcome = await context.runWithWriteLock(() =>
-              api.commitPrepared(
-                staged,
-                candidate.source,
-                context.id,
-                context.onEvent,
-              ),
-              { exclusive: [LIBRARY_WRITE_KEY] },
-            );
-          } finally {
-            staged.dispose();
-          }
-          bySource.set(candidate.source.sourceKey, outcome.skill);
-          const status = outcome.reused ? "existing" : "added";
-          const item: LocalImportItem = {
-            candidate_id: candidate.id,
-            name: candidate.name,
-            path: candidate.path,
-            status,
-            skill: outcome.skill,
-            error: null,
-            unmanaged_copy: null,
-          };
-          report.items.push(item);
-          completed.add(candidate.id);
-        } catch (error) {
-          const failure = toAppError(error);
-          const status = failure.code === "CANCELLED" ? "cancelled" : "failed";
-          const item: LocalImportItem = {
-            candidate_id: candidate.id,
-            name: candidate.name,
-            path: candidate.path,
-            status,
-            skill: null,
-            error: failure,
-            unmanaged_copy: null,
-          };
-          report.items.push(item);
         }
+      } finally {
+        for (const staged of stagedByRoot.values()) {
+          try {
+            staged.dispose();
+          } catch {
+            // Leftover staged instances may already have been disposed or consumed.
+          }
+        }
+        stagedByRoot.clear();
       }
 
       if (current !== null && current.snapshot === snapshot) {

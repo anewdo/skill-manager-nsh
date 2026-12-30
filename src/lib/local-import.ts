@@ -474,7 +474,12 @@ export function createLocalImportSession(): LocalImportSession {
             detail: candidate.name,
             cancellable: true,
           });
-          const staged = await api.stageLocalSkill(record.root, record.metadata, context.id);
+          const staged = await api.stageLocalSkill(
+            record.root,
+            record.metadata,
+            context.id,
+            context.onEvent,
+          );
           try {
             emitProgress(context, {
               phase: "validating",

@@ -35,6 +35,7 @@ import type {
   OperationEvent,
   PathInfo,
   PendingInspection,
+  PreparedUrlRoot,
   Preset,
   PresetDeploymentOutcome,
   PresetSyncOutcome,
@@ -52,7 +53,6 @@ import type {
   UpdateOutcome,
   ValidatedUpdate,
   UpdateState,
-  UrlRootValidation,
 } from "./types";
 
 type OperationEventCallback = (event: OperationEvent) => void;
@@ -107,7 +107,7 @@ export async function extractZip(
   const taskId = `extract-zip-${randomUUID()}`;
   registerTask(taskId);
   try {
-    return await FsNative.extractZip(path, oldDigest, taskId);
+    return await FsNative.extractZip(path, oldDigest, taskId, () => {});
   } finally {
     try {
       unregisterTask(taskId);
@@ -122,8 +122,9 @@ export async function stageLocalSkill(
   sourceRoot: string,
   metadata: SkillMetadata,
   taskId: string,
+  onEvent: OperationEventCallback,
 ): Promise<StagedSkill> {
-  return await FsNative.stageSkill(sourceRoot, metadata, taskId);
+  return await FsNative.stageSkill(sourceRoot, metadata, taskId, onEvent);
 }
 
 /** Validates a stored source and returns its canonical form. */
@@ -212,38 +213,19 @@ export async function commitUpdate(
 export async function discoverUrlSnapshot(
   input: string,
   taskId: string,
+  onEvent: OperationEventCallback = () => {},
 ): Promise<RepositorySnapshot> {
-  return await GitNative.discover(input, taskId);
+  return await GitNative.discover(input, taskId, onEvent);
 }
 
-/** Validates selected roots against the fetched snapshot tree. */
-export async function validateUrlRoots(
+/** Validates, prefetches and stages selected roots in isolation, per root. */
+export async function prepareUrlRoots(
   snapshot: RepositorySnapshot,
   roots: string[],
   taskId: string,
   onEvent: OperationEventCallback,
-): Promise<UrlRootValidation[]> {
-  return await GitNative.validateRoots(snapshot, roots, taskId, onEvent);
-}
-
-/** Materializes selected snapshot paths in the shared checkout. */
-export async function materializeUrlRoots(
-  snapshot: RepositorySnapshot,
-  roots: string[],
-  taskId: string,
-  onEvent: OperationEventCallback,
-): Promise<void> {
-  await GitNative.materialize(snapshot, roots, taskId, onEvent);
-}
-
-/** Stages one snapshot path with its revision and Git identity attached. */
-export async function stageUrlSkill(
-  snapshot: RepositorySnapshot,
-  root: string,
-  metadata: SkillMetadata,
-  taskId: string,
-): Promise<StagedSkill> {
-  return await GitNative.stageSkill(snapshot, root, metadata, taskId);
+): Promise<PreparedUrlRoot[]> {
+  return await GitNative.prepareRoots(snapshot, roots, taskId, onEvent);
 }
 
 /** Resolves the remote reference and revision of a GitHub source URL. */
@@ -273,8 +255,15 @@ export async function inspectSnapshotSkill(
   source: SkillSource,
   taskId: string,
   onEvent: OperationEventCallback,
+  knownRoot?: string | null,
 ): Promise<SnapshotSkill> {
-  return await GitNative.inspectSnapshotSkill(snapshot, source, taskId, onEvent);
+  return await GitNative.inspectSnapshotSkill(
+    snapshot,
+    source,
+    knownRoot ?? null,
+    taskId,
+    onEvent,
+  );
 }
 
 /** Stages one resolved snapshot Skill into a disposable instance. */

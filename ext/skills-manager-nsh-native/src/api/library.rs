@@ -4,7 +4,7 @@ use nsh_core::element::Instance;
 use nsh_core::prelude::*;
 
 use crate::api::artifacts::{StagedSkill, take_staged_instance};
-use crate::api::native::{app_state, js_error, run_blocking_with_progress};
+use crate::api::native::{app_state, js_error, run_task};
 use crate::core::library::{common, install, manage, update};
 use crate::core::model::{
     DeletedItem, InstalledSkill, OperationProgress, SkillSource, UpdateConflictPolicy,
@@ -35,7 +35,7 @@ impl LibraryNative {
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<SkillSource, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             install::validate_install_source(&state.repo, &state.store, source, &context)
         })
         .await
@@ -50,7 +50,7 @@ impl LibraryNative {
     ) -> std::result::Result<install::CommitOutcome, JsError> {
         let downloaded = take_staged_instance(&staged)?;
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             install::commit_prepared(
                 &state.repo,
                 &state.store,
@@ -72,7 +72,7 @@ impl LibraryNative {
     ) -> std::result::Result<install::CommitOutcome, JsError> {
         let downloaded = take_staged_instance(&staged)?;
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             let origin = install::TakeoverOrigin {
                 agent_key: origin.agent_key,
                 home: PathBuf::from(origin.home),
@@ -100,7 +100,7 @@ impl LibraryNative {
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<InstalledSkill, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             manage::rename_skill(&state.repo, &state.store, &id, &new_name, &context)
         })
         .await
@@ -114,7 +114,7 @@ impl LibraryNative {
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<DeletedItem, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             manage::delete_skill(&state.repo, &state.store, &id, confirm_modified, &context)
         })
         .await
@@ -128,7 +128,7 @@ impl LibraryNative {
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<update::ValidatedUpdate, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             update::validate_update(&state.repo, &state.store, &id, conflict_policy, &context)
         })
         .await
@@ -145,7 +145,7 @@ impl LibraryNative {
     ) -> std::result::Result<update::UpdateOutcome, JsError> {
         let downloaded = take_staged_instance(&staged)?;
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             update::commit_update(
                 &state.repo,
                 &state.store,

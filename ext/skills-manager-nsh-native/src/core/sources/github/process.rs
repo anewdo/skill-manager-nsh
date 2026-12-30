@@ -91,6 +91,18 @@ pub(super) fn run_git_with_env(
     run_git_inner(args, proxy, retryable, initial_step, None, envs, observer)
 }
 
+pub(super) fn run_git_with_input_and_env(
+    args: impl IntoIterator<Item = OsString>,
+    proxy: &ProxySettings,
+    retryable: bool,
+    initial_step: Option<&str>,
+    input: Option<Vec<u8>>,
+    envs: &[(&str, &std::ffi::OsStr)],
+    observer: &dyn DownloadObserver,
+) -> Result<Output> {
+    run_git_inner(args, proxy, retryable, initial_step, input, envs, observer)
+}
+
 fn run_git_inner(
     args: impl IntoIterator<Item = OsString>,
     proxy: &ProxySettings,
@@ -246,6 +258,7 @@ fn report_git_progress(
             match update.kind {
                 GitProgressKind::Transfer => "Receiving objects",
                 GitProgressKind::Checkout => "Writing files",
+                GitProgressKind::Resolving => "Resolving deltas",
             },
             update.current,
             update.total
@@ -264,6 +277,7 @@ fn read_all(mut reader: impl Read) -> Vec<u8> {
 enum GitProgressKind {
     Transfer,
     Checkout,
+    Resolving,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -321,6 +335,7 @@ fn parse_git_progress(line: &str) -> Option<GitProgress> {
     let kind = match label.trim() {
         "Receiving objects" => GitProgressKind::Transfer,
         "Updating files" | "Checking out files" => GitProgressKind::Checkout,
+        "Resolving deltas" => GitProgressKind::Resolving,
         _ => return None,
     };
     let open = rest.find('(')?;
@@ -449,6 +464,9 @@ mod tests {
         assert_eq!((receiving.current, receiving.total), (450, 1001));
         let updating = parse_git_progress("Updating files: 100% (10/10), done.").unwrap();
         assert_eq!((updating.current, updating.total), (10, 10));
+        let resolving = parse_git_progress("Resolving deltas:  60% (6/10)").unwrap();
+        assert_eq!((resolving.current, resolving.total), (6, 10));
+        assert_eq!(resolving.kind, GitProgressKind::Resolving);
         assert!(parse_git_progress("remote: Enumerating objects: 10, done.").is_none());
         assert!(parse_git_progress("Receiving objects:  45%").is_none());
         assert!(parse_git_progress("Receiving objects: 0% (0/0)").is_none());

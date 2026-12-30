@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 use sha2::{Digest, Sha256};
 
 use crate::api::artifacts::{ExtractedArchive, StagedSkill};
-use crate::api::native::{app_state, js_error, run_blocking, run_blocking_silently};
+use crate::api::native::{app_state, js_error, run_short_blocking, run_task};
 use crate::core::archive::extract_zip;
 use crate::core::content_identity::ContentSummary;
 use crate::core::directory_scan::{DirectoryScan, PathInfo, inspect, scan_directory};
@@ -16,7 +16,7 @@ use crate::core::local_import::common::{
 use crate::core::local_import::discovery::scan_skill_root;
 use crate::core::local_import::staging::stage_skill;
 use crate::core::metadata::{SkillMetadata, read_limited_text_file};
-use crate::core::operations::OperationContext;
+use crate::core::operations::{OperationContext, OperationEvent};
 
 /// Filesystem observations and low-level artifact primitives shared with TSX.
 #[module]
@@ -51,7 +51,8 @@ pub struct SkillScanResult {
 impl FsNative {
     /// Inspects paths without following links for the entry's own type.
     pub async fn inspect_paths(paths: Vec<String>) -> std::result::Result<Vec<PathInfo>, JsError> {
-        run_blocking(move || Ok(paths.iter().map(|path| inspect(Path::new(path))).collect())).await
+        run_short_blocking(move || Ok(paths.iter().map(|path| inspect(Path::new(path))).collect()))
+            .await
     }
 
     /// Reads a UTF-8 file with one bounded read for paths outside dataDir grants.
@@ -59,19 +60,20 @@ impl FsNative {
         path: String,
         max_bytes: u64,
     ) -> std::result::Result<Option<String>, JsError> {
-        run_blocking(move || read_limited_text_file(Path::new(&path), max_bytes)).await
+        run_short_blocking(move || read_limited_text_file(Path::new(&path), max_bytes)).await
     }
 
     /// Computes a directory tree's content hash, file count and total bytes.
     pub async fn content_summary(path: String) -> std::result::Result<ContentSummary, JsError> {
-        run_blocking(move || crate::core::content_identity::content_summary(Path::new(&path))).await
+        run_short_blocking(move || crate::core::content_identity::content_summary(Path::new(&path)))
+            .await
     }
 
     /// Resolves a local import input into a canonical folder or ZIP file path.
     pub async fn resolve_local_path(
         input: String,
     ) -> std::result::Result<ResolvedLocalPath, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let (path, kind) = resolve_local_input(&input)?;
             Ok(ResolvedLocalPath {
                 path: display_path(&path),
@@ -86,14 +88,14 @@ impl FsNative {
         path: String,
         max_entries: u64,
     ) -> std::result::Result<DirectoryScan, JsError> {
-        run_blocking(move || scan_directory(Path::new(&path), max_entries)).await
+        run_short_blocking(move || scan_directory(Path::new(&path), max_entries)).await
     }
 
     /// Walks one real directory and returns every SKILL.md candidate plus issues.
     pub async fn scan_skill_candidates(
         root: String,
     ) -> std::result::Result<SkillScanResult, JsError> {
-        run_blocking(move || {
+        run_short_blocking(move || {
             let scan = scan_skill_root(Path::new(&root))?;
             Ok(SkillScanResult {
                 candidates: scan
@@ -124,10 +126,11 @@ impl FsNative {
         path: String,
         old_digest: Option<String>,
         task_id: String,
+        on_event: Callback<OperationEvent>,
     ) -> std::result::Result<Option<Instance<ExtractedArchive>>, JsError> {
         let state = app_state().map_err(js_error)?;
         let staging_dir = state.repo.staging_dir();
-        let extracted = run_blocking_silently(task_id, move |context| {
+        let extracted = run_task(task_id, on_event, move |context| {
             extract_zip_artifact(
                 Path::new(&path),
                 &staging_dir,
@@ -139,14 +142,15 @@ impl FsNative {
         Ok(extracted.map(Instance::new))
     }
 
-    /// Copies one candidate into a staged artifact for an atomic commit.
+    /// Copies one candidate into a staged artifact with staging progress events.
     pub async fn stage_skill(
         source_root: String,
         metadata: SkillMetadata,
         task_id: String,
+        on_event: Callback<OperationEvent>,
     ) -> std::result::Result<StagedSkill, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_silently(task_id, move |context| {
+        run_task(task_id, on_event, move |context| {
             let downloaded = stage_skill(
                 &state.repo.staging_dir(),
                 Path::new(&source_root),

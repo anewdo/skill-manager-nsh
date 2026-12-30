@@ -1,32 +1,21 @@
-use std::path::PathBuf;
-
 use nsh_core::element::Instance;
 use nsh_core::prelude::*;
 
-use crate::api::artifacts::{RepositorySnapshot, SnapshotCandidate, StagedSkill, snapshot_core_of};
-use crate::api::native::{app_state, js_error, run_blocking_silently, run_blocking_with_progress};
-use crate::core::error::AppError;
-use crate::core::local_import::staging::stage_skill;
-use crate::core::metadata::SkillMetadata;
+use crate::api::artifacts::{
+    PreparedUrlRoot, RepositorySnapshot, SnapshotCandidate, StagedSkill, snapshot_core_of,
+};
+use crate::api::native::{app_state, js_error, run_task};
 use crate::core::model::SkillSource;
 use crate::core::operations::OperationEvent;
-use crate::core::skill_path::safe_relative_path;
 use crate::core::sources::github::common::GitIdentity;
 use crate::core::sources::github::input as github_input;
-use crate::core::sources::github::repository::prepare_download;
+use crate::core::sources::github::repository::{download_into_staging, prepare_roots};
 use crate::core::sources::github::snapshot::RepositorySnapshot as CoreRepositorySnapshot;
 use crate::core::sources::github::updates;
 
 /// Snapshot-level GitHub primitives for URL import orchestration in TSX.
 #[module]
 pub struct GitNative;
-
-#[derive(Debug, JsObject)]
-pub struct UrlRootValidation {
-    pub root: String,
-    #[prop(nullable)]
-    pub error: Option<AppError>,
-}
 
 #[derive(Debug, JsObject)]
 pub struct GitRemoteTarget {
@@ -47,9 +36,10 @@ impl GitNative {
     pub async fn discover(
         input: String,
         task_id: String,
+        on_event: Callback<OperationEvent>,
     ) -> std::result::Result<RepositorySnapshot, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_silently(task_id, move |context| {
+        run_task(task_id, on_event, move |context| {
             let parsed = github_input::parse(&input)?;
             let url = format!("https://github.com/{}.git", parsed.repository);
             let network = state.store.settings()?.network();
@@ -60,91 +50,66 @@ impl GitNative {
                 &network,
                 &context,
             )?;
+            let reference = snapshot.reference.clone();
             Ok(RepositorySnapshot::new(
                 snapshot,
-                parsed.repository,
+                parsed.repository.clone(),
                 candidates
                     .into_iter()
-                    .map(|(path, metadata)| SnapshotCandidate { path, metadata })
+                    .map(|(path, metadata)| {
+                        let source =
+                            github_input::source(&parsed.repository, Some(&reference), &path);
+                        let (source, source_error) = match source {
+                            Ok(source) => (Some(source), None),
+                            Err(error) => (None, Some(error)),
+                        };
+                        SnapshotCandidate {
+                            path,
+                            metadata,
+                            source,
+                            source_error,
+                        }
+                    })
                     .collect(),
             ))
         })
         .await
     }
 
-    /// Validates selected paths against the snapshot tree before materializing.
-    pub async fn validate_roots(
+    /// Validates selected roots against one tree read, prefetches their blobs
+    /// once, and stages each root in isolation with per-root results. `commit` on
+    /// each staged instance happens later under the TSX write lock.
+    pub async fn prepare_roots(
         snapshot: Instance<RepositorySnapshot>,
         roots: Vec<String>,
         task_id: String,
         on_event: Callback<OperationEvent>,
-    ) -> std::result::Result<Vec<UrlRootValidation>, JsError> {
+    ) -> std::result::Result<Vec<Instance<PreparedUrlRoot>>, JsError> {
         let snapshot = snapshot_core_of(&snapshot)?;
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        let prepared = run_task(task_id, on_event, move |context| {
             let proxy = state.store.settings()?.proxy;
-            let results: Vec<UrlRootValidation> =
-                match snapshot.validate_roots(&roots, &proxy, &context) {
-                    Ok(results) => roots
-                        .iter()
-                        .zip(results)
-                        .map(|(root, result)| UrlRootValidation {
-                            root: root.clone(),
-                            error: result.err(),
-                        })
-                        .collect(),
-                    Err(error) => roots
-                        .iter()
-                        .map(|root| UrlRootValidation {
-                            root: root.clone(),
-                            error: Some(error.clone()),
-                        })
-                        .collect(),
-                };
-            Ok(results)
+            prepare_roots(
+                &snapshot,
+                &roots,
+                &state.repo.staging_dir(),
+                &proxy,
+                &context,
+            )
         })
-        .await
-    }
-
-    /// Materializes selected snapshot paths in the shared checkout.
-    pub async fn materialize(
-        snapshot: Instance<RepositorySnapshot>,
-        roots: Vec<String>,
-        task_id: String,
-        on_event: Callback<OperationEvent>,
-    ) -> std::result::Result<(), JsError> {
-        let snapshot = snapshot_core_of(&snapshot)?;
-        let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
-            let proxy = state.store.settings()?.proxy;
-            snapshot.materialize(&roots, &proxy, &context)
-        })
-        .await
-    }
-
-    /// Stages one snapshot path with its revision and Git identity attached.
-    pub async fn stage_skill(
-        snapshot: Instance<RepositorySnapshot>,
-        root: String,
-        metadata: SkillMetadata,
-        task_id: String,
-    ) -> std::result::Result<StagedSkill, JsError> {
-        let snapshot = snapshot_core_of(&snapshot)?;
-        let state = app_state().map_err(js_error)?;
-        run_blocking_silently(task_id, move |context| {
-            let source_root: PathBuf = if root.is_empty() {
-                snapshot.checkout.clone()
-            } else {
-                snapshot.checkout.join(safe_relative_path(&root)?)
-            };
-            let mut downloaded =
-                stage_skill(&state.repo.staging_dir(), &source_root, &metadata, &context)?;
-            let proxy = state.store.settings()?.proxy;
-            downloaded.revision = Some(snapshot.revision.clone());
-            downloaded.git_identity = Some(snapshot.identity(&root, &proxy, &context)?);
-            Ok(StagedSkill::from_downloaded(downloaded, None))
-        })
-        .await
+        .await?;
+        // Wrap native instances into JS class instances back on the engine thread.
+        Ok(prepared
+            .into_iter()
+            .map(|item| match item.result {
+                Ok(downloaded) => PreparedUrlRoot::with_staged(
+                    item.root,
+                    StagedSkill::from_downloaded(downloaded, None),
+                ),
+                Err(error) => PreparedUrlRoot::failed(item.root, error),
+            })
+            .map(Instance::new)
+            .collect())
     }
 
     /// Resolves the remote reference and revision of a GitHub source URL.
@@ -155,7 +120,7 @@ impl GitNative {
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<GitRemoteTarget, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let network = state.store.settings()?.network();
             let target = updates::resolve_target(&url, git_ref.as_deref(), &network, &context)?;
@@ -177,7 +142,7 @@ impl GitNative {
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<RepositorySnapshot, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let network = state.store.settings()?.network();
             let mut snapshot = CoreRepositorySnapshot::fetch(
@@ -193,20 +158,27 @@ impl GitNative {
         .await
     }
 
-    /// Resolves one snapshot Skill root and its Git identity.
+    /// Resolves one snapshot Skill root and its Git identity, trying `known_root`
+    /// with a pure `ls-tree` lookup before falling back to a candidate scan.
     pub async fn inspect_snapshot_skill(
         snapshot: Instance<RepositorySnapshot>,
         source: SkillSource,
+        known_root: Option<String>,
         task_id: String,
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<SnapshotSkill, JsError> {
         let snapshot = snapshot_core_of(&snapshot)?;
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let proxy = state.store.settings()?.proxy;
-            let root = updates::skill_root(&snapshot, &source, &proxy, &context)?;
-            let identity = snapshot.identity(&root, &proxy, &context)?;
+            let (root, identity) = updates::inspect_skill(
+                &snapshot,
+                &source,
+                known_root.as_deref(),
+                &proxy,
+                &context,
+            )?;
             Ok(SnapshotSkill { root, identity })
         })
         .await
@@ -221,10 +193,10 @@ impl GitNative {
     ) -> std::result::Result<StagedSkill, JsError> {
         let snapshot = snapshot_core_of(&snapshot)?;
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             context.check_cancelled()?;
             let proxy = state.store.settings()?.proxy;
-            let downloaded = prepare_download(
+            let downloaded = download_into_staging(
                 &snapshot,
                 &root,
                 &state.repo.staging_dir(),

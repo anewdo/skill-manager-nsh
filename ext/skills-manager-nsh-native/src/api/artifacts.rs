@@ -16,6 +16,11 @@ pub struct SnapshotCandidate {
     pub path: String,
     #[prop(nullable)]
     pub metadata: Option<SkillMetadata>,
+    /// Canonical source built by the Rust URL source constructor.
+    #[prop(nullable)]
+    pub source: Option<SkillSource>,
+    #[prop(nullable)]
+    pub source_error: Option<AppError>,
 }
 
 /// One staged or downloaded Skill whose temporary directory lives with the JS instance.
@@ -142,6 +147,52 @@ impl RepositorySnapshot {
     #[getter]
     pub fn candidates(&self) -> Vec<SnapshotCandidate> {
         self.candidates.clone()
+    }
+}
+
+/// Result of staging one URL root into its own isolated temporary directory.
+#[class]
+pub struct PreparedUrlRoot {
+    root: String,
+    staged: Option<Instance<StagedSkill>>,
+    error: Option<AppError>,
+}
+
+impl PreparedUrlRoot {
+    pub(crate) fn with_staged(root: String, staged: StagedSkill) -> Self {
+        Self {
+            root,
+            staged: Some(Instance::new(staged)),
+            error: None,
+        }
+    }
+
+    pub(crate) fn failed(root: String, error: AppError) -> Self {
+        Self {
+            root,
+            staged: None,
+            error: Some(error),
+        }
+    }
+}
+
+#[class]
+impl PreparedUrlRoot {
+    /// Snapshot path this preparation item belongs to.
+    #[getter]
+    pub fn root(&self) -> String {
+        self.root.clone()
+    }
+
+    /// Per-root failure, or null when this root staged successfully.
+    #[getter]
+    pub fn error(&self) -> Option<AppError> {
+        self.error.clone()
+    }
+
+    /// The staged skill instance on success; null when preparation failed.
+    pub fn staged(&self) -> Option<Instance<StagedSkill>> {
+        self.staged.clone()
     }
 }
 

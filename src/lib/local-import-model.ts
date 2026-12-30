@@ -1,5 +1,9 @@
 import { createHash } from "crypto";
 import { join } from "path";
+import {
+  folderSource as buildFolderSource,
+  zipSource as buildZipSource,
+} from "skills-manager-nsh-native";
 import { displayPath, isWindows, pathKey } from "./paths";
 import { LIBRARY_WRITE_KEY, skillSourceLockKey } from "./write-locks";
 import type {
@@ -87,22 +91,11 @@ export function agentCandidateIdentity(agentKey: string, root: string): string {
 }
 
 export function folderRecordSource(candidateRoot: string): SkillSource {
-  const path = displayPath(candidateRoot);
-  return {
-    sourceType: "folder",
-    sourceKey: `folder:${pathKey(path)}`,
-    path,
-  };
+  return buildFolderSource(candidateRoot);
 }
 
 export function zipRecordSource(zipPath: string, relativeRoot: string): SkillSource {
-  const path = displayPath(zipPath);
-  return {
-    sourceType: "zip",
-    sourceKey: `zip:${pathKey(path)}#${relativeRoot}`,
-    subpath: relativeRoot,
-    path,
-  };
+  return buildZipSource(zipPath, relativeRoot);
 }
 
 export function joinRelative(root: string, relativeRoot: string): string {

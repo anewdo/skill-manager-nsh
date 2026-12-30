@@ -8,6 +8,7 @@ fn native(registry: &mut Registry) {
     registry.module::<api::native::AppNative>();
     registry.module::<api::http::HttpNative>();
     registry.module::<api::sources::SourcesNative>();
+    registry.module::<api::sources::LocalSourceNative>();
     registry.module::<api::fs::FsNative>();
     registry.module::<api::store::StoreNative>();
     registry.module::<api::agents::AgentsNative>();
@@ -19,5 +20,6 @@ fn native(registry: &mut Registry) {
     registry
         .class::<api::artifacts::StagedSkill>()
         .class::<api::artifacts::RepositorySnapshot>()
+        .class::<api::artifacts::PreparedUrlRoot>()
         .class::<api::artifacts::ExtractedArchive>();
 }

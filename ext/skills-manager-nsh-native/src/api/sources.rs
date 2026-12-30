@@ -1,7 +1,9 @@
+use std::path::Path;
+
 use nsh_core::prelude::*;
 
 use crate::api::artifacts::StagedSkill;
-use crate::api::native::{app_state, js_error, run_blocking, run_blocking_with_progress};
+use crate::api::native::{app_state, js_error, run_task};
 use crate::core::model::SkillSource;
 use crate::core::operations::OperationEvent;
 use crate::core::sources::common::{canonical_source, download as download_source};
@@ -10,11 +12,43 @@ use crate::core::sources::common::{canonical_source, download as download_source
 #[module]
 pub struct SourcesNative;
 
+/// Synchronous canonical `SkillSource` constructors for local imports.
+#[module]
+pub struct LocalSourceNative;
+
+#[module(flat)]
+impl LocalSourceNative {
+    /// Builds the canonical folder lineage (and its `source_key`) from a directory path.
+    pub fn folder_source(path: String) -> std::result::Result<SkillSource, JsError> {
+        let path = Path::new(&path);
+        if !path.is_absolute() {
+            return Err(js_error(crate::core::error::AppError::invalid_input(
+                "local folder source path must be absolute",
+            )));
+        }
+        Ok(SkillSource::folder(path))
+    }
+
+    /// Builds the canonical ZIP entry lineage from the archive path and entry root.
+    pub fn zip_source(
+        path: String,
+        relative_root: String,
+    ) -> std::result::Result<SkillSource, JsError> {
+        let path = Path::new(&path);
+        if !path.is_absolute() {
+            return Err(js_error(crate::core::error::AppError::invalid_input(
+                "local zip source path must be absolute",
+            )));
+        }
+        Ok(SkillSource::zip(path, &relative_root))
+    }
+}
+
 #[module]
 impl SourcesNative {
     /// Validates a stored source and returns its canonical form.
     pub async fn canonicalize(source: SkillSource) -> std::result::Result<SkillSource, JsError> {
-        run_blocking(move || canonical_source(source)).await
+        crate::api::native::run_short_blocking(move || canonical_source(source)).await
     }
 
     /// Downloads a remote Skill source; the instance's lifetime owns the files.
@@ -24,7 +58,7 @@ impl SourcesNative {
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<StagedSkill, JsError> {
         let state = app_state().map_err(js_error)?;
-        run_blocking_with_progress(task_id, on_event, move |context| {
+        run_task(task_id, on_event, move |context| {
             let source = canonical_source(source)?;
             let network = state.store.settings()?.network();
             let downloaded = download_source(&state.repo, &source, &network, &context)?;

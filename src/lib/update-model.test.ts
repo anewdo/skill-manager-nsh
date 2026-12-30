@@ -5,6 +5,7 @@ import {
   reusableVerification,
   reusedByRevision,
   reusedByTree,
+  treeChangedRemoteContent,
   updateStateFor,
   verificationMatches,
 } from "./update-model";
@@ -176,8 +177,24 @@ test("downloaded content records Git verification only when identity exists", ()
   expect(plain).toEqual({ hash: "plain-hash", revision: "digest-1", verification: null });
 });
 
+test("tree-changed check reports available without hashing and keeps prior verification", () => {
+  const stored = verification();
+  const next = identity({ revision: "b".repeat(40), tree: "u".repeat(40) });
+  const changed = treeChangedRemoteContent(stored, next.revision);
+
+  expect(changed.hash).toBeNull();
+  expect(changed.revision).toBe(next.revision);
+  expect(changed.verification).toBe(stored);
+  expect(changed.verification?.identity.tree).toBe(stored.identity.tree);
+  expect(updateStateFor(skill({ baselineHash: stored.baselineHash }), changed.hash)).toBe(
+    "available",
+  );
+  expect(reusedByRevision(stored, next.revision)).toBeNull();
+});
+
 test("update state compares the remote hash against the installed baseline", () => {
   expect(updateStateFor(skill({ baselineHash: "same" }), "same")).toBe("up_to_date");
   expect(updateStateFor(skill({ baselineHash: "old" }), "new")).toBe("available");
   expect(updateStateFor(skill({ baselineHash: null }), "new")).toBe("available");
+  expect(updateStateFor(skill({ baselineHash: null }), null)).toBe("available");
 });

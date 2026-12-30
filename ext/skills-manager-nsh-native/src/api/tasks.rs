@@ -1,6 +1,6 @@
 use nsh_core::prelude::*;
 
-use crate::api::native::{js_error, run_blocking};
+use crate::api::native::{js_error, run_short_blocking};
 use crate::core::tasks;
 
 /// Shared cancellation tokens for TSX-orchestrated operations.
@@ -21,7 +21,7 @@ impl TasksNative {
 
     /// Cancels all active operation tasks; instances clean up via dispose or GC.
     pub async fn shutdown() -> std::result::Result<(), JsError> {
-        run_blocking(|| {
+        run_short_blocking(|| {
             tasks::cancel_all();
             tasks::clear();
             Ok(())

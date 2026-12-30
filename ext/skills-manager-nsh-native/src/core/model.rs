@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use nsh_core::prelude::{JsObject, PropEnum};
 use serde::{Deserialize, Serialize};
 
@@ -182,7 +184,6 @@ pub struct PendingDeployment {
     pub dir_name: String,
     pub mode: DeployMode,
     pub final_path: String,
-    pub staging_path: Option<String>,
     pub backup_path: Option<String>,
     /// Set when a rollback could not put the filesystem back; writes stay closed.
     pub recovery_failed: bool,
@@ -266,6 +267,40 @@ pub struct SkillSource {
 impl SkillSource {
     pub fn is_remote(&self) -> bool {
         self.source_type.is_remote()
+    }
+
+    /// Canonical lineage of one local folder candidate.
+    pub fn folder(path: &Path) -> Self {
+        Self {
+            source_type: SourceType::Folder,
+            source_key: format!("folder:{}", super::agents::paths::path_key(path)),
+            marketplace_skill_id: None,
+            repository: None,
+            git_ref: None,
+            subpath: None,
+            url: None,
+            path: Some(super::agents::paths::display(path)),
+            digest: None,
+        }
+    }
+
+    /// Canonical lineage of one skill directory inside a local ZIP archive.
+    pub fn zip(path: &Path, relative_root: &str) -> Self {
+        Self {
+            source_type: SourceType::Zip,
+            source_key: format!(
+                "zip:{}#{}",
+                super::agents::paths::path_key(path),
+                relative_root
+            ),
+            marketplace_skill_id: None,
+            repository: None,
+            git_ref: None,
+            subpath: Some(relative_root.to_string()),
+            url: None,
+            path: Some(super::agents::paths::display(path)),
+            digest: None,
+        }
     }
 }
 
