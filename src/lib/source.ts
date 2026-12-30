@@ -1,102 +1,41 @@
-import { appError } from "./errors";
-import type { SkillSource } from "./types";
+import type { InstalledSkill, SkillSource } from "./types";
 
-/** Builds the canonical source of a skills.sh marketplace entry. */
-export function marketplaceSource(source: string, skillId: string): SkillSource {
-  const trimmedSource = source.trim();
-  const normalizedSkillId = normalizeSkillId(skillId);
-  if (trimmedSource.includes("/")) {
-    return githubSource(trimmedSource, normalizedSkillId);
+/** 市场身份优先，解析目录前后可使用同一缓存键；显式引用只使用目录身份。 */
+export function sourceIdentityKeys(source: SkillSource): string[] {
+  if (source.sourceType !== "github") {
+    return [source.sourceKey];
   }
-  return wellKnownSource(trimmedSource, normalizedSkillId);
+  const keys: string[] = [];
+  if (source.gitRef == null && source.marketplaceSkillId != null) {
+    keys.push(`marketplace:${source.repository}/${source.marketplaceSkillId}`);
+  }
+  if (source.subpath != null) {
+    keys.push(`root:${source.sourceKey}`);
+  }
+  return keys;
 }
 
-function githubSource(source: string, skillId: string): SkillSource {
-  const segments = source.split("/");
-  if (segments.length !== 2) {
-    throw appError("INVALID_INPUT", "GitHub source must use the owner/repository form");
+export function installedSourceIndex(
+  skills: readonly InstalledSkill[],
+): Map<string, InstalledSkill> {
+  const index = new Map<string, InstalledSkill>();
+  for (const skill of skills) {
+    if (skill.source !== null) {
+      for (const key of sourceIdentityKeys(skill.source)) {
+        index.set(key, skill);
+      }
+    }
   }
-  const [owner, rawRepository] = segments;
-  if (!validGithubOwner(owner)) {
-    throw appError("INVALID_INPUT", "invalid GitHub repository owner");
-  }
-  const repositoryName = rawRepository.endsWith(".git")
-    ? rawRepository.slice(0, -4)
-    : rawRepository;
-  const repository = repositoryName.toLowerCase();
-  if (!validGithubRepository(repository)) {
-    throw appError("INVALID_INPUT", "invalid GitHub repository name");
-  }
-  const ownerName = owner.toLowerCase();
-  const fullName = `${ownerName}/${repository}`;
-  return {
-    sourceType: "github",
-    marketplaceSkillId: skillId,
-    sourceKey: `github:${fullName}/${skillId}`,
-    repository: fullName,
-    url: `https://github.com/${fullName}.git`,
-  };
+  return index;
 }
 
-function wellKnownSource(domain: string, skillId: string): SkillSource {
-  const normalized = domain.toLowerCase();
-  if (!validDomain(normalized)) {
-    throw appError("INVALID_INPUT", "invalid skills.sh website domain");
+export function findInstalledSource(
+  index: ReadonlyMap<string, InstalledSkill>,
+  source: SkillSource,
+): InstalledSkill | null {
+  for (const key of sourceIdentityKeys(source)) {
+    const skill = index.get(key);
+    if (skill !== undefined) return skill;
   }
-  return {
-    sourceType: "well_known",
-    sourceKey: `well_known:${normalized}/${skillId}`,
-    url: `https://skills.sh/site/${normalized}/${skillId}`,
-  };
-}
-
-function normalizeSkillId(skillId: string): string {
-  const trimmed = skillId.trim();
-  if (
-    trimmed.length === 0 ||
-    /[\\:?#]/.test(trimmed) ||
-    /[\u0000-\u001f\u007f]/.test(trimmed) ||
-    trimmed.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
-  ) {
-    throw appError("INVALID_INPUT", "invalid skills.sh skill ID");
-  }
-  return trimmed;
-}
-
-function validGithubOwner(owner: string): boolean {
-  return (
-    owner.length > 0 &&
-    !owner.startsWith("-") &&
-    !owner.endsWith("-") &&
-    /^[A-Za-z0-9-]+$/.test(owner)
-  );
-}
-
-function validGithubRepository(repository: string): boolean {
-  return (
-    repository.length > 0 &&
-    repository !== "." &&
-    repository !== ".." &&
-    /^[A-Za-z0-9._-]+$/.test(repository)
-  );
-}
-
-function validDomain(domain: string): boolean {
-  if (
-    domain.length === 0 ||
-    domain.length > 253 ||
-    domain.startsWith(".") ||
-    domain.endsWith(".")
-  ) {
-    return false;
-  }
-  return domain.split(".").every((label) => {
-    return (
-      label.length > 0 &&
-      label.length <= 63 &&
-      !label.startsWith("-") &&
-      !label.endsWith("-") &&
-      /^[A-Za-z0-9-]+$/.test(label)
-    );
-  });
+  return null;
 }

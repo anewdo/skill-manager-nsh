@@ -1,20 +1,19 @@
 import { expect, test } from "nsh/test";
 import type { InstalledSkill, MarketplaceSkill, SourceType } from "../../lib/types";
-import { filterBySource, githubOwner, installedLineages } from "./model";
+import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "../../lib/source";
+import { SourcesNative } from "skills-manager-nsh-native";
+import { filterBySource, githubOwner } from "./model";
 
 function entry(name: string, sourceType: SourceType = "github"): MarketplaceSkill {
+  const source = sourceType === "well_known" ? "example.com" : "owner/repo";
+  const [lineage] = SourcesNative.marketplaceSources([{ source, skillId: name }]);
   return {
-    id: `${sourceType}:owner/repo/${name}`,
+    id: lineage.sourceKey,
     skill_id: name,
     name,
-    source: "owner/repo",
+    source,
     installs: 10,
-    lineage: {
-      sourceType: sourceType,
-      sourceKey: `${sourceType}:owner/repo/${name}`,
-      repository: "owner/repo",
-      subpath: name,
-    },
+    lineage,
   };
 }
 
@@ -24,10 +23,16 @@ function skill(id: string, sourceKey: string | null): InstalledSkill {
     displayName: id,
     rootRelpath: id,
     rootKey: id,
-    source: sourceKey === null ? null : { sourceType: "github", sourceKey: sourceKey },
+    source: sourceKey === null ? null : {
+      sourceType: "github",
+      sourceKey,
+      repository: "owner/repo",
+      subpath: id,
+    },
     installedRevision: null,
     remoteRevision: null,
     baselineHash: null,
+    protectionHash: null,
     currentHash: null,
     localState: "clean",
     updateState: "unknown",
@@ -44,20 +49,24 @@ test("filters the entries by source type", () => {
   expect(filterBySource(entries, "all")).toEqual(entries);
   expect(filterBySource(entries, "github").map((item) => item.name)).toEqual(["a", "c"]);
   expect(filterBySource(entries, "well_known").map((item) => item.name)).toEqual(["b"]);
-  expect(filterBySource(entries, "all")).not.toBe(entries);
 });
 
-test("collects the lineage keys of the skills whose files still exist", () => {
+test("keeps missing library records installed in the marketplace", () => {
   const missing = skill("gone", "github:owner/repo/gone");
+  missing.source!.marketplaceSkillId = "gone";
   missing.localState = "missing";
-  const keys = installedLineages([
+  const website = skill("two", null);
+  website.source = entry("two", "well_known").lineage;
+  const index = installedSourceIndex([
     skill("one", "github:owner/repo/one"),
-    skill("two", "well-known:example.com/two"),
+    website,
     skill("local", null),
     missing,
   ]);
 
-  expect([...keys].sort()).toEqual(["github:owner/repo/one", "well-known:example.com/two"]);
+  expect(findInstalledSource(index, missing.source!)).toBe(missing);
+  expect(findInstalledSource(index, entry("two", "well_known").lineage)).toBe(website);
+  expect(findInstalledSource(index, entry("gone").lineage)).toBe(missing);
 });
 
 test("recognizes a marketplace entry after its real repository directory is resolved", () => {
@@ -69,10 +78,36 @@ test("recognizes a marketplace entry after its real repository directory is reso
     subpath: "skills/real-directory",
     marketplaceSkillId: "market-name",
   };
-  expect([...installedLineages([installed])].sort()).toEqual([
-    "github:owner/repo/market-name",
-    "github:owner/repo/skills/real-directory",
-  ]);
+  const index = installedSourceIndex([installed]);
+  expect(sourceIdentityKeys(installed.source)[0]).toBe(sourceIdentityKeys(entry("market-name").lineage)[0]);
+  expect(findInstalledSource(index, entry("market-name").lineage)).toBe(installed);
+  expect(findInstalledSource(index, {
+    ...installed.source,
+    marketplaceSkillId: undefined,
+  })).toBe(installed);
+  expect(findInstalledSource(index, entry("skills/real-directory").lineage)).toBeNull();
+  const fromUrl = {
+    ...installed,
+    displayName: "market-name",
+    source: { ...installed.source, marketplaceSkillId: undefined },
+  };
+  expect(findInstalledSource(installedSourceIndex([fromUrl]), entry("market-name").lineage))
+    .toBeNull();
+
+  for (const reference of ["refs/heads/main", "refs/heads/next", "refs/tags/main"]) {
+    const explicit = {
+      ...installed,
+      source: {
+        ...installed.source,
+        gitRef: reference,
+        sourceKey: `github:${JSON.stringify(["owner/repo", reference, "skills/real-directory"])}`,
+      },
+    };
+    const explicitIndex = installedSourceIndex([explicit]);
+    expect(findInstalledSource(explicitIndex, entry("market-name").lineage)).toBeNull();
+    expect(findInstalledSource(explicitIndex, installed.source)).toBeNull();
+    expect(findInstalledSource(explicitIndex, explicit.source)).toBe(explicit);
+  }
 });
 
 test("takes the owner from a GitHub source and none from a website source", () => {

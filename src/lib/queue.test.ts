@@ -1,8 +1,8 @@
 import { expect, test } from "nsh/test";
-import { createOperationQueue } from "./queue";
+import { createOperationQueue, pendingOperations, updatingSkillIds } from "./queue";
 import { agentKeysForTargets, busyDeploymentAgents } from "./deploy";
-import { deploymentLocks, LIBRARY_WRITE_KEY } from "./write-locks";
-import type { AgentSummary, AppError, OperationSnapshot, OperationContext } from "./types";
+import { deploymentLocks, LIBRARY_WRITE_KEY, skillSourceLockKey, targetRootLockKey } from "./write-locks";
+import type { AgentSummary, AppError, DeploymentAgent, OperationSnapshot, OperationContext } from "./types";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -36,6 +36,9 @@ test("deployment tasks protect every directory member from queueing through thei
 
   for (const state of ["succeeded", "failed", "cancelled"] as const) {
     const queue = createOperationQueue({ cancelTask: () => {} });
+    const busyAgents = () => [...busyDeploymentAgents(
+      pendingOperations(Object.values(queue.operations())), {}, new Set(),
+    )];
     const gate = deferred<void>();
     const started = deferred<void>();
     const terminal = deferred<OperationSnapshot>();
@@ -45,7 +48,7 @@ test("deployment tasks protect every directory member from queueing through thei
       run: () => { started.resolve(); return gate.promise; },
       onTerminal: terminal.resolve,
     });
-    expect([...busyDeploymentAgents(Object.values(queue.operations()))]).toEqual(["a", "b"]);
+    expect(busyAgents()).toEqual(["a", "b"]);
     await started.promise;
     const secondId = queue.start({
       kind: "undeploy", deploymentAgentKeys: members,
@@ -54,18 +57,18 @@ test("deployment tasks protect every directory member from queueing through thei
     expect(queue.operation(firstId)?.state).toBe("running");
     expect(queue.operation(secondId)?.state).toBe("queued");
     queue.cancel(secondId);
-    expect([...busyDeploymentAgents(Object.values(queue.operations()))]).toEqual(["a", "b"]);
+    expect(busyAgents()).toEqual(["a", "b"]);
     if (state === "succeeded") {
       gate.resolve();
     } else {
       if (state === "cancelled") {
         queue.cancel(firstId);
-        expect([...busyDeploymentAgents(Object.values(queue.operations()))]).toEqual(["a", "b"]);
+        expect(busyAgents()).toEqual(["a", "b"]);
       }
       gate.reject({ code: state === "cancelled" ? "CANCELLED" : "IO", message: state, retryable: false });
     }
     expect((await terminal.promise).state).toBe(state);
-    expect([...busyDeploymentAgents(Object.values(queue.operations()))]).toEqual([]);
+    expect(busyAgents()).toEqual([]);
   }
 });
 
@@ -74,6 +77,100 @@ async function flush(times = 6): Promise<void> {
     await Promise.resolve();
   }
 }
+
+test("updates track Skills from queueing through each terminal state and derive current deployed Agents", async () => {
+  for (const state of ["succeeded", "failed", "cancelled"] as const) {
+    const queue = createOperationQueue({ cancelTask: () => {} });
+    const gate = deferred<void>();
+    const done = deferred<OperationSnapshot>();
+    const localGate = deferred<void>();
+    const localDone = deferred<OperationSnapshot>();
+    const active = () => pendingOperations(Object.values(queue.operations()));
+    const update = queue.start({ kind: "apply_update", updatingSkillIds: ["one"],
+      run: () => gate.promise, onTerminal: done.resolve });
+    const local = queue.start({ kind: "import_local", updatingSkillIds: ["two", "three"],
+      run: () => localGate.promise, onTerminal: localDone.resolve });
+    expect([...updatingSkillIds(active())]).toEqual(["one", "two", "three"]);
+    const deployments: Record<string, DeploymentAgent[]> = {};
+    expect([...busyDeploymentAgents(active(), deployments, updatingSkillIds(active()))]).toEqual([]);
+    deployments.one = [{ key: "visible", display_name: "Visible" }, { key: "hidden", display_name: "Hidden" }];
+    deployments.two = [{ key: "visible", display_name: "Visible" }];
+    expect([...busyDeploymentAgents(active(), deployments, updatingSkillIds(active()))]).toEqual(["visible", "hidden"]);
+    await flush();
+    expect([...updatingSkillIds(active())]).toEqual(["one", "two", "three"]);
+    if (state === "succeeded") gate.resolve();
+    else {
+      if (state === "cancelled") queue.cancel(update);
+      gate.reject({ code: state === "cancelled" ? "CANCELLED" : "IO", message: state, retryable: false });
+    }
+    expect((await done.promise).state).toBe(state);
+    await flush();
+    expect([...updatingSkillIds(active())]).toEqual(["two", "three"]);
+    expect([...busyDeploymentAgents(active(), deployments, updatingSkillIds(active()))]).toEqual(["visible"]);
+    queue.cancel(local);
+    localGate.reject({ code: "CANCELLED", message: "cancelled", retryable: false });
+    expect((await localDone.promise).state).toBe("cancelled");
+    expect([...updatingSkillIds(active())]).toEqual([]);
+    expect([...busyDeploymentAgents(active(), deployments, updatingSkillIds(active()))]).toEqual([]);
+  }
+});
+
+test("a deployment queued before an update finishes before the update commits", async () => {
+  const queue = createOperationQueue({ cancelTask: () => {} });
+  const deploying = deferred<void>();
+  const deployed = deferred<void>();
+  const updated = deferred<OperationSnapshot>();
+  const writes: string[] = [];
+  queue.start({ kind: "deploy", deploymentAgentKeys: ["agent"],
+    locks: deploymentLocks("/agent/skills", "one"),
+    run: async () => { deploying.resolve(); await deployed.promise; writes.push("deploy"); },
+  });
+  await deploying.promise;
+  const update = queue.start({ kind: "apply_update", updatingSkillIds: ["one"],
+    run: (task) => task.runWithWriteLock(async () => { writes.push("update"); },
+      { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey("one")] }), onTerminal: updated.resolve,
+  });
+  await flush();
+  expect(writes).toEqual([]);
+  expect(queue.operation(update)?.state).toBe("running");
+  deployed.resolve();
+  expect((await updated.promise).state).toBe("succeeded");
+  expect(writes).toEqual(["deploy", "update"]);
+});
+
+test("dangling cleanup waits for library writes and excludes deployment into its directory", async () => {
+  const queue = createOperationQueue({ cancelTask: () => {} });
+  const libraryGate = deferred<void>();
+  const libraryStarted = deferred<void>();
+  const library = queue.runWithWriteLock(() => {
+    libraryStarted.resolve();
+    return libraryGate.promise;
+  }, { exclusive: [LIBRARY_WRITE_KEY] });
+  await libraryStarted.promise;
+  const cleanupGate = deferred<string | null>();
+  const cleanupStarted = deferred<void>();
+  const cleanupDone = deferred<OperationSnapshot>();
+  const id = queue.start({
+    kind: "clear_dangling_link", label: { name: "broken", source: "Agent" },
+    locks: { exclusive: [LIBRARY_WRITE_KEY, targetRootLockKey("/agent/skills")] },
+    run: () => { cleanupStarted.resolve(); return cleanupGate.promise; },
+    onTerminal: cleanupDone.resolve,
+  });
+  await flush();
+  expect(queue.operation(id)?.state).toBe("queued");
+  libraryGate.resolve();
+  await library;
+  await cleanupStarted.promise;
+  const deployment = queue.start({
+    kind: "deploy", locks: deploymentLocks("/agent/skills", "one"), run: async () => {},
+  });
+  await flush();
+  expect(queue.operation(deployment)?.state).toBe("queued");
+  cleanupGate.resolve(null);
+  expect((await cleanupDone.promise).state).toBe("succeeded");
+  await flush();
+  expect(queue.operation(deployment)?.state).toBe("succeeded");
+});
 
 test("queue tracks progress, result and terminal callbacks", async () => {
   const pending = deferred<string>();

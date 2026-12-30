@@ -38,6 +38,12 @@ export function appError(
   };
 }
 
+export function missingLibraryError(skillId: string): AppError {
+  return appError("NOT_FOUND", "library directory is missing; delete the record before reinstalling", {
+    details: { reason: "library_missing", skillId },
+  });
+}
+
 /** The structured error the native module rejected with, kept as it is. */
 export function toAppError(error: unknown): AppError {
   if (typeof error === "object" && error !== null) {
@@ -95,6 +101,16 @@ const invalidSkillReasonKeys: Record<string, MessageKey> = {
 
 export function describeError(error: AppError, t: Translate, context?: string): string {
   logError(error, context);
+  const recovery = error.details as { reason?: string; backupPath?: string } | undefined;
+  if (recovery?.reason === "library_rollback_failed" && typeof recovery.backupPath === "string") {
+    return t("error.library_rollback_failed", { path: recovery.backupPath });
+  }
+  if (
+    error.code === "NOT_FOUND" &&
+    (error.details as { reason?: string } | undefined)?.reason === "library_missing"
+  ) {
+    return t("library.detail.missingFilesHint");
+  }
   if (
     error.code === "CONFLICT" &&
     typeof error.details === "object" &&

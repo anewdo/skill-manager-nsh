@@ -61,6 +61,7 @@ function skill(id: string, displayName: string, rootRelpath = id): InstalledSkil
     installedRevision: null,
     remoteRevision: null,
     baselineHash: "hash",
+    protectionHash: null,
     currentHash: "hash",
     localState: "clean",
     updateState: "unknown",
@@ -363,5 +364,20 @@ test("explains global overlap and cross-scope conflicts separately", () => {
     expect(overlap).toBe(t("agents.deploy.projectOverlap"));
     expect(mismatch).toBe(t("agents.deploy.scopeMismatch"));
     expect(overlap).not.toBe(mismatch);
+  }
+});
+
+test("explains a recovered link and a changed Agent root without treating them as removed", () => {
+  for (const language of ["zh_cn", "en"] as const) {
+    const t = translate(language);
+    for (const [reason, key] of [
+      ["link_not_dangling", "agents.cleanup.changed"],
+      ["agent_root_changed", "agents.cleanup.rootChanged"],
+      ["unreadable", "agents.deploy.unreadable"],
+    ] as const) {
+      expect(deployFailureText(t, (error) => error.message, {
+        code: "CONFLICT", message: "kept", retryable: false, details: { reason },
+      })).toBe(t(key));
+    }
   }
 });

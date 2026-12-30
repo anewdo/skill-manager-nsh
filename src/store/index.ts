@@ -6,8 +6,14 @@ import { busyDeploymentAgents, loadDeploymentSummary } from "../lib/deploy";
 import { appError, conflictSkillId, describeError, logError, toAppError } from "../lib/errors";
 import { loadSkillDescriptions, loadSkills } from "../lib/library";
 import { installFromSource } from "../lib/install";
+import { sourceIdentityKeys } from "../lib/source";
 import { homeDirectory } from "../lib/paths";
-import { createOperationQueue, type StartOperationInput } from "../lib/queue";
+import {
+  createOperationQueue,
+  pendingOperations as activeQueueOperations,
+  updatingSkillIds as busyUpdatingSkills,
+  type StartOperationInput,
+} from "../lib/queue";
 import { normalizeSettingsPatch, normalizeUpdateCheckInterval } from "../lib/settings";
 import { checkUpdates } from "../lib/update";
 import { translate, type MessageKey, type MessageParams } from "../i18n";
@@ -37,8 +43,7 @@ import { createUpdateCheckScheduler, type UpdateCheckScheduler } from "./update-
 /** One marketplace install the app has started and still tracks. */
 export interface InstallTracker {
   operationId: string;
-  sourceKey: string;
-  installedBefore: string[];
+  sourceKeys: string[];
 }
 
 export type TextFn = (key: MessageKey, params?: MessageParams) => string;
@@ -68,6 +73,7 @@ export interface AppStore {
   readonly agentVisibilityPending: Signal<ReadonlySet<string>>;
   /** 排队或运行中的部署写任务涉及的全部 Agent。 */
   readonly agentDeploymentPending: () => ReadonlySet<string>;
+  readonly updatingSkillIds: () => ReadonlySet<string>;
   /** The operation shown as active: a running one first (transfer before maintenance, then the earliest started), otherwise the earliest queued one. */
   readonly activeOperation: Signal<OperationSnapshot | null>;
   readonly installs: Signal<InstallTracker[]>;
@@ -168,7 +174,11 @@ export function createAppStore(): AppStore {
     onActiveChange: (active) => autoUpdates?.queueBusyChanged(active !== null),
   });
   downloads = createDownloads(() => queue.operations());
-  const agentDeploymentPending = computed(() => busyDeploymentAgents(downloads.queue()));
+  const pendingOperations = computed(() => activeQueueOperations(downloads.queue()));
+  const updatingSkillIds = computed(() => busyUpdatingSkills(pendingOperations()));
+  const agentDeploymentPending = computed(() => busyDeploymentAgents(
+    pendingOperations(), deployments(), updatingSkillIds(),
+  ));
   autoUpdates = createUpdateCheckScheduler({
     settings: () => settings(),
     skills: () => skills(),
@@ -575,16 +585,12 @@ export function createAppStore(): AppStore {
     }
     const result = snapshot.result as InstallResult | null;
     const name = result?.displayName ?? "";
-    const reused = result !== null && tracker.installedBefore.includes(result.id);
     if (result !== null) {
       skills.set([...skills().filter((skill) => skill.id !== result.id), result]);
     }
     void refreshSkills();
     void refreshDescriptions();
-    toasts.push(
-      "success",
-      reused ? text("install.reused", { name }) : text("install.succeeded", { name }),
-    );
+    toasts.push("success", text("install.succeeded", { name }));
     if (result?.unmanaged_copy) {
       toasts.push(
         "info",
@@ -597,7 +603,6 @@ export function createAppStore(): AppStore {
   }
 
   function startInstall(source: SkillSource, label: OperationLabel): void {
-    const installedBefore = skills().map((skill) => skill.id);
     const operationId = queue.start({
       kind: "install",
       label,
@@ -606,7 +611,7 @@ export function createAppStore(): AppStore {
     installRetries.set(operationId, () => startInstall(source, label));
     installs.set([
       ...installs(),
-      { operationId, sourceKey: source.sourceKey, installedBefore },
+      { operationId, sourceKeys: sourceIdentityKeys(source) },
     ]);
   }
 
@@ -630,6 +635,7 @@ export function createAppStore(): AppStore {
     selectedAgentKey,
     agentVisibilityPending,
     agentDeploymentPending,
+    updatingSkillIds,
     activeOperation: queue.activeOperation,
     installs,
     toasts: toasts.list,

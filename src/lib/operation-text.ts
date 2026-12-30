@@ -1,6 +1,6 @@
 import type { MessageKey, Translate } from "../i18n";
 import { describeError } from "./errors";
-import { formatBytes, progressPercent } from "./format";
+import { formatBytes, formatCount, progressPercent } from "./format";
 import type { OperationKind, OperationSnapshot } from "./types";
 
 const kindKeys: Record<Exclude<OperationKind, "install">, MessageKey> = {
@@ -12,6 +12,7 @@ const kindKeys: Record<Exclude<OperationKind, "install">, MessageKey> = {
   rename: "operation.kind.rename",
   deploy: "operation.kind.deploy",
   undeploy: "operation.kind.undeploy",
+  clear_dangling_link: "operation.kind.clear_dangling_link",
   preset_sync: "operation.kind.preset_sync",
 };
 
@@ -48,7 +49,8 @@ export function operationTitle(t: Translate, snapshot: OperationSnapshot): strin
   if (
     (snapshot.kind === "preset_sync" ||
       snapshot.kind === "deploy" ||
-      snapshot.kind === "undeploy") &&
+      snapshot.kind === "undeploy" ||
+      snapshot.kind === "clear_dangling_link") &&
     snapshot.label?.name
   ) {
     return `${t(kindKeys[snapshot.kind])} · ${snapshot.label.name}`;
@@ -118,6 +120,12 @@ export function operationDetail(
   const progress = snapshot.progress;
   if (progress === null) {
     return t("operation.working");
+  }
+  if (snapshot.kind === "import_local" && progress.phase === "downloading" &&
+    progress.detail === "staging files" && progress.current != null) {
+    return [t("operation.phase.copying"), t("operation.copy.processed", {
+      count: formatCount(progress.current),
+    })].join(" · ");
   }
   const parts = [phaseLabel(t, progress.phase)];
   if (progress.phase === "downloading") {

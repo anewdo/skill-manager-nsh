@@ -37,6 +37,7 @@ export interface StartOperationInput<T> {
   kind: OperationKind;
   label?: OperationLabel;
   readonly deploymentAgentKeys?: readonly string[];
+  readonly updatingSkillIds?: readonly string[];
   /**
    * Write locks held for the whole run. Declaring them schedules the task on the
    * concurrent lane: it stays `queued` only until conflicting keys are free and
@@ -83,11 +84,21 @@ function isTerminal(snapshot: OperationSnapshot): boolean {
   );
 }
 
+export function pendingOperations(operations: readonly OperationSnapshot[]): OperationSnapshot[] {
+  return operations.filter((operation) => operation.state === "queued" || operation.state === "running");
+}
+
+/** 从排队与运行中的任务提取会替换库文件的 Skill。 */
+export function updatingSkillIds(operations: readonly OperationSnapshot[]): ReadonlySet<string> {
+  return new Set(operations.flatMap((operation) => operation.updatingSkillIds ?? []));
+}
+
 function queueNameFor(kind: OperationKind): OperationQueueName {
   return kind === "delete" ||
     kind === "rename" ||
     kind === "deploy" ||
     kind === "undeploy" ||
+    kind === "clear_dangling_link" ||
     kind === "preset_sync"
     ? "maintenance"
     : "transfer";
@@ -431,6 +442,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       ...(input.deploymentAgentKeys !== undefined
         ? { deploymentAgentKeys: input.deploymentAgentKeys }
         : {}),
+      ...(input.updatingSkillIds !== undefined ? { updatingSkillIds: input.updatingSkillIds } : {}),
       progress: null,
       result: null,
       error: null,

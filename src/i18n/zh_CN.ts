@@ -55,7 +55,6 @@ export const zhCN = {
   "marketplace.tab.url": "URL",
 
   "install.succeeded": "已安装 {name}",
-  "install.reused": "内容相同，已复用 {name}",
   "install.unmanagedCopy": "同名副本「{copy}」已保留，安装为「{installed}」",
   "install.failed": "安装失败",
   "install.conflict": "该来源已安装为「{name}」，可在技能库更新",
@@ -150,7 +149,7 @@ export const zhCN = {
   "library.detail.description": "描述",
   "library.detail.noSkillMd": "未找到 SKILL.md",
   "library.detail.skillMdError": "SKILL.md 读取失败",
-  "library.detail.missingFilesHint": "更新可重新下载缺失文件",
+  "library.detail.missingFilesHint": "技能库目录缺失，请先在技能库删除该记录，再重新安装或导入",
   "library.detail.deployed": "已添加至",
 
   "agents.manage": "管理 Agent",
@@ -169,6 +168,10 @@ export const zhCN = {
   "agents.issueCount": "{count} 项无法读取，请检查权限",
   "agents.truncated": "目录过大，仅显示部分内容",
   "agents.local": "本地",
+  "agents.cleanup.action": "清理失效链接",
+  "agents.cleanup.done": "已清理失效链接",
+  "agents.cleanup.changed": "链接已恢复或目录项已变化，已保留",
+  "agents.cleanup.rootChanged": "Agent 目录已变化，请刷新后重试",
   "agents.badge.skillsSh": "skills.sh",
   "agents.add": "新建 Agent",
   "agents.addTitle": "新建 Agent",
@@ -276,10 +279,12 @@ export const zhCN = {
   "operation.kind.rename": "重命名",
   "operation.kind.deploy": "部署 Skill",
   "operation.kind.undeploy": "撤回 Skill",
+  "operation.kind.clear_dangling_link": "清理失效链接",
   "operation.kind.import_local": "本地导入",
   "operation.kind.import_url": "GitHub 导入",
   "operation.kind.preset_sync": "预设组",
-  "operation.phase.copying": "复制中",
+  "operation.phase.copying": "正在复制",
+  "operation.copy.processed": "已处理 {count} 个条目",
   "operation.phase.downloading": "下载中",
   "operation.phase.validating": "校验中",
   "operation.phase.installing": "保存中",
@@ -346,6 +351,7 @@ export const zhCN = {
   "error.cancelled": "已取消",
   "error.unsupported": "暂不支持此操作",
   "error.internal": "内部错误，请重试",
+  "error.library_rollback_failed": "替换失败，原文件恢复失败。原文件备份保留在：{path}，请手动恢复。",
 };
 
 export type MessageKey = keyof typeof zhCN;

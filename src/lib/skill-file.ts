@@ -1,7 +1,7 @@
-import { readFile, stat } from "fs/promises";
+import { lstat, readFile, stat } from "fs/promises";
 import { join } from "path";
 import * as api from "./api";
-import { appError, toAppError } from "./errors";
+import { appError, missingLibraryError, toAppError } from "./errors";
 import { appDataDirectory, pathKey } from "./paths";
 
 export const MAX_SKILL_MD_BYTES = 1024 * 1024;
@@ -14,6 +14,22 @@ export function isEnoent(error: unknown): boolean {
     error !== null &&
     (error as { code?: unknown }).code === "ENOENT"
   );
+}
+
+/** 检查库目录，保留缺失记录并区分文件系统错误。 */
+export async function requireLibraryDirectory(root: string, skillId: string): Promise<void> {
+  try {
+    const metadata = await lstat(root);
+    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+      throw appError("UNSAFE_PATH", "library skill root must be a real directory");
+    }
+  } catch (error) {
+    if (isEnoent(error)) {
+      throw missingLibraryError(skillId);
+    }
+    const failure = toAppError(error);
+    throw failure.code === "INTERNAL" ? appError("IO", failure.message) : failure;
+  }
 }
 
 /** Whether a path sits inside the application data directory's fs read grant. */

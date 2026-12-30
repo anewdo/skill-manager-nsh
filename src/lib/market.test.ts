@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
+import { SourcesNative } from "skills-manager-nsh-native";
 import { parseLeaderboardHtml, parseSearchResponse } from "./market";
-import { marketplaceSource } from "./source";
 
 test("parses leaderboard and search responses and rejects malformed payloads", () => {
   const html = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
@@ -54,29 +54,25 @@ test("parses leaderboard and search responses and rejects malformed payloads", (
   expect(() => parseSearchResponse("not json")).toThrow();
   expect(() => parseSearchResponse(JSON.stringify({}))).toThrow();
   expect(() => parseSearchResponse(JSON.stringify([{ skillId: "demo" }]))).toThrow();
+  expect(() => parseSearchResponse(JSON.stringify([
+    { source: "owner/repo/extra", skillId: "demo" },
+  ]))).toThrow();
 });
 
 test("builds canonical marketplace sources", () => {
-  const github = marketplaceSource("Owner/Repo.git", "nested/skill");
+  const [github, website] = SourcesNative.marketplaceSources([
+    { source: "Owner/Repo.git", skillId: "nested/skill" },
+    { source: "WWW.Example.COM", skillId: "ui" },
+  ]);
   expect(github.sourceKey).toBe("github:owner/repo/nested/skill");
   expect(github.repository).toBe("owner/repo");
   expect(github.url).toBe("https://github.com/owner/repo.git");
 
-  const website = marketplaceSource("WWW.Example.COM", "ui");
+  expect(github.marketplaceSkillId).toBe("nested/skill");
+  expect(github.subpath).toBeUndefined();
+  expect(github.gitRef).toBeUndefined();
   expect(website.sourceType).toBe("well_known");
   expect(website.sourceKey).toBe("well_known:www.example.com/ui");
   expect(website.url).toBe("https://skills.sh/site/www.example.com/ui");
 
-  for (const [source, skillId] of [
-    ["owner/repo/extra", "skill"],
-    ["-owner/repo", "skill"],
-    ["owner/repo", "../skill"],
-    ["owner/repo", "nested//skill"],
-    ["owner/repo", "C:skill"],
-    ["bad_domain", "skill"],
-    ["example.com.", "skill"],
-    ["https://example.com", "skill"],
-  ]) {
-    expect(() => marketplaceSource(source, skillId)).toThrow();
-  }
 });

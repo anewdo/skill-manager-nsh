@@ -42,10 +42,16 @@ export function agentKeysForSkills(
   return [...new Set(skillIds.flatMap((id) => (deployments[id] ?? []).map((agent) => agent.key)))];
 }
 
-export function busyDeploymentAgents(operations: readonly OperationSnapshot[]): ReadonlySet<string> {
-  return new Set(operations
-    .filter((operation) => operation.state === "queued" || operation.state === "running")
-    .flatMap((operation) => operation.deploymentAgentKeys ?? []));
+/** 在途任务的直接目录成员，加上待更新 Skill 当前已部署到的成员。 */
+export function busyDeploymentAgents(
+  operations: readonly OperationSnapshot[],
+  deployments: Readonly<Record<string, readonly DeploymentAgent[]>>,
+  updatingSkills: ReadonlySet<string>,
+): ReadonlySet<string> {
+  return new Set([
+    ...operations.flatMap((operation) => operation.deploymentAgentKeys ?? []),
+    ...agentKeysForSkills(deployments, [...updatingSkills]),
+  ]);
 }
 
 /** What a deployment name holds, judged without following a link. */
@@ -156,6 +162,10 @@ export function deployFailureText(
       return t("agents.deploy.modeConflict");
     case "deployment_paused":
       return t("agents.deploy.paused");
+    case "link_not_dangling":
+      return t("agents.cleanup.changed");
+    case "agent_root_changed":
+      return t("agents.cleanup.rootChanged");
     case "overlaps_global":
       return t("agents.deploy.projectOverlap");
     case "scope_mismatch":

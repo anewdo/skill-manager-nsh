@@ -148,3 +148,26 @@ test("lets the user cancel only what can still stop", () => {
   expect(isCancellable(snapshot({ state: "queued", cancel_requested: true }))).toBe(false);
   expect(isCancellable(snapshot({ state: "failed" }))).toBe(false);
 });
+
+test("local staging keeps its entry count through the final event and leaves other progress unchanged", () => {
+  const staging = { phase: "downloading", current: 8192, detail: "staging files", cancellable: true };
+  for (const [language, expected] of [
+    ["zh_cn", "正在复制 · 已处理 8,192 个条目"],
+    ["en", "Copying · Processed 8,192 entries"],
+  ] as const) {
+    const t = translate(language);
+    for (const total of [undefined, 8192]) {
+      expect(operationDetail(t, snapshot({ kind: "import_local", progress: { ...staging, total } })))
+        .toBe(expected);
+    }
+    for (const phase of ["copying", "validating"] as const) {
+      expect(operationDetail(t, snapshot({ kind: "import_local", progress: {
+        phase, current: 1, total: 3, detail: "demo", cancellable: true,
+      } }))).toBe(`${t(`operation.phase.${phase}`)} · 1/3 · demo`);
+    }
+    for (const kind of ["install", "import_url"] as const) {
+      expect(operationDetail(t, snapshot({ kind, progress: staging })))
+        .toBe(`${t("operation.phase.downloading")} · ${t("operation.git.staging")}`);
+    }
+  }
+});

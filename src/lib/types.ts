@@ -95,6 +95,7 @@ export type OperationKind =
   | "rename"
   | "deploy"
   | "undeploy"
+  | "clear_dangling_link"
   | "preset_sync";
 
 export interface OperationLabel {
@@ -110,6 +111,8 @@ export interface OperationSnapshot {
   label?: OperationLabel;
   /** 任务可能写入的部署目录所包含的 Agent，覆盖排队到终态。 */
   readonly deploymentAgentKeys?: readonly string[];
+  /** 本任务会替换库文件的 Skill，排队到终态期间限制冲突操作。 */
+  readonly updatingSkillIds?: readonly string[];
   progress: OperationProgress | null;
   result: unknown;
   error: AppError | null;

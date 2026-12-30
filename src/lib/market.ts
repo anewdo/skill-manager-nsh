@@ -1,9 +1,9 @@
 import { join } from "path";
-import { parseSkillManifest } from "skills-manager-nsh-native";
+import { parseSkillManifest, SourcesNative } from "skills-manager-nsh-native";
 import * as api from "./api";
 import { appError } from "./errors";
-import { readSkillDocument } from "./skill-file";
-import { marketplaceSource } from "./source";
+import { readSkillDocument, requireLibraryDirectory } from "./skill-file";
+import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "./source";
 import type {
   InstalledSkill,
   LeaderboardKind,
@@ -29,6 +29,8 @@ interface CachedMarketList {
   storedAt: number;
   skills: MarketplaceSkill[];
 }
+
+type MarketEntry = Omit<MarketplaceSkill, "id" | "lineage">;
 
 interface CachedPreview {
   preview: SkillPreview;
@@ -92,20 +94,26 @@ export async function loadSkillPreview(
   source: SkillSource,
   context: { skills: InstalledSkill[]; dataDir: string },
 ): Promise<SkillPreview> {
-  const local = await localPreview(source, context);
+  const key = sourceIdentityKeys(source)[0];
+  const index = installedSourceIndex(context.skills);
+  const cached = previewGet(key);
+  const local = await localPreview(cached?.source ?? source, context.dataDir, index);
   if (local !== null) {
     return local;
   }
-  const cached = previewGet(source.sourceKey);
   if (cached !== null) {
     return cached;
   }
   const handle = await api.downloadTransientSource(source);
   try {
+    const local = await localPreview(handle.source!, context.dataDir, index);
+    if (local !== null) {
+      return local;
+    }
     const skillMd = await readSkillDocument(handle.root);
     const manifest = parseSkillManifest(skillMd, join(handle.root, "SKILL.md"));
     const preview: SkillPreview = {
-      source: { ...(handle.source ?? source), digest: handle.digest ?? undefined },
+      source: { ...handle.source!, digest: handle.digest ?? undefined },
       relative_root: handle.relativeRoot,
       name: manifest.name,
       description: manifest.description,
@@ -113,7 +121,7 @@ export async function loadSkillPreview(
       revision: handle.revision,
       digest: handle.digest,
     };
-    previewInsert(source.sourceKey, preview);
+    previewInsert(key, preview);
     return preview;
   } finally {
     handle.dispose();
@@ -262,32 +270,15 @@ function purgeExpiredPreviews(): void {
 
 async function localPreview(
   source: SkillSource,
-  context: { skills: InstalledSkill[]; dataDir: string },
+  dataDir: string,
+  index: ReadonlyMap<string, InstalledSkill>,
 ): Promise<SkillPreview | null> {
-  let skill =
-    context.skills.find((candidate) => candidate.source?.sourceKey === source.sourceKey) ??
-    null;
-  if (
-    skill === null &&
-    source.sourceType === "github" &&
-    source.repository !== undefined &&
-    source.marketplaceSkillId !== undefined &&
-    source.subpath === undefined &&
-    source.gitRef === undefined
-  ) {
-    skill =
-      context.skills.find(
-        (candidate) =>
-          candidate.source?.sourceType === "github" &&
-          candidate.source.repository === source.repository &&
-          candidate.source.marketplaceSkillId === source.marketplaceSkillId &&
-          candidate.source.gitRef == null,
-      ) ?? null;
-  }
+  const skill = findInstalledSource(index, source);
   if (skill === null) {
     return null;
   }
-  const root = joinLibrarySkill(context.dataDir, skill.rootRelpath);
+  const root = joinLibrarySkill(dataDir, skill.rootRelpath);
+  await requireLibraryDirectory(root, skill.id);
   const skillMd = await readSkillDocument(root);
   const manifest = parseSkillManifest(skillMd, join(root, "SKILL.md"));
   return {
@@ -354,8 +345,7 @@ function parseNextData(html: string): MarketplaceSkill[] | null {
 }
 
 function parseEmbeddedWithRegex(html: string, pattern: RegExp): MarketplaceSkill[] {
-  const seen = new Set<string>();
-  const skills: MarketplaceSkill[] = [];
+  const entries: MarketEntry[] = [];
   for (const match of html.matchAll(pattern)) {
     const source = unescapeQuotes(match[1] ?? "");
     const skillId = unescapeQuotes(match[2] ?? "");
@@ -363,18 +353,18 @@ function parseEmbeddedWithRegex(html: string, pattern: RegExp): MarketplaceSkill
     const name =
       rawName !== undefined && rawName.trim().length > 0 ? rawName.trim() : skillId;
     const installs = match[4] === undefined ? 0 : Number.parseInt(match[4], 10);
-    const skill = marketplaceSkill(source, skillId, name, Number.isSafeInteger(installs) ? installs : 0);
-    if (!seen.has(skill.id)) {
-      seen.add(skill.id);
-      skills.push(skill);
-    }
+    entries.push({
+      source,
+      skill_id: skillId,
+      name,
+      installs: Number.isSafeInteger(installs) ? installs : 0,
+    });
   }
-  return skills;
+  return marketplaceSkills(entries);
 }
 
 function parseSkillsArray(items: unknown[]): MarketplaceSkill[] {
-  const seen = new Set<string>();
-  const skills: MarketplaceSkill[] = [];
+  const entries: MarketEntry[] = [];
   for (const item of items) {
     const record: Record<string, unknown> =
       typeof item === "object" && item !== null && !Array.isArray(item)
@@ -384,13 +374,9 @@ function parseSkillsArray(items: unknown[]): MarketplaceSkill[] {
     const skillId = requiredSkillId(record);
     const name = parseName(record, skillId);
     const installs = parseInstalls(record);
-    const skill = marketplaceSkill(source, skillId, name, installs);
-    if (!seen.has(skill.id)) {
-      seen.add(skill.id);
-      skills.push(skill);
-    }
+    entries.push({ source, skill_id: skillId, name, installs });
   }
-  return skills;
+  return marketplaceSkills(entries);
 }
 
 function requiredString(record: Record<string, unknown>, key: string): string {
@@ -439,30 +425,31 @@ function parseInstalls(record: Record<string, unknown>): number {
   return value;
 }
 
-function marketplaceSkill(
-  source: string,
-  skillId: string,
-  name: string,
-  installs: number,
-): MarketplaceSkill {
-  let lineage: SkillSource;
+function marketplaceSkills(entries: MarketEntry[]): MarketplaceSkill[] {
+  let sources: SkillSource[];
   try {
-    lineage = marketplaceSource(source, skillId);
+    sources = SourcesNative.marketplaceSources(
+      entries.map((entry) => ({ source: entry.source, skillId: entry.skill_id })),
+    );
   } catch (error) {
     throw invalidResponse(`skills.sh entry has an invalid source: ${errorMessage(error)}`);
   }
-  const normalizedSource =
-    lineage.sourceType === "github"
-      ? (lineage.repository as string)
-      : source.trim().toLowerCase();
-  return {
-    id: lineage.sourceKey,
-    skill_id: skillId.trim(),
-    name,
-    source: normalizedSource,
-    installs,
-    lineage,
-  };
+  const seen = new Set<string>();
+  const skills: MarketplaceSkill[] = [];
+  for (let index = 0; index < entries.length; index++) {
+    const lineage = sources[index];
+    if (seen.has(lineage.sourceKey)) continue;
+    seen.add(lineage.sourceKey);
+    const entry = entries[index];
+    skills.push({
+      ...entry,
+      id: lineage.sourceKey,
+      skill_id: entry.skill_id.trim(),
+      source: lineage.repository ?? entry.source.trim().toLowerCase(),
+      lineage,
+    });
+  }
+  return skills;
 }
 
 function unescapeQuotes(value: string): string {
