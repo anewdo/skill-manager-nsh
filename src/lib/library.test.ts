@@ -13,6 +13,7 @@ function skill(id: string, localState: InstalledSkill["localState"]): InstalledS
     installedRevision: null,
     remoteRevision: null,
     baselineHash: "hash",
+    protectionHash: null,
     currentHash: "hash",
     localState: localState,
     updateState: "unknown",

@@ -19,6 +19,7 @@ function skill(id: string, name = id): InstalledSkill {
     installedRevision: null,
     remoteRevision: null,
     baselineHash: null,
+    protectionHash: null,
     currentHash: null,
     localState: "clean",
     updateState: "unknown",

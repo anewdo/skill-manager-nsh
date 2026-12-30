@@ -168,7 +168,7 @@ async function checkRemote(
     const downloaded = await api.downloadSource(source, context.id, forward);
     try {
       reportCheckStep(forward, "verifying file contents");
-      const summary = await api.contentSummary(downloaded.root);
+      const summary = await api.contentSummary(downloaded.root, "version");
       return downloadedRemoteContent(
         summary.hash,
         downloaded.revision ?? downloaded.digest ?? null,
@@ -219,7 +219,7 @@ async function checkRemote(
   );
   try {
     reportCheckStep(forward, "verifying file contents");
-    const summary = await api.contentSummary(staged.root);
+    const summary = await api.contentSummary(staged.root, "version");
     return downloadedGitContent(
       source,
       inspected.identity,

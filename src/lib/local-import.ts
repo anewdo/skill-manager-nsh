@@ -1,7 +1,7 @@
 import { FileDialog } from "nsh/desktop";
 import * as api from "./api";
 import { loadAgentAdapters, resolveAgents, type ResolvedAgentView } from "./agents";
-import { appError, toAppError } from "./errors";
+import { appError, missingLibraryError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
 import { logDiscovery, logImportReport } from "./import-log";
 import { localStateFromBaseline, readSkillContentSummary, skillRootPath } from "./library";
@@ -475,8 +475,8 @@ export function createLocalImportSession(): LocalImportSession {
       result.skillIds.push(skill.id);
       const root = skillRootPath(dataDir, skill.rootRelpath);
       const summary = await readSkillContentSummary(root);
-      if (summary === null) continue;
-      if (localStateFromBaseline(skill.baselineHash, summary.hash) === "modified") {
+      if (summary === null) throw missingLibraryError(skill.id);
+      if (localStateFromBaseline(skill.protectionHash, summary.hash) === "modified") {
         result.changes.push({
           candidate_id: record.candidate.id,
           display_name: skill.displayName,
@@ -534,6 +534,7 @@ export function createLocalImportSession(): LocalImportSession {
           const staged = await api.stageLocalSkill(
             record.root,
             record.metadata,
+            record.recordSource,
             context.id,
             context.onEvent,
           );
@@ -560,7 +561,6 @@ export function createLocalImportSession(): LocalImportSession {
                     )
                   : api.commitPrepared(
                       staged,
-                      record.recordSource,
                       context.id,
                       context.onEvent,
                       confirmations.get(candidate.id) ?? null,

@@ -96,7 +96,7 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
                 </If>
               </View>
               <If when={candidate().existing}>
-                {(skill) => <Button label={text("library.update")} variant="ghost" size="sm"
+                {(skill) => <Button label={text("nav.library")} variant="ghost" size="sm"
                   disabled={c.busy()} onPress={() => props.onOpenLibrary(skill().id)} />}
               </If>
             </ListRow>}
@@ -120,7 +120,7 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
               <If when={item().error}>{(error) => <Label variant="caption" tone="danger">{props.store.errorText(error())}</Label>}</If>
             </View>
             <If when={item().skill?.source}>
-              {() => <Button label={text("library.update")} size="sm" variant="ghost"
+              {() => <Button label={text("nav.library")} size="sm" variant="ghost"
                 onPress={() => { c.reportOpen.set(false); props.onOpenLibrary(item().skill!.id); }} />}
             </If>
           </ListRow>}

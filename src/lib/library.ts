@@ -138,7 +138,7 @@ export async function loadSkillDetail(id: string): Promise<SkillDetail> {
     const updated = await api.updateSkillLocalState(id, null, "missing", now);
     return { skill: updated, local: missingLocalInfo(root, now) };
   }
-  const state = localStateFromBaseline(skill.baselineHash, summary.hash);
+  const state = localStateFromBaseline(skill.protectionHash, summary.hash);
   const updated = await api.updateSkillLocalState(id, summary.hash, state, now);
   const local = await localSkillInfo(root, state, summary, now);
   return { skill: updated, local };
@@ -161,7 +161,7 @@ export async function readSkillContentSummary(root: string): Promise<ContentSumm
       `skill root must be a real directory: ${displayPath(root)}`,
     );
   }
-  return await api.contentSummary(root);
+  return await api.contentSummary(root, "protection");
 }
 
 function missingLocalInfo(root: string, inspectedAt: number): LocalSkillInfo {

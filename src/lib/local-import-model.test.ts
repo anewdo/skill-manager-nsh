@@ -244,6 +244,7 @@ function installedSkillFixture(): InstalledSkill {
     installedRevision: null,
     remoteRevision: null,
     baselineHash: null,
+    protectionHash: null,
     currentHash: null,
     localState: "clean",
     updateState: "up_to_date",

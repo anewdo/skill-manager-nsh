@@ -35,6 +35,7 @@ function skill(
     installedRevision: null,
     remoteRevision: null,
     baselineHash: null,
+    protectionHash: null,
     currentHash: null,
     localState: overrides.localState ?? "clean",
     updateState: overrides.updateState ?? "unknown",

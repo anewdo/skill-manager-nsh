@@ -8,8 +8,7 @@ export async function installFromSource(
   source: SkillSource,
   context: OperationContext,
 ): Promise<InstallResult> {
-  // Validation is read-only; lineage conflicts and stale cleanup are checked
-  // again inside the write-locked commit.
+  // 来源冲突在持有写锁的提交阶段再次检查。
   const validatedSource = await api.validateInstallSource(
     source,
     context.id,
@@ -28,7 +27,6 @@ export async function installFromSource(
     const outcome = await context.runWithWriteLock(() =>
       api.commitPrepared(
         downloaded,
-        validatedSource,
         context.id,
         context.onEvent,
       ),

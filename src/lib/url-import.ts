@@ -2,6 +2,9 @@ import { randomUUID } from "crypto";
 import * as api from "./api";
 import { appError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
+import { skillRootPath } from "./library";
+import { appDataDirectory } from "./paths";
+import { requireLibraryDirectory } from "./skill-file";
 import { cancelledOperationError } from "./queue";
 import { LIBRARY_WRITE_KEY } from "./write-locks";
 import type {
@@ -145,6 +148,13 @@ export function createUrlImportSession(): UrlImportSession {
           continue;
         }
         const existing = bySource.get(source.sourceKey) ?? null;
+        if (existing !== null) {
+          try {
+            await requireLibraryDirectory(skillRootPath(appDataDirectory(), existing.rootRelpath), existing.id);
+          } catch (error) {
+            issues.push({ path: item.path, error: toAppError(error) });
+          }
+        }
         const candidate: UrlCandidate = {
           id: randomUUID(),
           name: item.metadata.name,
@@ -290,6 +300,7 @@ export function createUrlImportSession(): UrlImportSession {
             });
             const existing = bySource.get(candidate.source.sourceKey) ?? null;
             if (existing !== null) {
+              await requireLibraryDirectory(skillRootPath(appDataDirectory(), existing.rootRelpath), existing.id);
               const item: LocalImportItem = {
                 candidate_id: candidate.id,
                 name: candidate.name,
@@ -328,7 +339,6 @@ export function createUrlImportSession(): UrlImportSession {
                 () =>
                   api.commitPrepared(
                     staged,
-                    candidate.source,
                     context.id,
                     context.onEvent,
                   ),
@@ -338,12 +348,11 @@ export function createUrlImportSession(): UrlImportSession {
               staged.dispose();
             }
             bySource.set(candidate.source.sourceKey, outcome.skill);
-            const status = outcome.reused ? "existing" : "added";
             const item: LocalImportItem = {
               candidate_id: candidate.id,
               name: candidate.name,
               path: candidate.path,
-              status,
+              status: "added",
               skill: outcome.skill,
               error: null,
               unmanaged_copy: null,

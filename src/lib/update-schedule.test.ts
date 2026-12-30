@@ -27,6 +27,7 @@ function skill(overrides: Partial<InstalledSkill> = {}): InstalledSkill {
     installedRevision: null,
     remoteRevision: null,
     baselineHash: "hash",
+    protectionHash: null,
     currentHash: "hash",
     localState: "clean",
     updateState: "unknown",

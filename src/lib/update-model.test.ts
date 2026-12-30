@@ -32,6 +32,7 @@ function skill(overrides: Partial<InstalledSkill> = {}): InstalledSkill {
     installedRevision: "a".repeat(40),
     remoteRevision: "a".repeat(40),
     baselineHash: "hash-one",
+    protectionHash: null,
     currentHash: "hash-one",
     localState: "clean",
     updateState: "unknown",

@@ -122,10 +122,11 @@ export async function extractZip(
 export async function stageLocalSkill(
   sourceRoot: string,
   metadata: SkillMetadata,
+  source: SkillSource | null,
   taskId: string,
   onEvent: OperationEventCallback,
 ): Promise<StagedSkill> {
-  return await FsNative.stageSkill(sourceRoot, metadata, taskId, onEvent);
+  return await FsNative.stageSkill(sourceRoot, metadata, source, taskId, onEvent);
 }
 
 /** Validates a stored source and returns its canonical form. */
@@ -145,12 +146,11 @@ export async function validateInstallSource(
 /** Commits and consumes one staged skill instance into the library under the write lock. */
 export async function commitPrepared(
   staged: StagedSkill,
-  source: SkillSource | null,
   taskId: string,
   onEvent: OperationEventCallback,
   confirmedLocal: LocalReimportConfirmation | null = null,
 ): Promise<CommitOutcome> {
-  return await LibraryNative.commitPrepared(staged, source, confirmedLocal, taskId, onEvent);
+  return await LibraryNative.commitPrepared(staged, confirmedLocal, taskId, onEvent);
 }
 
 /** Takes over and consumes one staged Agent candidate instance atomically. */
@@ -315,8 +315,11 @@ export async function readLimitedTextFile(path: string, maxBytes: number): Promi
 }
 
 /** Computes a directory tree's content hash, file count and total bytes. */
-export async function contentSummary(path: string): Promise<ContentSummary> {
-  return await FsNative.contentSummary(path);
+export async function contentSummary(
+  path: string,
+  purpose: "version" | "protection",
+): Promise<ContentSummary> {
+  return await FsNative.contentSummary(path, purpose);
 }
 
 /** Returns every Skill record in listing order. */
@@ -435,6 +438,17 @@ export async function setSkillDeployment(
     taskId,
     onEvent,
   );
+}
+
+export async function clearDanglingLink(
+  agentKey: string,
+  scope: DeploymentScope,
+  expectedRoot: string,
+  dirName: string,
+  taskId: string,
+  onEvent: OperationEventCallback,
+): Promise<string | null> {
+  return await AgentsNative.clearDanglingLink(agentKey, scope, expectedRoot, dirName, taskId, onEvent);
 }
 
 export async function testConnectivity(): Promise<ConnectivityCheck[]> {
