@@ -70,8 +70,6 @@ interface DeploymentRequest extends DeploymentChoice {
 }
 
 interface PresetToggleRequest {
-  targetKey: string;
-  presetId: string;
   presetName: string;
   next: boolean;
 }
@@ -97,10 +95,6 @@ function setKeyActive(
   state.set(next);
 }
 
-function presetPendingKey(targetKey: string, presetId: string): string {
-  return `${targetKey}::${presetId}`;
-}
-
 /** 工作区按目录聚合当前作用域的成员，扫描、抽屉和操作状态均跟随目录目标。 */
 export function createAgentsController(store: AppStore) {
   const text = store.text;
@@ -113,7 +107,6 @@ export function createAgentsController(store: AppStore) {
   const cleanupPending = signal<ReadonlySet<string>>(new Set());
   const drawerQuery = signal("");
   const pendingDeployments = signal<Readonly<Record<string, DeploymentRequest>>>({});
-  const presetPending = signal<ReadonlySet<string>>(new Set());
   const refreshVersion = signal(0);
 
   const groups = computed(() => workspaceGroups(store.agents(), scope(), projectRoot()));
@@ -364,22 +357,25 @@ export function createAgentsController(store: AppStore) {
     if (current === null || target === null) {
       return [];
     }
-    const pending = presetPending();
     const enabledIds = new Set(
       (enabledPresetsByTarget().get(targetKey()) ?? []).map((preset) => preset.id),
     );
     return store.presets().map((preset) => {
-      const pendingNow = pending.has(presetPendingKey(targetKey(), preset.id));
+      const state = store.presetSync()[preset.id];
+      const pendingNow = state !== undefined && state.phase !== "failed";
       return {
         preset,
         enabled: enabledIds.has(preset.id),
         disabled:
-          presetIsEmpty(preset) || writesBlocked() || pendingNow ||
+          presetIsEmpty(preset) || writesBlocked() || state !== undefined ||
           preset.skillIds.some((id) => store.updatingSkillIds().has(id)),
         pending: pendingNow,
       };
     });
   });
+  const presetRefreshFailed = computed(() =>
+    store.presets().some((preset) => store.presetSync()[preset.id]?.phase === "failed"),
+  );
   const deployRows = computed(() => {
     const key = drawerKey();
     if (key === null) {
@@ -682,9 +678,6 @@ export function createAgentsController(store: AppStore) {
     request: PresetToggleRequest,
     snapshot: OperationTerminal<PresetDeploymentOutcome>,
   ): void {
-    setKeyActive(presetPending, presetPendingKey(request.targetKey, request.presetId), false);
-    void store.refreshPresets();
-
     if (snapshot.state === "cancelled") {
       store.notify("info", text("common.cancelled"));
       return;
@@ -725,23 +718,19 @@ export function createAgentsController(store: AppStore) {
     if (current === null || target === null || ref === null) {
       return;
     }
-    const pendingKey = presetPendingKey(target.key, preset.id);
     if (
-      presetPending().has(pendingKey) ||
+      store.presetSync()[preset.id] !== undefined ||
       presetIsEmpty(preset) ||
       writesBlocked()
     ) {
       return;
     }
     const next = !isPresetEnabledForTarget(preset, ref);
-    setKeyActive(presetPending, pendingKey, true);
     const request: PresetToggleRequest = {
-      targetKey: target.key,
-      presetId: preset.id,
       presetName: preset.name,
       next,
     };
-    store.startOperation({
+    store.startPresetOperation(preset.id, {
       kind: "preset_sync",
       deploymentAgentKeys: target.deploymentAgentKeys,
       label: { name: preset.name, source: "preset" },
@@ -838,6 +827,7 @@ export function createAgentsController(store: AppStore) {
     toggleDeployment,
     setDeploymentMode,
     presetButtons,
+    presetRefreshFailed,
     togglePreset,
   };
 }

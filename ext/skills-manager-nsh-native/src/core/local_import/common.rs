@@ -47,27 +47,18 @@ impl Drop for ArchiveDir {
             "failed to remove extracted ZIP directory immediately; retrying in background: {}",
             path.display()
         );
-        if let Err(error) = std::thread::Builder::new()
-            .name("local-import-cleanup".to_owned())
-            .spawn(move || {
-                for _ in 0..20 {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    if fs::remove_dir_all(&path).is_ok() || !path.exists() {
-                        drop(temp);
-                        return;
-                    }
-                }
-                log::warn!(
-                    "extracted ZIP cleanup retries exhausted; startup staging sweep will retry: {}",
-                    path.display()
-                );
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if fs::remove_dir_all(&path).is_ok() || !path.exists() {
                 drop(temp);
-            })
-        {
-            log::warn!(
-                "failed to spawn ZIP cleanup retry thread ({error}); TempDir drop and startup sweep remain as backstops"
-            );
+                return;
+            }
         }
+        log::warn!(
+            "extracted ZIP cleanup retries exhausted; startup staging sweep will retry: {}",
+            path.display()
+        );
+        drop(temp);
     }
 }
 

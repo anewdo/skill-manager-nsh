@@ -1,5 +1,6 @@
 import { List, View, windowSize } from "nsh";
 import { Icon } from "../../components/icon";
+import { PresetRefreshNotice } from "../../components/preset-refresh-notice";
 import {
   Badge,
   Button,
@@ -90,6 +91,10 @@ export function PresetsPage(props: { store: AppStore }) {
               />
             </PageHeader>
 
+            <View class="px-6">
+              <PresetRefreshNotice store={props.store} failed={c.refreshFailed()} />
+            </View>
+
             <Toolbar>
               <TextField
                 class="w-[260px]"
@@ -157,6 +162,7 @@ export function PresetsPage(props: { store: AppStore }) {
         onClose={c.closeDrawer}
       >
         <View class="flex-1 gap-3">
+          <PresetRefreshNotice store={props.store} failed={c.refreshFailed()} />
           <TextField
             icon="search"
             value={c.drawerQuery()}

@@ -327,6 +327,7 @@ export const zhCN = {
   "presets.noneHint": "在左侧新建预设组",
   "presets.subtitle": "{count} 个 Skill",
   "presets.syncHint": "成员变更自动应用到已启用的 Agent",
+  "presets.refreshFailed": "预设状态刷新失败，请重试后继续修改。",
   "presets.addSkill": "添加 Skill",
   "presets.notice.enabled": "已启用「{name}」· 新增 {changed} 个",
   "presets.notice.disabled": "已停用「{name}」· 移除 {changed} 个",

@@ -1,8 +1,7 @@
 import { PresetsNative } from "skills-manager-nsh-native";
-import { computed, effect, resource, signal, untracked, type Signal } from "nsh";
-import { deployFailureText } from "../../lib/deploy";
+import { computed, effect, resource, signal, untracked } from "nsh";
+import { agentKeysForTargets, deployFailureText } from "../../lib/deploy";
 import { toAppError } from "../../lib/errors";
-import { loadSkillDetail } from "../../lib/library";
 import { filterPresetSkills, presetMemberSkills } from "../../lib/presets";
 import { presetMembershipLocks } from "../../lib/write-locks";
 import type {
@@ -18,33 +17,6 @@ import type { AppStore } from "../../store";
 import { presetDrawerRows, type PresetDrawerRow } from "./model";
 
 export type PresetsController = ReturnType<typeof createPresetsController>;
-
-interface MembershipRequest {
-  skillId: string;
-}
-
-function setKeyActive(
-  state: Signal<ReadonlySet<string>>,
-  key: string,
-  active: boolean,
-): void {
-  const next = new Set(state());
-  if (active) {
-    next.add(key);
-  } else {
-    next.delete(key);
-  }
-  state.set(next);
-}
-
-function clearOptimistic(
-  values: Readonly<Record<string, boolean>>,
-  key: string,
-): Record<string, boolean> {
-  const next = { ...values };
-  delete next[key];
-  return next;
-}
 
 export function createPresetsController(store: AppStore) {
   const text = store.text;
@@ -77,20 +49,30 @@ export function createPresetsController(store: AppStore) {
   const memberIds = computed<ReadonlySet<string>>(
     () => new Set(preset()?.skillIds ?? []),
   );
-  const optimistic = signal<Readonly<Record<string, boolean>>>({});
-  const pending = signal<ReadonlySet<string>>(new Set());
-  const drawerRows = computed<PresetDrawerRow[]>(() =>
-    presetDrawerRows(drawerSkills(), memberIds(), optimistic(),
-      new Set([...pending(), ...store.updatingSkillIds()])),
-  );
+  const syncState = computed(() => store.presetSync()[preset()?.id ?? ""]);
+  const refreshFailed = computed(() => syncState()?.phase === "failed");
+  const drawerRows = computed<PresetDrawerRow[]>(() => {
+    const state = syncState();
+    return presetDrawerRows(
+      drawerSkills(), memberIds(), state?.membership, store.updatingSkillIds(), state !== undefined,
+    );
+  });
 
   const previewSkill = signal<InstalledSkill | null>(null);
   const previewOpen = signal(false);
+  const previewId = computed(() => {
+    const id = previewOpen() ? previewSkill()?.id : null;
+    return id != null && store.skills().some((skill) => skill.id === id) ? id : null;
+  });
+  const previewSource = computed(() => {
+    const id = previewId();
+    return id == null ? null : { id, revision: store.libraryRevision() };
+  });
   const previewResource = resource(
-    previewSkill,
-    async (skill): Promise<SkillDetail | null> => {
+    previewSource,
+    async (source, { signal }): Promise<SkillDetail | null> => {
       try {
-        return await loadSkillDetail(skill.id);
+        return await store.loadSkillDetail(source.id, signal);
       } catch (error) {
         throw toAppError(error);
       }
@@ -131,13 +113,8 @@ export function createPresetsController(store: AppStore) {
   }
 
   function settleMembership(
-    request: MembershipRequest,
     snapshot: OperationTerminal<PresetSyncOutcome>,
   ): void {
-    setKeyActive(pending, request.skillId, false);
-    optimistic.set(clearOptimistic(optimistic(), request.skillId));
-    void store.refreshPresets();
-
     if (snapshot.state === "cancelled") {
       store.notify("info", text("common.cancelled"));
       return;
@@ -157,15 +134,15 @@ export function createPresetsController(store: AppStore) {
 
   function toggleMembership(skill: InstalledSkill, next: boolean): void {
     const current = preset();
-    if (current === null || pending().has(skill.id) || store.updatingSkillIds().has(skill.id)) {
+    if (current === null || store.presetSync()[current.id] !== undefined || store.updatingSkillIds().has(skill.id)) {
       return;
     }
-    optimistic.set({ ...optimistic(), [skill.id]: next });
-    setKeyActive(pending, skill.id, true);
-    const request: MembershipRequest = { skillId: skill.id };
-    store.startOperation({
+    store.startPresetOperation(current.id, {
       kind: "preset_sync",
-      deploymentAgentKeys: current.enabledTargets.flatMap((target) => target.agentKeys),
+      deploymentAgentKeys: [...new Set([
+        ...current.enabledTargets.flatMap((target) => target.agentKeys),
+        ...agentKeysForTargets(store.agents(), current.enabledTargets),
+      ])],
       label: { name: current.name, source: "preset" },
       locks: presetMembershipLocks(
         current.enabledTargets.map((item) => item.rootPath),
@@ -174,8 +151,8 @@ export function createPresetsController(store: AppStore) {
       ),
       run: (task) =>
         PresetsNative.setPresetSkill(current.id, skill.id, next, task.id, task.onEvent),
-      onTerminal: (snapshot) => settleMembership(request, snapshot),
-    });
+      onTerminal: settleMembership,
+    }, { skillId: skill.id, included: next });
   }
 
   function openPreview(skill: InstalledSkill): void {
@@ -228,6 +205,7 @@ export function createPresetsController(store: AppStore) {
     drawerQuery,
     drawerSkills,
     drawerRows,
+    refreshFailed,
     memberCount: computed(() => preset()?.skillIds.length ?? 0),
     libraryCount: computed(() => store.skills().length),
     openDrawer,

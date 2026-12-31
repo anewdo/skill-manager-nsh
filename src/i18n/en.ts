@@ -329,6 +329,7 @@ export const en: Record<MessageKey, string> = {
   "presets.noneHint": "Create one in the sidebar",
   "presets.subtitle": "{count} skills",
   "presets.syncHint": "Member changes apply automatically to agents with this preset enabled",
+  "presets.refreshFailed": "Preset status could not be refreshed. Retry before making more changes.",
   "presets.addSkill": "Add Skill",
   "presets.notice.enabled": "Enabled {name} · {changed} added",
   "presets.notice.disabled": "Disabled {name} · {changed} removed",

@@ -5,7 +5,8 @@ import { computeAgentSummaries, loadAgentAdapters } from "../lib/agents";
 import * as api from "../lib/api";
 import { busyDeploymentAgents, loadDeploymentSummary } from "../lib/deploy";
 import { appError, conflictSkillId, describeError, logError, toAppError } from "../lib/errors";
-import { inspectSkillDirectories, loadSkillDescriptions } from "../lib/library";
+import { inspectSkillDirectories, loadSkillDescriptions, loadSkillDetail as readSkillDetail } from "../lib/library";
+import { LIBRARY_WRITE_KEY, skillSourceLockKey } from "../lib/write-locks";
 import { installFromSource } from "../lib/install";
 import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "../lib/source";
 import { homeDirectory } from "../lib/paths";
@@ -38,12 +39,18 @@ import type {
   Settings,
   SettingsPatch,
   SkillSource,
+  SkillDetail,
 } from "../lib/types";
 import { createDownloads, type Downloads } from "./downloads";
 import { createToasts } from "./toasts";
 import { createUpdateCheckScheduler, type UpdateCheckScheduler } from "./update-check";
 
 export type TextFn = (key: MessageKey, params?: MessageParams) => string;
+
+export interface PresetSyncState {
+  phase: "running" | "refreshing" | "failed";
+  membership?: { skillId: string; included: boolean };
+}
 
 export interface AppStore {
   readonly settings: Signal<Settings | null>;
@@ -65,6 +72,7 @@ export interface AppStore {
   readonly deployments: Signal<Readonly<Record<string, DeploymentAgent[]>>>;
   /** Every Preset with its members and enabled Agents. */
   readonly presets: Signal<Preset[]>;
+  readonly presetSync: Signal<Readonly<Record<string, PresetSyncState>>>;
   /** The Preset shown by the Presets page; null when there is none. */
   readonly selectedPresetId: Signal<string | null>;
   readonly presetsCollapsed: Signal<boolean>;
@@ -84,6 +92,7 @@ export interface AppStore {
   refreshSettings(): Promise<void>;
   refreshSkills(): Promise<void>;
   refreshLibrary(): Promise<void>;
+  loadSkillDetail(id: string, abort: AbortSignal): Promise<SkillDetail | null>;
   refreshAgents(): Promise<void>;
   refreshPresets(): Promise<void>;
   createPreset(name: string): Promise<Preset>;
@@ -105,6 +114,11 @@ export interface AppStore {
   installStatus(source: SkillSource): InstallStatus;
   /** Queues an operation and returns its id. */
   startOperation<T>(input: StartOperationInput<T>): string;
+  startPresetOperation<T>(
+    presetId: string,
+    input: StartOperationInput<T> & { kind: "preset_sync" },
+    membership?: PresetSyncState["membership"],
+  ): string | null;
   startInstall(source: SkillSource, label: OperationLabel): void;
   /** 释放市场安装失败项，再按其来源重试。 */
   retryOperation(id: string): void;
@@ -132,6 +146,7 @@ export function createAppStore(): AppStore {
   const agentsError = signal<AppError | null>(null);
   const deployments = signal<Readonly<Record<string, DeploymentAgent[]>>>({});
   const presets = signal<Preset[]>([]);
+  const presetSync = signal<Readonly<Record<string, PresetSyncState>>>({});
   const selectedPresetId = signal<string | null>(null);
   const presetsCollapsed = signal(false);
   const selectedAgentKey = signal<string | null>(null);
@@ -188,6 +203,7 @@ export function createAppStore(): AppStore {
   let libraryRequest = 0;
   let libraryRefresh: Promise<void> = Promise.resolve();
   let directoryWrites: Promise<void> = Promise.resolve();
+  const detailRequests = new Map<string, AbortSignal>();
   let deploymentsRequest = 0;
   let skillsRefreshing: Promise<void> = Promise.resolve();
   let presetsRequest = 0;
@@ -211,7 +227,7 @@ export function createAppStore(): AppStore {
   function refreshSkills(inspectLocal = false): Promise<void> {
     const request = ++skillsRequest;
     const localRequest = inspectLocal ? ++libraryRequest : libraryRequest;
-    const preceding = inspectLocal ? directoryWrites : libraryRefresh;
+    const preceding = Promise.all([directoryWrites, inspectLocal ? Promise.resolve() : libraryRefresh]);
     if (inspectLocal) libraryRefreshing.set(true);
     const task = (async () => {
       try {
@@ -242,13 +258,16 @@ export function createAppStore(): AppStore {
         skillsError.set(null);
         libraryRevision.set(libraryRevision() + 1);
         autoUpdates?.skillsChanged();
-        const summaries = await loadSkillDescriptions(plan.skills);
-        if (localRequest !== libraryRequest) return;
-        const bySkill: Record<string, string> = {};
-        for (const item of summaries) {
-          if (item.description !== null) bySkill[item.skill_id] = item.description;
-        }
-        descriptions.set(bySkill);
+        void loadSkillDescriptions(plan.skills).then((summaries) => {
+          if (localRequest !== libraryRequest) return;
+          const bySkill: Record<string, string> = {};
+          for (const item of summaries) {
+            if (item.description !== null) bySkill[item.skill_id] = item.description;
+          }
+          descriptions.set(bySkill);
+        }).catch((error) => {
+          if (localRequest === libraryRequest) skillsError.set(toAppError(error));
+        });
       } catch (error) {
         if (inspectLocal ? localRequest === libraryRequest : request === skillsRequest) {
           skillsError.set(toAppError(error));
@@ -266,8 +285,41 @@ export function createAppStore(): AppStore {
     return refreshSkills(true);
   }
 
+  async function loadSkillDetail(id: string, abort: AbortSignal): Promise<SkillDetail | null> {
+    detailRequests.set(id, abort);
+    try {
+      const revision = libraryRequest;
+      const skill = await StoreNative.skill(id);
+      if (skill === null) throw appError("NOT_FOUND", "skill was not found");
+      const detail = await readSkillDetail(skill);
+      await skillsRefreshing;
+      const write = queue.runWithWriteLock(async () => {
+        const current = await StoreNative.skill(id);
+        if (abort.aborted || detailRequests.get(id) !== abort || revision !== libraryRequest ||
+          current === null || current.rootRelpath !== skill.rootRelpath ||
+          current.baselineHash !== skill.baselineHash || current.protectionHash !== skill.protectionHash ||
+          current.installedRevision !== skill.installedRevision || current.source?.sourceKey !== skill.source?.sourceKey) return null;
+        const updated = current.currentHash === detail.local.current_hash && current.localState === detail.local.state
+          ? current
+          : await StoreNative.updateSkillLocalState(id, detail.local.current_hash, detail.local.state, Date.now());
+        const listed = skills().find((item) => item.id === id);
+        if (listed !== undefined && (listed.currentHash !== updated.currentHash || listed.localState !== updated.localState)) {
+          skills.set(skills().map((item) => item.id === id ? updated : item));
+        }
+        return { ...detail, skill: updated };
+      }, { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey(id)] });
+      directoryWrites = write.then(() => undefined, () => undefined);
+      return await write;
+    } finally {
+      if (detailRequests.get(id) === abort) detailRequests.delete(id);
+    }
+  }
+
   async function refreshPresets(): Promise<void> {
     const request = ++presetsRequest;
+    presetSync.set(Object.fromEntries(Object.entries(presetSync()).map(([id, state]) => [
+      id, state.phase === "failed" ? { ...state, phase: "refreshing" as const } : state,
+    ])));
     try {
       const list = await PresetsNative.list();
       if (request !== presetsRequest) {
@@ -275,10 +327,36 @@ export function createAppStore(): AppStore {
       }
       presets.set(list);
       selectedPresetId.set(reconcilePresetSelection(list, selectedPresetId()));
+      presetSync.set(Object.fromEntries(
+        Object.entries(presetSync()).filter(([, state]) => state.phase === "running"),
+      ));
     } catch (error) {
-      logError(toAppError(error), "presets");
-      // The sidebar still reads without presets; the next change retries.
+      if (request !== presetsRequest) return;
+      const failure = toAppError(error);
+      logError(failure, "presets");
+      const next = { ...presetSync() };
+      for (const [id, state] of Object.entries(next)) {
+        if (state.phase !== "running") next[id] = { ...state, phase: "failed" };
+      }
+      presetSync.set(next);
     }
+  }
+
+  function startPresetOperation<T>(
+    presetId: string,
+    input: StartOperationInput<T> & { kind: "preset_sync" },
+    membership?: PresetSyncState["membership"],
+  ): string | null {
+    if (presetSync()[presetId] !== undefined) return null;
+    presetSync.set({ ...presetSync(), [presetId]: { phase: "running", membership } });
+    return startOperation({
+      ...input,
+      onTerminal: (snapshot) => {
+        presetSync.set({ ...presetSync(), [presetId]: { ...presetSync()[presetId], phase: "refreshing" } });
+        void refreshPresets();
+        input.onTerminal?.(snapshot);
+      },
+    });
   }
 
   async function createPreset(name: string): Promise<Preset> {
@@ -496,7 +574,7 @@ export function createAppStore(): AppStore {
       const value =
         interval === loaded.updateCheckIntervalHours
           ? loaded
-          : { ...loaded, update_check_interval_hours: interval };
+          : { ...loaded, updateCheckIntervalHours: interval };
       settings.set(value);
       settingsError.set(null);
       setColorScheme(value.theme);
@@ -682,6 +760,7 @@ export function createAppStore(): AppStore {
     agentsError,
     deployments,
     presets,
+    presetSync,
     selectedPresetId,
     presetsCollapsed,
     selectedAgentKey,
@@ -696,6 +775,7 @@ export function createAppStore(): AppStore {
     refreshSettings: loadSettings,
     refreshSkills,
     refreshLibrary,
+    loadSkillDetail,
     refreshAgents,
     refreshPresets,
     createPreset,
@@ -713,6 +793,7 @@ export function createAppStore(): AppStore {
     saveSettings,
     installStatus,
     startOperation,
+    startPresetOperation,
     startInstall,
     retryOperation,
     cancelOperation,

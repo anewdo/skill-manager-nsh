@@ -1,5 +1,6 @@
 import { computed, effect, List, reduceMotion, Scroll, signal, untracked, View, windowSize } from "nsh";
 import { AgentBrand } from "../../components/agent-brand";
+import { PresetRefreshNotice } from "../../components/preset-refresh-notice";
 import { Icon, type IconName } from "../../components/icon";
 import {
   Badge,
@@ -446,6 +447,10 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                   </Notices>
                                 )}
                               </If>
+
+                                <Notices>
+                                  <PresetRefreshNotice store={props.store} failed={c.presetRefreshFailed()} />
+                                </Notices>
 
                                 <If when={c.presetButtons().length > 0}>
                                   {() => (

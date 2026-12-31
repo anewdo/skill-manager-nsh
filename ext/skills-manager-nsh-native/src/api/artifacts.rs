@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, mpsc};
 
 use nsh_core::element::Instance;
 use nsh_core::prelude::*;
@@ -11,6 +11,43 @@ use crate::core::metadata::SkillMetadata;
 use crate::core::model::SkillSource;
 use crate::core::sources::common::DownloadedSkill;
 use crate::core::sources::github::snapshot::RepositorySnapshot as CoreRepositorySnapshot;
+
+type Cleanup = Box<dyn FnOnce() + Send>;
+
+pub(crate) fn cleanup_in_background(cleanup: impl FnOnce() + Send + 'static) {
+    static CLEANUP: OnceLock<Option<mpsc::Sender<Cleanup>>> = OnceLock::new();
+    let sender = CLEANUP.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<Cleanup>();
+        match std::thread::Builder::new()
+            .name("artifact-cleanup".to_owned())
+            .spawn(move || {
+                for cleanup in receiver {
+                    cleanup();
+                }
+            }) {
+            Ok(_) => Some(sender),
+            Err(error) => {
+                log::warn!("failed to start artifact cleanup worker: {error}");
+                None
+            }
+        }
+    });
+    let cleanup: Cleanup = Box::new(cleanup);
+    if let Some(sender) = sender
+        && sender.send(cleanup).is_err()
+    {
+        log::warn!("artifact cleanup worker stopped; temporary files were released locally");
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn wait_for_cleanup() {
+    let (sender, receiver) = mpsc::channel();
+    cleanup_in_background(move || sender.send(()).unwrap());
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+}
 
 #[derive(Debug, Clone, JsObject)]
 pub struct SnapshotCandidate {
@@ -29,6 +66,14 @@ pub struct SnapshotCandidate {
 pub struct StagedSkill {
     inner: Option<Arc<DownloadedSkill>>,
     source: Option<SkillSource>,
+}
+
+impl Drop for StagedSkill {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            cleanup_in_background(move || drop(inner));
+        }
+    }
 }
 
 impl StagedSkill {
@@ -101,9 +146,17 @@ impl StagedSkill {
 /// One fetched Git checkout kept alive by its JS instance (or until `dispose()`).
 #[class]
 pub struct RepositorySnapshot {
-    inner: Arc<CoreRepositorySnapshot>,
+    inner: Option<Arc<CoreRepositorySnapshot>>,
     repository: String,
     candidates: Vec<SnapshotCandidate>,
+}
+
+impl Drop for RepositorySnapshot {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            cleanup_in_background(move || drop(inner));
+        }
+    }
 }
 
 impl RepositorySnapshot {
@@ -113,14 +166,18 @@ impl RepositorySnapshot {
         candidates: Vec<SnapshotCandidate>,
     ) -> Self {
         Self {
-            inner: Arc::new(inner),
+            inner: Some(Arc::new(inner)),
             repository,
             candidates,
         }
     }
 
     pub(crate) fn core(&self) -> Arc<CoreRepositorySnapshot> {
-        Arc::clone(&self.inner)
+        Arc::clone(self.shared())
+    }
+
+    fn shared(&self) -> &Arc<CoreRepositorySnapshot> {
+        self.inner.as_ref().unwrap()
     }
 
     pub(crate) fn sources_for_roots(&self, roots: &[String]) -> Result<Vec<SkillSource>> {
@@ -151,13 +208,13 @@ impl RepositorySnapshot {
     /// Repository reference resolved for this checkout.
     #[getter]
     pub fn reference(&self) -> String {
-        self.inner.reference.clone()
+        self.shared().reference.clone()
     }
 
     /// Commit revision of this checkout.
     #[getter]
     pub fn revision(&self) -> String {
-        self.inner.revision.clone()
+        self.shared().revision.clone()
     }
 
     /// Repository identity (`owner/repo`) for discoveries, empty for plain fetches.
@@ -222,16 +279,23 @@ impl PreparedUrlRoot {
 /// An extracted ZIP archive in a temporary directory owned by the JS instance.
 #[class]
 pub struct ExtractedArchive {
-    #[allow(dead_code)]
-    archive: ArchiveDir,
+    archive: Option<ArchiveDir>,
     root: String,
     digest: String,
+}
+
+impl Drop for ExtractedArchive {
+    fn drop(&mut self) {
+        if let Some(archive) = self.archive.take() {
+            cleanup_in_background(move || drop(archive));
+        }
+    }
 }
 
 impl ExtractedArchive {
     pub(crate) fn new(archive: ArchiveDir, root: String, digest: String) -> Self {
         Self {
-            archive,
+            archive: Some(archive),
             root,
             digest,
         }
@@ -315,6 +379,7 @@ mod tests {
         instance.dispose();
 
         assert!(instance.is_disposed());
+        wait_for_cleanup();
         assert!(!temp_parent.exists());
         instance.dispose();
     }
@@ -382,5 +447,18 @@ mod tests {
         assert!(second.is_err());
         instance.dispose();
         assert!(instance.is_disposed());
+    }
+
+    #[test]
+    fn disposing_snapshot_keeps_a_workers_shared_checkout_alive() {
+        let snapshot = CoreRepositorySnapshot::for_test(tempfile::tempdir().unwrap());
+        let checkout = snapshot.checkout.clone();
+        let instance = Instance::new(RepositorySnapshot::new(snapshot, String::new(), Vec::new()));
+        let worker = instance.with(RepositorySnapshot::core);
+        instance.dispose();
+        wait_for_cleanup();
+        assert!(checkout.is_dir());
+        std::thread::spawn(move || drop(worker)).join().unwrap();
+        assert!(!checkout.exists());
     }
 }

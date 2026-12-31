@@ -10,12 +10,13 @@ export interface PresetDrawerRow {
 export function presetDrawerRows(
   skills: readonly InstalledSkill[],
   memberIds: ReadonlySet<string>,
-  optimistic: Readonly<Record<string, boolean>>,
+  optimistic: { skillId: string; included: boolean } | undefined,
   pending: ReadonlySet<string>,
+  busy: boolean,
 ): PresetDrawerRow[] {
   return skills.map((skill) => ({
     skill,
-    included: optimistic[skill.id] ?? memberIds.has(skill.id),
-    pending: pending.has(skill.id),
+    included: optimistic?.skillId === skill.id ? optimistic.included : memberIds.has(skill.id),
+    pending: busy || pending.has(skill.id),
   }));
 }

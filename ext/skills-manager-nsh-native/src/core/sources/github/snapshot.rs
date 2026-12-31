@@ -24,6 +24,16 @@ pub struct RepositorySnapshot {
 pub type DiscoveredMetadata = Vec<(String, Option<SkillMetadata>)>;
 
 impl RepositorySnapshot {
+    #[cfg(test)]
+    pub(crate) fn for_test(temp: TempDir) -> Self {
+        Self {
+            checkout: temp.path().to_path_buf(),
+            _temp: temp,
+            reference: String::new(),
+            revision: String::new(),
+        }
+    }
+
     pub fn identity(
         &self,
         root: &str,

@@ -2,7 +2,7 @@ import { LibraryNative } from "skills-manager-nsh-native";
 import { computed, resource, signal } from "nsh";
 import { agentKeysForSkills } from "../../lib/deploy";
 import { libraryRecoveryPath, toAppError } from "../../lib/errors";
-import { deleteSkills, loadSkillDetail } from "../../lib/library";
+import { deleteSkills } from "../../lib/library";
 import { pendingOperations } from "../../lib/queue";
 import { applyUpdate, checkUpdates } from "../../lib/update";
 import { LIBRARY_WRITE_KEY, skillSourceLockKey } from "../../lib/write-locks";
@@ -70,19 +70,17 @@ export function createLibraryController(store: AppStore) {
 
   const detailRequested = signal<string | null>(null);
   const detailMode = signal<"preview" | "status" | null>(null);
-  /** The open Skill and the library it belongs to: a change loads its detail again. */
-  const detailSource = computed(() => {
+  const detailId = computed(() => {
     const id = detailRequested();
-    if (id === null) {
-      return null;
-    }
-    const list = skills();
-    return list.some((skill) => skill.id === id) ? { id, list } : null;
+    return id !== null && skills().some((skill) => skill.id === id) ? id : null;
   });
-  const detailId = computed(() => detailSource()?.id ?? null);
-  const detailResource = resource(detailSource, async (source): Promise<SkillDetail | null> => {
+  const detailSource = computed(() => {
+    const id = detailId();
+    return id === null ? null : { id, revision: store.libraryRevision() };
+  });
+  const detailResource = resource(detailSource, async (source, { signal }): Promise<SkillDetail | null> => {
     try {
-      return await loadSkillDetail(source.id);
+      return await store.loadSkillDetail(source.id, signal);
     } catch (error) {
       throw toAppError(error);
     }

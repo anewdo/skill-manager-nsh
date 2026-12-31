@@ -215,19 +215,25 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     use super::*;
+    use crate::api::artifacts::{cleanup_in_background, wait_for_cleanup};
     use crate::core::error::ErrorCode;
     use crate::core::operations::test_context;
     use crate::core::tasks::CancellationToken;
 
     fn write_zip(path: &Path, entries: usize, entry_bytes: usize) {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        let chunk: Vec<u8> = (0..65536).map(|i| (i * 31 % 251) as u8).collect();
+        let chunk = vec![b'x'; 65536];
         for index in 0..entries {
             writer
                 .start_file(
                     format!("skill-{index}/SKILL.md"),
                     SimpleFileOptions::default()
                         .compression_method(zip::CompressionMethod::Deflated),
+                )
+                .unwrap();
+            writer
+                .write_all(
+                    format!("---\nname: skill-{index}\ndescription: Test skill\n---\n").as_bytes(),
                 )
                 .unwrap();
             for _ in 0..entry_bytes / chunk.len() {
@@ -244,7 +250,7 @@ mod tests {
         let zip_path = outer.path().join("pack.zip");
         let staging = outer.path().join("staging");
         fs::create_dir(&staging).unwrap();
-        write_zip(&zip_path, 1, 1024);
+        write_zip(&zip_path, 3, 65536);
 
         let extracted = extract_zip_artifact(&zip_path, &staging, None, &test_context(false))
             .unwrap()
@@ -258,7 +264,20 @@ mod tests {
             extract_zip_artifact(&zip_path, &staging, Some(&digest), &test_context(false)).unwrap();
         assert!(unchanged.is_none());
 
+        let (started, ready) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        cleanup_in_background(move || {
+            started.send(std::thread::current().id()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        assert_ne!(
+            ready.recv_timeout(Duration::from_secs(5)).unwrap(),
+            std::thread::current().id()
+        );
         instance.dispose();
+        assert!(Path::new(&root).join("skill-2/SKILL.md").is_file());
+        release.send(()).unwrap();
+        wait_for_cleanup();
         assert!(!Path::new(&root).exists());
         assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
     }
