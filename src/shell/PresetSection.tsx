@@ -1,15 +1,9 @@
 import { Scroll, View } from "nsh";
-import { Button as BaseButton, Collapsible, Tab } from "nsh/base";
 import { Icon } from "../components/icon";
-import { Button, cx, IconButton, Label, Modal, NavList, TextField } from "../components/ui";
+import { Button, Collapsible, cx, IconButton, Label, Modal, NavList, NavRow, Pressable, TextField } from "../components/ui";
 import type { AppStore } from "../store";
 import { createPresetSidebarController } from "./preset-sidebar";
 import type { PageId } from "./Sidebar";
-
-const navHoverClass = "hover:bg-sidebar-accent/60";
-
-const navLabelClass =
-  "group-selected:font-medium group-selected:text-primary-foreground";
 
 export interface PresetSectionProps {
   store: AppStore;
@@ -42,47 +36,36 @@ export function PresetSection(props: PresetSectionProps) {
                             props.current === "presets" &&
                             props.store.selectedPresetId() === preset().id;
                           return (
-                            <View
-                              class={cx(
-                                "group w-full flex-row items-center gap-0.5 rounded-(--radius-md) pr-1.5",
-                                selected() ? "bg-primary shadow-pill" : navHoverClass,
-                              )}
-                            >
-                              <Tab
-                                selected={selected()}
-                                onPress={() => {
-                                  props.store.selectPreset(preset().id);
-                                  props.onNavigate("presets");
-                                }}
-                                class="group min-w-0 flex-1 flex-row items-center rounded-(--radius-md) px-3 py-1.5"
-                                testID={`nav-preset-${preset().id}`}
-                              >
-                                <Label
-                                  lines={1}
-                                  tone="muted"
-                                  class={cx("flex-1", navLabelClass)}
-                                >
-                                  {preset().name}
-                                </Label>
-                              </Tab>
-                              <View class="flex-row items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
-                                <IconButton
-                                  icon="rename"
-                                  label={text("common.rename")}
-                                  size="sm"
-                                  onPress={() => controller.startRename(preset())}
-                                  testID={`preset-rename-${preset().id}`}
-                                />
-                                <IconButton
-                                  icon="trash"
-                                  label={text("common.delete")}
-                                  tone="danger"
-                                  size="sm"
-                                  onPress={() => controller.requestDelete(preset())}
-                                  testID={`preset-delete-${preset().id}`}
-                                />
-                              </View>
-                            </View>
+                            <NavRow
+                              selected={selected()}
+                              onPress={() => {
+                                props.store.selectPreset(preset().id);
+                                props.onNavigate("presets");
+                              }}
+                              label={preset().name}
+                              variant="sidebar"
+                              class="px-3 py-1.5"
+                              testID={`nav-preset-${preset().id}`}
+                              actions={
+                                <>
+                                  <IconButton
+                                    icon="rename"
+                                    label={text("common.rename")}
+                                    size="sm"
+                                    onPress={() => controller.startRename(preset())}
+                                    testID={`preset-rename-${preset().id}`}
+                                  />
+                                  <IconButton
+                                    icon="trash"
+                                    label={text("common.delete")}
+                                    tone="danger"
+                                    size="sm"
+                                    onPress={() => controller.requestDelete(preset())}
+                                    testID={`preset-delete-${preset().id}`}
+                                  />
+                                </>
+                              }
+                            />
                           );
                         }}
                       </Each>
@@ -101,19 +84,19 @@ export function PresetSection(props: PresetSectionProps) {
                 </If>
               </View>
             </Scroll>
-            <BaseButton
-              class="w-full flex-row items-center gap-2.5 rounded-(--radius-md) px-3 py-2 hover:bg-sidebar-accent/60"
+            <Pressable
+              variant="sidebar"
               onPress={controller.startCreate}
               testID="preset-create"
             >
               <Icon name="plus" size={16} color="muted-foreground" />
               <Label tone="muted">{text("presets.new")}</Label>
-            </BaseButton>
+            </Pressable>
           </View>
         }
       >
-        <BaseButton
-          class="w-full flex-row items-center gap-2.5 rounded-(--radius-md) px-3 py-2 hover:bg-sidebar-accent/60"
+        <Pressable
+          variant="sidebar"
           accessibilityLabel={
             collapsed() ? text("presets.expand") : text("presets.collapse")
           }
@@ -136,7 +119,7 @@ export function PresetSection(props: PresetSectionProps) {
             color="muted-foreground"
             class={collapsed() ? "rotate-0" : "rotate-90"}
           />
-        </BaseButton>
+        </Pressable>
       </Collapsible>
 
       <Modal

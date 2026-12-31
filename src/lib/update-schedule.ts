@@ -93,12 +93,3 @@ export function planUpdateChecks(
   );
   return { ids: due.map((item) => item.id), nextAt };
 }
-
-/** The remote Skills whose stored check is missing or older than the interval, oldest first. */
-export function dueUpdateCheckIds(
-  skills: readonly InstalledSkill[],
-  intervalHours: number,
-  now: number,
-): string[] {
-  return planUpdateChecks(skills, intervalHours, now).ids;
-}

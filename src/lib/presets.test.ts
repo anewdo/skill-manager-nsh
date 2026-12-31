@@ -4,7 +4,6 @@ import type { DeployScope, InstalledSkill, Preset } from "./types";
 import {
   filterPresetSkills,
   isPresetEnabledForTarget,
-  presetCoverage,
   presetMemberSkills,
   type PresetTargetRef,
 } from "./presets";
@@ -111,34 +110,4 @@ test("an enabled Target matches its scope and root independently of its members"
   expect(
     isPresetEnabledForTarget(project, target("/work/app/.claude/skills", "global")),
   ).toBe(false);
-});
-
-test("coverage names the enabled Presets containing one Skill for the current Target", () => {
-  const presets = [
-    preset({
-      id: "p1",
-      name: "Daily",
-      enabledTargets: [enabledTarget("global", "/home/skills", "claude")],
-    }),
-    preset({
-      id: "p2",
-      name: "Work",
-      skillIds: ["one"],
-      enabledTargets: [enabledTarget("global", "/home/skills", "claude")],
-    }),
-    preset({ id: "p3", name: "Off" }),
-  ];
-  expect(presetCoverage(presets, target("/home/skills"), "one")).toEqual([
-    "Daily",
-    "Work",
-  ]);
-  expect(presetCoverage(presets, target("/home/skills"), "two")).toEqual(["Daily"]);
-  expect(presetCoverage(presets, target("/home/skills"), "three")).toEqual([]);
-  expect(
-    presetCoverage(
-      presets,
-      target("/work/app/.claude/skills", "project"),
-      "one",
-    ),
-  ).toEqual([]);
 });

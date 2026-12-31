@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::authorize::EntryState;
 use super::baseline;
+use super::refresh;
 use super::service;
 use crate::core::agents::common::is_link;
 use crate::core::agents::{config as agent_config, paths};
@@ -135,7 +136,7 @@ fn deploy_global_for(
             agent_key,
             skill_id,
             enabled,
-            mode,
+            mode: mode.unwrap_or_else(|| env.store.settings().unwrap().deploy_mode),
             scope: service::DeploymentScope::Global,
         },
         &context,
@@ -212,7 +213,7 @@ fn deploy_project_for(
             agent_key,
             skill_id,
             enabled,
-            mode: None,
+            mode: env.store.settings().unwrap().deploy_mode,
             scope: service::DeploymentScope::Project {
                 project_root: project_root.to_owned(),
             },
@@ -857,7 +858,6 @@ fn adding_a_copy_saves_the_baseline_and_refuses_to_remove_a_changed_copy() {
         &target,
         "one",
         false,
-        None,
         &operations::test_context(false),
     )
     .unwrap_err();
@@ -888,7 +888,7 @@ fn copy_refresh_reports_the_preserved_backup_when_rollback_fails() {
     env.store.execute_batch_for_test("CREATE TRIGGER refuse_copy BEFORE UPDATE ON deployments BEGIN SELECT RAISE(ABORT, 'refused'); END;").unwrap();
     super::testing::inject_tree_remove_failure();
 
-    let failures = service::refresh_copies(
+    let failures = refresh::refresh_copies(
         &env.store,
         &env.repo,
         &skill,
@@ -926,21 +926,21 @@ fn resource_copy_protection_and_complete_version_refresh_survive_retry() {
     let deployed = env.root.join("demo");
     let initial = deployment_record(&env, "one").unwrap();
     fs::write(deployed.join("image.SVG"), b"local").unwrap();
-    service::ensure_copies_unmodified(&env.store, "one").unwrap();
+    refresh::ensure_copies_unmodified(&env.store, "one").unwrap();
     fs::rename(deployed.join("image.SVG"), deployed.join("renamed.SVG")).unwrap();
-    assert!(service::ensure_copies_unmodified(&env.store, "one").is_err());
+    assert!(refresh::ensure_copies_unmodified(&env.store, "one").is_err());
     fs::rename(deployed.join("renamed.SVG"), deployed.join("image.SVG")).unwrap();
     fs::write(deployed.join("image.SVG"), b"larger").unwrap();
-    assert!(service::ensure_copies_unmodified(&env.store, "one").is_err());
+    assert!(refresh::ensure_copies_unmodified(&env.store, "one").is_err());
     fs::write(deployed.join("image.SVG"), b"local").unwrap();
     fs::write(deployed.join("script.py"), b"other").unwrap();
-    assert!(service::ensure_copies_unmodified(&env.store, "one").is_err());
+    assert!(refresh::ensure_copies_unmodified(&env.store, "one").is_err());
     fs::write(deployed.join("script.py"), b"first").unwrap();
     fs::write(source.join("image.SVG"), b"newer").unwrap();
     env.store.execute_batch_for_test("CREATE TRIGGER refuse_copy BEFORE UPDATE ON deployments BEGIN SELECT RAISE(ABORT, 'refused'); END;").unwrap();
     let context = operations::test_context(false);
     assert_eq!(
-        service::refresh_copies(&env.store, &env.repo, &skill, &context)
+        refresh::refresh_copies(&env.store, &env.repo, &skill, &context)
             .unwrap()
             .len(),
         1
@@ -951,7 +951,7 @@ fn resource_copy_protection_and_complete_version_refresh_survive_retry() {
         .execute_batch_for_test("DROP TRIGGER refuse_copy;")
         .unwrap();
     assert!(
-        service::refresh_copies(&env.store, &env.repo, &skill, &context)
+        refresh::refresh_copies(&env.store, &env.repo, &skill, &context)
             .unwrap()
             .is_empty()
     );
@@ -965,6 +965,21 @@ fn resource_copy_protection_and_complete_version_refresh_survive_retry() {
     fs::write(deployed.join("image.SVG"), b"local").unwrap();
     deploy(&env, "one", false).unwrap();
     assert!(!deployed.exists());
+}
+
+#[test]
+fn explicit_deployment_mode_does_not_read_default_settings() {
+    let env = env(DeployMode::Link);
+    add_skill(&env, "one", "demo");
+    env.store
+        .execute_batch_for_test("UPDATE settings SET value_json = 'invalid' WHERE key = 'app';")
+        .unwrap();
+    assert!(env.store.settings().is_err());
+    let outcome = deploy_with_mode(&env, "one", true, Some(DeployMode::Copy)).unwrap();
+    assert_eq!(outcome.mode, Some(DeployMode::Copy));
+    assert!(env.root.join("demo/SKILL.md").is_file());
+    deploy_with_mode(&env, "one", false, Some(DeployMode::Copy)).unwrap();
+    assert!(!env.root.join("demo").exists());
 }
 
 #[test]
@@ -1623,9 +1638,9 @@ fn an_update_refreshes_a_clean_deployed_copy() {
     )
     .unwrap();
 
-    service::ensure_copies_unmodified(&env.store, "one").unwrap();
+    refresh::ensure_copies_unmodified(&env.store, "one").unwrap();
     let context = operations::test_context(false);
-    let failures = service::refresh_copies(&env.store, &env.repo, &skill, &context).unwrap();
+    let failures = refresh::refresh_copies(&env.store, &env.repo, &skill, &context).unwrap();
     assert!(failures.is_empty());
     assert_eq!(
         fs::read(env.root.join("demo/SKILL.md")).unwrap(),
@@ -1636,7 +1651,7 @@ fn an_update_refreshes_a_clean_deployed_copy() {
     assert_ne!(before, after);
 
     // A second pass finds nothing to do.
-    let failures = service::refresh_copies(&env.store, &env.repo, &skill, &context).unwrap();
+    let failures = refresh::refresh_copies(&env.store, &env.repo, &skill, &context).unwrap();
     assert!(failures.is_empty());
 }
 
@@ -1647,7 +1662,7 @@ fn an_update_refuses_while_a_deployed_copy_was_changed() {
     deploy(&env, "one", true).unwrap();
     fs::write(env.root.join("demo/SKILL.md"), b"mine\n").unwrap();
 
-    let error = service::ensure_copies_unmodified(&env.store, "one").unwrap_err();
+    let error = refresh::ensure_copies_unmodified(&env.store, "one").unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
     assert_eq!(error.details.as_ref().unwrap()["reason"], "copy_modified");
 }
@@ -1807,7 +1822,7 @@ fn shared_target_keeps_pending_protection_when_its_original_member_is_deleted() 
                 agent_key: &other.key,
                 skill_id: &skill.id,
                 enabled,
-                mode: Some(DeployMode::Link),
+                mode: DeployMode::Link,
                 scope: service::DeploymentScope::Global,
             },
             &operations::test_context(false),

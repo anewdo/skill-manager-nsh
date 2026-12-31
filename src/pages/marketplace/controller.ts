@@ -1,8 +1,8 @@
-import { cleanup, computed, signal, type ListRef, type ScrollEvent } from "nsh";
+import { cleanup, computed, resource, signal, type ListRef, type ScrollEvent } from "nsh";
 import { toAppError } from "../../lib/errors";
 import { fetchLeaderboard, loadSkillPreview, searchMarket } from "../../lib/market";
 import { appDataDirectory } from "../../lib/paths";
-import type { AppError, LeaderboardKind, MarketplaceSkill, SkillPreview } from "../../lib/types";
+import type { LeaderboardKind, MarketplaceSkill, SkillPreview } from "../../lib/types";
 import type { AppStore } from "../../store";
 import {
   SEARCH_LIMIT,
@@ -21,19 +21,45 @@ export type MarketplaceController = ReturnType<typeof createMarketplaceControlle
 
 /** The marketplace page's state: the ranking or search shown, and the preview open. */
 export function createMarketplaceController(store: AppStore) {
-  const kind = signal<LeaderboardKind>("all_time");
+  const listSource = signal<{ kind: LeaderboardKind; query: string }>({ kind: "all_time", query: "" });
+  const kind = () => listSource().kind;
   const query = signal("");
-  const appliedQuery = signal("");
+  const appliedQuery = () => listSource().query;
   const sourceFilter = signal<SourceFilter>("all");
-  const entries = signal<MarketplaceSkill[] | null>(null);
-  const loading = signal(false);
-  const loadError = signal<AppError | null>(null);
+  const listResource = resource(listSource, async (source, { refetching }): Promise<MarketplaceSkill[] | null> => source.query !== ""
+    ? searchMarket(source.query, SEARCH_LIMIT, refetching)
+    : fetchLeaderboard(source.kind, refetching));
+  const entries = () => listResource() ?? null;
+  const loading = listResource.loading;
+  const loadError = () => listResource.error() == null ? null : toAppError(listResource.error());
 
   const previewEntry = signal<MarketplaceSkill | null>(null);
   const previewOpen = signal(false);
-  const preview = signal<SkillPreview | null>(null);
   const previewLoading = signal(false);
-  const previewError = signal<AppError | null>(null);
+  // Keep the request stable when its resolved lineage updates the displayed entry.
+  const previewRequest = signal<MarketplaceSkill | null>(null);
+  const previewResource = resource(previewRequest, async (entry, { signal: cancellation }): Promise<SkillPreview | null> => {
+    try {
+      const result = await loadSkillPreview(entry.lineage, {
+        skills: store.skills(), dataDir: appDataDirectory(),
+      });
+      if (!cancellation.aborted) {
+        const resolved = { ...entry, lineage: {
+          ...result.source, marketplaceSkillId: entry.lineage.marketplaceSkillId,
+        } };
+        previewEntry.set(resolved);
+        listResource.mutate(entries()?.map((item) => item.id === entry.id ? resolved : item) ?? null);
+      }
+      return result;
+    } finally {
+      if (!cancellation.aborted) {
+        stopPreviewTimer();
+        previewLoading.set(false);
+      }
+    }
+  });
+  const preview = () => previewResource() ?? null;
+  const previewError = () => previewResource.error() == null ? null : toAppError(previewResource.error());
 
   const avatarFailures = signal<ReadonlySet<string>>(new Set<string>());
 
@@ -44,43 +70,12 @@ export function createMarketplaceController(store: AppStore) {
   const searching = computed(() => appliedQuery() !== "");
   const showAvatars = computed(() => store.settings()?.showMarketAvatars !== false);
 
-  let loadSequence = 0;
-  let previewSequence = 0;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
-  function resolveDataDir(): string {
-    return appDataDirectory();
-  }
-
   function stopSearchTimer(): void {
     if (searchTimer !== null) {
       clearTimeout(searchTimer);
       searchTimer = null;
-    }
-  }
-
-  async function load(force: boolean): Promise<void> {
-    const request = ++loadSequence;
-    loading.set(true);
-    loadError.set(null);
-    avatarFailures.set(new Set<string>());
-    const term = appliedQuery();
-    try {
-      const result =
-        term !== ""
-          ? await searchMarket(term, SEARCH_LIMIT, force)
-          : await fetchLeaderboard(kind(), force);
-      if (request === loadSequence) {
-        entries.set(result);
-      }
-    } catch (error) {
-      if (request === loadSequence) {
-        loadError.set(toAppError(error));
-      }
-    } finally {
-      if (request === loadSequence) {
-        loading.set(false);
-      }
     }
   }
 
@@ -89,8 +84,8 @@ export function createMarketplaceController(store: AppStore) {
     if (term === appliedQuery()) {
       return;
     }
-    appliedQuery.set(term);
-    void load(false);
+    avatarFailures.set(new Set<string>());
+    listSource.set({ kind: kind(), query: term });
   }
 
   /** The search field changed: searches once typing pauses, at once when emptied. */
@@ -110,15 +105,15 @@ export function createMarketplaceController(store: AppStore) {
 
   function selectKind(next: LeaderboardKind): void {
     stopSearchTimer();
-    kind.set(next);
     query.set("");
-    appliedQuery.set("");
-    entries.set(null);
-    void load(false);
+    avatarFailures.set(new Set<string>());
+    listResource.mutate(null);
+    listSource.set({ kind: next, query: "" });
   }
 
   function refresh(): void {
-    void load(true);
+    avatarFailures.set(new Set<string>());
+    listResource.refetch();
   }
 
   function status(entry: MarketplaceSkill) {
@@ -185,49 +180,21 @@ export function createMarketplaceController(store: AppStore) {
   }
 
   /** 显式打开预览，已安装内容由后端读取本地文件。 */
-  async function openPreview(entry: MarketplaceSkill): Promise<void> {
+  function openPreview(entry: MarketplaceSkill): void {
     stopPreviewTimer();
     previewEntry.set(entry);
     previewOpen.set(true);
-    preview.set(null);
-    previewError.set(null);
-    const request = ++previewSequence;
+    previewResource.mutate(null);
     previewLoading.set(false);
     previewTimer = setTimeout(() => {
       previewTimer = null;
-      if (request === previewSequence) previewLoading.set(true);
+      previewLoading.set(true);
     }, PREVIEW_LOADING_DELAY_MS);
-    try {
-      const result = await loadSkillPreview(entry.lineage, {
-        skills: store.skills(),
-        dataDir: await resolveDataDir(),
-      });
-      if (request === previewSequence) {
-        preview.set(result);
-        const resolved = {
-          ...entry,
-          lineage: {
-            ...result.source,
-            marketplaceSkillId: entry.lineage.marketplaceSkillId,
-          },
-        };
-        previewEntry.set(resolved);
-        entries.set(entries()?.map((item) => item.id === entry.id ? resolved : item) ?? null);
-      }
-    } catch (error) {
-      if (request === previewSequence) {
-        previewError.set(toAppError(error));
-      }
-    } finally {
-      if (request === previewSequence) {
-        stopPreviewTimer();
-        previewLoading.set(false);
-      }
-    }
+    previewRequest.set({ ...entry });
   }
 
   function closePreview(): void {
-    previewSequence += 1;
+    previewRequest.set(null);
     stopPreviewTimer();
     previewLoading.set(false);
     previewOpen.set(false);
@@ -237,8 +204,7 @@ export function createMarketplaceController(store: AppStore) {
   function previewClosed(): void {
     if (!previewOpen()) {
       previewEntry.set(null);
-      preview.set(null);
-      previewError.set(null);
+      previewResource.mutate(null);
       previewLoading.set(false);
     }
   }
@@ -246,9 +212,7 @@ export function createMarketplaceController(store: AppStore) {
   cleanup(() => {
     stopSearchTimer();
     stopPreviewTimer();
-    previewSequence += 1;
   });
-  void load(false);
 
   return {
     kind,

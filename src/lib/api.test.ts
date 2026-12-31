@@ -9,7 +9,7 @@ test("temporary extraction and preview tasks release tokens without replacing th
   const released: string[] = [];
   const failure = new Error("download failed");
   TasksNative.register = (id) => { registered.push(id); };
-  TasksNative.unregister = (id) => { released.push(id); throw new Error("unregister failed"); };
+  TasksNative.unregister = (id) => { released.push(id); };
   FsNative.extractZip = async () => null;
   SourcesNative.download = async () => { throw failure; };
   try {

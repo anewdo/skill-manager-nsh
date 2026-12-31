@@ -878,7 +878,7 @@ fn takeover_with_a_dot_git_directory_succeeds_and_keeps_source_baseline() {
                 .as_str()
         )
     );
-    crate::core::deploy::service::ensure_copies_unmodified(&store, &outcome.skill.id).unwrap();
+    crate::core::deploy::refresh::ensure_copies_unmodified(&store, &outcome.skill.id).unwrap();
     drop(staged);
     assert!(staging_entries(&repo).is_empty());
 }

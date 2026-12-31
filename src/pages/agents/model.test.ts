@@ -4,7 +4,7 @@ import type {
   AgentSummary,
   AgentEntryKind,
 } from "../../lib/types";
-import { agentByKey, filterEntries, workspaceGroups, workspaceTargetKey } from "./model";
+import { filterEntries, workspaceGroups, workspaceTargetKey } from "./model";
 import { isWindows } from "../../lib/paths";
 
 function agent(key: string, visible = true): AgentSummary {
@@ -82,11 +82,4 @@ test("filters directory entries by name, display name, target and path", () => {
   expect(filterEntries(entries, "gamma").map((item) => item.name)).toEqual(["beta"]);
   expect(filterEntries(entries, "elsewhere").map((item) => item.name)).toEqual(["delta"]);
   expect(filterEntries(entries, "missing")).toEqual([]);
-});
-
-test("agentByKey finds an Agent by its stable key", () => {
-  const agents = [agent("claude_code"), agent("deepseek_harness")];
-  expect(agentByKey(agents, "deepseek_harness")?.key).toBe("deepseek_harness");
-  expect(agentByKey(agents, null)).toBe(null);
-  expect(agentByKey(agents, "missing")).toBe(null);
 });

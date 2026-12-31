@@ -96,10 +96,6 @@ export function createUrlImportSession(): UrlImportSession {
     if (previous !== null) {
       retireSnapshot(previous.snapshot);
     }
-    if (requestGeneration !== generation) {
-      throw cancelledOperationError();
-    }
-
     const taskId = `url-discover-${randomUUID()}`;
     const entry: InflightDiscovery = {
       taskId,
@@ -107,17 +103,11 @@ export function createUrlImportSession(): UrlImportSession {
         TasksNative.cancel(taskId);
       },
     };
+    TasksNative.register(taskId);
     inflight = entry;
-    let registered = false;
     let pendingSnapshot: RepositorySnapshot | null = null;
     let handedOff = false;
     try {
-      TasksNative.register(taskId);
-      registered = true;
-      if (requestGeneration !== generation) {
-        TasksNative.cancel(taskId);
-        throw cancelledOperationError();
-      }
       const snapshot = await GitNative.discover(input, taskId, () => {});
       pendingSnapshot = snapshot;
       if (requestGeneration !== generation) {
@@ -185,13 +175,7 @@ export function createUrlImportSession(): UrlImportSession {
       if (pendingSnapshot !== null && !handedOff) {
         retireSnapshot(pendingSnapshot);
       }
-      if (registered) {
-        try {
-          TasksNative.unregister(taskId);
-        } catch {
-          // Unregistering the discovery task's cancellation token never changes the discovery result.
-        }
-      }
+      TasksNative.unregister(taskId);
       if (inflight === entry) {
         inflight = null;
       }

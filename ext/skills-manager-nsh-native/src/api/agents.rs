@@ -68,7 +68,7 @@ impl AgentsNative {
                     agent_key: &agent_key,
                     skill_id: &skill_id,
                     enabled,
-                    mode: Some(mode),
+                    mode,
                     scope,
                 },
                 &context,

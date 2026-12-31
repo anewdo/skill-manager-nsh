@@ -20,9 +20,8 @@ use crate::core::central_repo::CentralRepo;
 use crate::core::content_identity::content_baselines;
 use crate::core::deploy::baseline;
 use crate::core::deploy::common::{BACKUP_PREFIX, STAGING_PREFIX};
-use crate::core::deploy::service::{
-    self as deploy_service, CopySyncFailure, ensure_copies_unmodified, refresh_copies,
-};
+use crate::core::deploy::refresh::{CopySyncFailure, ensure_copies_unmodified, refresh_copies};
+use crate::core::deploy::service as deploy_service;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{
     DeployMode, DeployScope, DeploymentRecord, InstalledSkill, LocalState, OperationProgress,

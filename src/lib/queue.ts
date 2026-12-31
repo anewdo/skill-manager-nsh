@@ -23,9 +23,9 @@ export interface OperationQueueOptions {
   /** Requests native cancellation for an operation that is still queued or running. */
   cancelTask(id: string): void;
   /** Registers the cancellation token shared by the operation task's native primitives. */
-  registerTask?(id: string): Promise<void> | void;
+  registerTask?(id: string): void;
   /** Unregisters the operation task's cancellation token after the operation finishes. */
-  unregisterTask?(id: string): Promise<void> | void;
+  unregisterTask?(id: string): void;
   onProgress?(snapshot: OperationSnapshot): void;
   onTerminal?(snapshot: OperationTerminal): void;
   onCancelFailed?(error: AppError): void;
@@ -63,7 +63,7 @@ export type BackgroundOutcome<T> =
 
 /** 不进入任务列表、向前台网络任务让位的后台任务。 */
 export interface BackgroundRun<T> {
-  /** Requests cancellation; safe while the task is still registering or already finished. */
+  /** Requests cancellation of a queued or running background task. */
   cancel(): void;
   /** Resolves after the task and its native cancellation token are fully cleaned up. */
   readonly outcome: Promise<BackgroundOutcome<T>>;
@@ -113,47 +113,6 @@ function nextId(): string {
 
 export function cancelledOperationError(): AppError {
   return { code: "CANCELLED", message: "operation was cancelled", retryable: false };
-}
-
-interface TaskControlOptions {
-  registerTask?(id: string): Promise<void> | void;
-  unregisterTask?(id: string): Promise<void> | void;
-  requestCancel(id: string): "accepted" | "not_found" | "failed";
-}
-
-/** Registers and cleans up one native cancellation token around a task's run. */
-interface TaskControl {
-  register(): Promise<void>;
-  requestCancel(): "accepted" | "not_found" | "failed";
-  unregister(): Promise<void>;
-}
-
-function createTaskControl(id: string, options: TaskControlOptions): TaskControl {
-  let registered = false;
-  let unregistered = false;
-  return {
-    async register() {
-      if (options.registerTask === undefined) {
-        return;
-      }
-      await options.registerTask(id);
-      registered = true;
-    },
-    requestCancel() {
-      return options.requestCancel(id);
-    },
-    async unregister() {
-      if (!registered || unregistered || options.unregisterTask === undefined) {
-        return;
-      }
-      unregistered = true;
-      try {
-        await options.unregisterTask(id);
-      } catch {
-        // Unregistering a task's cancellation token must never change the operation outcome.
-      }
-    },
-  };
 }
 
 /** 前台网络 FIFO 与按资源互斥的本地任务共用执行和终态流程。 */
@@ -260,7 +219,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     const input = pendingRuns.get(id);
     pendingRuns.delete(id);
     if (input === undefined) return;
-    const control = makeTaskControl(id);
+    let registered = false;
     const cancellation = new AbortController();
     lockCancellations.set(id, cancellation);
     let release: (() => void) | undefined;
@@ -271,11 +230,9 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       const current = operations()[id];
       if (current === undefined || isTerminal(current)) return;
       update(id, { ...current, state: "running", updated_at: Date.now() });
-      await control.register();
-      if (cancellation.signal.aborted) {
-        control.requestCancel();
-        settle(id, { state: "cancelled", result: null, error: cancelledOperationError() });
-        return;
+      if (options.registerTask !== undefined) {
+        options.registerTask(id);
+        registered = true;
       }
       const context: OperationTaskContext = {
         id,
@@ -298,16 +255,8 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     } finally {
       release?.();
       lockCancellations.delete(id);
-      await control.unregister();
+      if (registered) options.unregisterTask?.(id);
     }
-  }
-
-  function makeTaskControl(id: string): TaskControl {
-    return createTaskControl(id, {
-      ...(options.registerTask !== undefined ? { registerTask: options.registerTask } : {}),
-      ...(options.unregisterTask !== undefined ? { unregisterTask: options.unregisterTask } : {}),
-      requestCancel: (taskId) => requestCancel(taskId, options.onCancelFailed),
-    });
   }
 
   async function drainNetworkQueue(): Promise<void> {
@@ -408,84 +357,48 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     run: (context: OperationContext) => Promise<T>,
     onEvent?: (event: OperationEvent) => void,
   ): BackgroundRun<T> {
-    let cancelRequested = false;
-    let finalizing = false;
-    const cancellation = new AbortController();
-    let resolveOutcome!: (outcome: BackgroundOutcome<T>) => void;
-    let rejectOutcome!: (reason: unknown) => void;
-    const outcome = new Promise<BackgroundOutcome<T>>((resolve, reject) => {
-      resolveOutcome = resolve;
-      rejectOutcome = reject;
-    });
     if (networkBusy) {
-      resolveOutcome({ status: "cancelled" });
-      return { cancel: () => {}, outcome };
+      return { cancel: () => {}, outcome: Promise.resolve({ status: "cancelled" }) };
     }
+    let registered = false;
+    const cancellation = new AbortController();
     const id = `bg-${nextId()}`;
-    const control = createTaskControl(id, {
-      ...(options.registerTask !== undefined ? { registerTask: options.registerTask } : {}),
-      ...(options.unregisterTask !== undefined
-        ? { unregisterTask: options.unregisterTask }
-        : {}),
-      requestCancel: (taskId) => requestCancel(taskId),
-    });
     function cancel(): void {
-      if (finalizing || cancelRequested) {
+      if (!backgroundEntries.has(entry) || cancellation.signal.aborted) {
         return;
       }
-      cancelRequested = true;
       cancellation.abort(cancelledOperationError());
-      control.requestCancel();
+      if (registered) requestCancel(id);
     }
     const entry = { cancel };
     backgroundEntries.add(entry);
 
-    async function finalize(settleOutcome: () => void): Promise<void> {
-      if (finalizing) {
-        return;
-      }
-      finalizing = true;
-      backgroundEntries.delete(entry);
-      await control.unregister();
-      settleOutcome();
-    }
-
     const context: OperationContext = {
       id,
       onEvent: (event) => onEvent?.(event),
-      isCancelRequested: () => cancelRequested,
+      isCancelRequested: () => cancellation.signal.aborted,
       runWithWriteLock: (section, locks) => withLockSet(async () => {
-        if (cancelRequested) throw cancelledOperationError();
+        if (cancellation.signal.aborted) throw cancelledOperationError();
         return await section();
       }, locks, cancellation.signal),
     };
 
-    void (async () => {
+    const outcome = Promise.resolve().then(async (): Promise<BackgroundOutcome<T>> => {
       try {
-        await control.register();
-        if (cancelRequested) {
-          control.requestCancel();
-          await finalize(() => resolveOutcome({ status: "cancelled" }));
-          return;
+        if (cancellation.signal.aborted) return { status: "cancelled" };
+        if (options.registerTask !== undefined) {
+          options.registerTask(id);
+          registered = true;
         }
-        try {
-          const value = await run(context);
-          await finalize(() => resolveOutcome({ status: "completed", value }));
-        } catch (error) {
-          if (toAppError(error).code === "CANCELLED") {
-            await finalize(() => resolveOutcome({ status: "cancelled" }));
-          } else {
-            await finalize(() => rejectOutcome(error));
-          }
-        }
+        return { status: "completed", value: await run(context) };
       } catch (error) {
-        if (cancelRequested) {
-          await finalize(() => resolveOutcome({ status: "cancelled" }));
-        } else {
-          await finalize(() => rejectOutcome(error));
-        }
+        if (toAppError(error).code === "CANCELLED") return { status: "cancelled" };
+        throw error;
+      } finally {
+        backgroundEntries.delete(entry);
+        if (registered) options.unregisterTask?.(id);
       }
-    })();
+    });
 
     return { cancel, outcome };
   }

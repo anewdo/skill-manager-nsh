@@ -1,7 +1,6 @@
 import { computed, linkedSignal, Scroll, View } from "nsh";
-import { Button as BaseButton, Popover } from "nsh/base";
 import { Icon } from "../components/icon";
-import { Button, Label, Spinner } from "../components/ui";
+import { Button, Label, Popover, Pressable, Spinner } from "../components/ui";
 import type { OperationSnapshot } from "../lib/types";
 import type { AppStore } from "../store";
 import { OperationRow } from "./OperationRow";
@@ -29,16 +28,16 @@ export function OperationsIndicator(props: { store: AppStore }) {
       {() => (
         <Popover
           open={open()}
-          onOpenChange={(event) => open.set(event.open)}
+          onOpenChange={open.set}
           placement="top"
           align="start"
           offset={8}
-          popupClass="w-[360px] gap-1 rounded-(--radius-lg) border border-border bg-popover p-2 shadow-overlay transition-all duration-200 ease-emph"
-          popupStartingClass="translate-y-2 scale-95 opacity-0"
-          popupEndingClass="translate-y-1 scale-95 opacity-0"
+          variant="raised"
+          padding="md"
+          class="w-[360px] gap-1"
           trigger={
-            <BaseButton
-              class="w-full flex-row items-center gap-2 rounded-(--radius-md) border border-sidebar-border bg-card px-3 py-2 shadow-card transition-all duration-150 ease-snappy hover:border-primary/35 hover:shadow-raised active:scale-[0.99]"
+            <Pressable
+              variant="outlined"
               accessibilityLabel={text("operations.title")}
               testID="operations-indicator"
             >
@@ -51,7 +50,7 @@ export function OperationsIndicator(props: { store: AppStore }) {
                   {String(rows().length)}
                 </Label>
               </View>
-            </BaseButton>
+            </Pressable>
           }
         >
           <View class="flex-row items-center justify-between px-2 py-1">

@@ -436,35 +436,10 @@ fn updating_a_deployed_skill_refreshes_its_copy() {
         "demo",
         "content",
     );
-    let mut settings = store.settings().unwrap();
-    settings.deploy_mode = crate::core::model::DeployMode::Copy;
-    store.save_settings(&settings).unwrap();
     let home = temp.path().join("home");
-    fs::create_dir_all(&home).unwrap();
     let agent_root = temp.path().join("agent-skills");
-    store
-        .execute_batch_for_test(&format!(
-            "INSERT INTO agents (key, display_name, global_skills_path, project_skills_path, updated_at)
-             VALUES ('test_agent', 'Test Agent', '{}', NULL, 1)",
-            crate::core::agents::paths::display(&agent_root).replace('\'', "''")
-        ))
-        .unwrap();
     let context = test_context(false);
-    crate::core::deploy::service::set(
-        &store,
-        &repo,
-        &home,
-        crate::core::deploy::service::DeploymentRequest {
-            agent_key: "test_agent",
-            skill_id: "one",
-            enabled: true,
-            mode: None,
-            scope: crate::core::deploy::service::DeploymentScope::Global,
-        },
-        &context,
-    )
-    .unwrap();
-    let copy = agent_root.join("demo");
+    let copy = deploy_copy_to_agent(&repo, &store, &home, "one", &agent_root);
     assert!(
         fs::read_to_string(copy.join("SKILL.md"))
             .unwrap()

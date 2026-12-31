@@ -60,17 +60,3 @@ export function isPresetEnabledForTarget(preset: Preset, target: PresetTargetRef
 export function presetIsEmpty(preset: Preset): boolean {
   return preset.skillIds.length === 0;
 }
-
-/** Which Presets switched on for one Target contain one Skill. */
-export function presetCoverage(
-  presets: readonly Preset[],
-  target: PresetTargetRef,
-  skillId: string,
-): string[] {
-  return presets
-    .filter(
-      (preset) =>
-        isPresetEnabledForTarget(preset, target) && preset.skillIds.includes(skillId),
-    )
-    .map((preset) => preset.name);
-}

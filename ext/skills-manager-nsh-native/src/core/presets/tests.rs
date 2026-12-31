@@ -134,7 +134,7 @@ fn set_skill(env: &Env, skill_id: &str, enabled: bool) -> Result<()> {
             agent_key: &env.agent,
             skill_id,
             enabled,
-            mode: None,
+            mode: env.store.settings().unwrap().deploy_mode,
             scope: DeploymentScope::Global,
         },
         &operations::test_context(false),
@@ -189,6 +189,10 @@ fn enabling_and_disabling_a_preset_deploys_and_retracts_its_members() {
     assert_eq!(again.changed, 0);
     assert_eq!(again.skipped, 2);
 
+    env.store
+        .execute_batch_for_test("UPDATE settings SET value_json = 'invalid' WHERE key = 'app';")
+        .unwrap();
+    assert!(env.store.settings().is_err());
     let disabled = enable(&env, &preset.id, false);
     assert_eq!(disabled.changed, 2);
     assert!(!deployed(&env, "one"));
@@ -235,7 +239,7 @@ fn enabling_a_preset_keeps_an_existing_copy_despite_the_link_default() {
             agent_key: &env.agent,
             skill_id: "one",
             enabled: true,
-            mode: Some(DeployMode::Copy),
+            mode: DeployMode::Copy,
             scope: DeploymentScope::Global,
         },
         &operations::test_context(false),

@@ -68,7 +68,7 @@ export function Sidebar(props: SidebarProps) {
                     />
                   }
                   class="px-3 py-2"
-                  hoverClass="hover:bg-sidebar-accent/60"
+                  variant="sidebar"
                   testID={`nav-${entry().page}`}
                 />
               );

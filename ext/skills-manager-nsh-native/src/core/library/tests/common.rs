@@ -135,9 +135,6 @@ pub(super) fn deploy_copy_to_agent(
     skill_id: &str,
     agent_root: &Path,
 ) -> PathBuf {
-    let mut settings = store.settings().unwrap();
-    settings.deploy_mode = crate::core::model::DeployMode::Copy;
-    store.save_settings(&settings).unwrap();
     fs::create_dir_all(home).unwrap();
     store
         .execute_batch_for_test(&format!(
@@ -154,7 +151,7 @@ pub(super) fn deploy_copy_to_agent(
             agent_key: "test_agent",
             skill_id,
             enabled: true,
-            mode: None,
+            mode: crate::core::model::DeployMode::Copy,
             scope: crate::core::deploy::service::DeploymentScope::Global,
         },
         &crate::core::operations::test_context(false),

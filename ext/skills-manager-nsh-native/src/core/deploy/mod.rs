@@ -4,6 +4,7 @@ pub mod cleanup;
 pub mod common;
 pub mod copy;
 pub mod link;
+pub mod refresh;
 pub mod service;
 
 #[cfg(test)]

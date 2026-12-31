@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { AgentsNative, FsNative, StoreNative, TasksNative } from "skills-manager-nsh-native";
-import type { DirectoryScan, PathInfo, PendingInspection } from "../../lib/types";
+import type { DirectoryScan, InstalledSkill, PathInfo, PendingInspection, Preset } from "../../lib/types";
 import { createAppStore } from "../../store";
 import { createAgentsController } from "./controller";
 
@@ -92,5 +92,60 @@ test("cleanup replaces a slow same-target scan and late deployment events do not
     AgentsNative.adapters = original.adapters;
     TasksNative.register = original.register;
     TasksNative.unregister = original.unregister;
+  }
+});
+
+test("deployment drawer coverage follows enabled presets and the selected directory", async () => {
+  const original = { dataDir: Object.getOwnPropertyDescriptor(process, "dataDir"),
+    scan: FsNative.scanSkillDirectory, inspect: FsNative.inspectPaths,
+    pending: AgentsNative.inspectPending, records: StoreNative.deploymentsForRoot, skills: StoreNative.skills };
+  const info: PathInfo = { exists: true, isLink: false, isDir: true, isFile: false,
+    linkTarget: null, canonical: null, targetExists: true, targetIsDir: true,
+    targetError: null, error: null, linkError: null, canonicalError: null };
+  const skills: InstalledSkill[] = ["one", "two", "three"].map((id) => ({
+    id, displayName: id, rootRelpath: id, rootKey: id, source: null,
+    installedRevision: null, remoteRevision: null, baselineHash: null, protectionHash: null,
+    currentHash: null, localState: "clean", updateState: "unknown", updateCheckedAt: null,
+    createdAt: 1, updatedAt: 1, lastError: null,
+  }));
+  const target = { id: "target", scope: "global" as const, rootPath: "D:/isolated/agent", projectRoot: null, agentKeys: ["agent"] };
+  const presets: Preset[] = [
+    { id: "daily", name: "Daily", skillIds: ["one", "two"], enabledTargets: [target], createdAt: 1, updatedAt: 1 },
+    { id: "work", name: "Work", skillIds: ["one"], enabledTargets: [target], createdAt: 1, updatedAt: 1 },
+    { id: "off", name: "Off", skillIds: ["three"], enabledTargets: [], createdAt: 1, updatedAt: 1 },
+  ];
+  Object.defineProperty(process, "dataDir", { value: "D:/isolated", configurable: true });
+  FsNative.scanSkillDirectory = async () => ({ root: info, entries: [], truncated: false });
+  FsNative.inspectPaths = async (paths) => paths.map(() => info);
+  AgentsNative.inspectPending = async () => ({ paused: false, notes: [] });
+  StoreNative.deploymentsForRoot = async () => [];
+  StoreNative.skills = async () => skills;
+  try {
+    const store = createAppStore();
+    store.skills.set(skills);
+    store.presets.set(presets);
+    store.agents.set(["agent", "other"].map((key) => ({ key, display_name: key, is_custom: true,
+      detected: true, visible: true, main_path: "D:/isolated", skills_path: `D:/isolated/${key}`,
+      project_skills_relative: `.${key}/skills`, path_exists: true })));
+    store.selectedAgentKey.set("agent");
+    const controller = createAgentsController(store);
+    controller.openDrawer();
+    await settle();
+    expect(Object.fromEntries(controller.deployRows().map((row) => [row.candidate.skill_id, row.presetNote]))).toEqual({
+      one: store.text("agents.deploy.presetProvided", { names: "Daily / Work" }),
+      two: store.text("agents.deploy.presetProvided", { names: "Daily" }), three: null,
+    });
+    controller.selectGroup(controller.groups().find((group) => group.members[0].key === "other")!);
+    expect(store.selectedAgentKey()).toBe("other");
+    controller.openDrawer();
+    await settle();
+    expect(controller.deployRows().map((row) => row.presetNote)).toEqual([null, null, null]);
+  } finally {
+    if (original.dataDir !== undefined) Object.defineProperty(process, "dataDir", original.dataDir);
+    else Reflect.deleteProperty(process, "dataDir");
+    Object.assign(FsNative, { scanSkillDirectory: original.scan, inspectPaths: original.inspect });
+    AgentsNative.inspectPending = original.pending;
+    StoreNative.deploymentsForRoot = original.records;
+    StoreNative.skills = original.skills;
   }
 });

@@ -55,7 +55,7 @@ impl LibraryNative {
             install::commit_prepared(
                 &state.repo,
                 &state.store,
-                downloaded.as_ref(),
+                &downloaded,
                 source,
                 confirmed_local.as_ref(),
                 &context,
@@ -85,7 +85,7 @@ impl LibraryNative {
             install::commit_takeover(
                 &state.repo,
                 &state.store,
-                downloaded.as_ref(),
+                &downloaded,
                 &origin,
                 &context,
                 commit_progress(),
@@ -151,7 +151,7 @@ impl LibraryNative {
             update::commit_update(
                 &state.repo,
                 &state.store,
-                downloaded.as_ref(),
+                &downloaded,
                 update::UpdateCommit {
                     skill_id: id,
                     expected_root_relpath,

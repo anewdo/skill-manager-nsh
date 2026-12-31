@@ -1,5 +1,5 @@
 import { AgentsNative, PresetsNative } from "skills-manager-nsh-native";
-import { computed, effect, linkedSignal, reduceMotion, resource, signal, type Signal, untracked } from "nsh";
+import { computed, linkedSignal, resource, signal, type Signal, untracked } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import { previewAgentSkill, scanAgentDirectory } from "../../lib/agents";
 import { agentKeysForTargets, deployFailureText, loadDeploymentDrawer } from "../../lib/deploy";
@@ -38,7 +38,6 @@ import type {
 import type { AppStore } from "../../store";
 import {
   countSkills,
-  filterEntries,
   workspaceGroups,
   workspaceTargetKey,
   type WorkspaceGroup,
@@ -208,43 +207,11 @@ export function createAgentsController(store: AppStore) {
   const entries = computed(() => snapshot()?.entries ?? []);
   const busy = () => directoryResource.loading() && manualRefresh()?.kind === "scan" &&
     manualRefresh()?.source === readSource();
-  const showLoading = signal(false);
-  effect(() => {
-    targetSource();
-    const loading = snapshot() === null && directoryResource.loading();
-    untracked(() => showLoading.set(false));
-    if (!loading) return;
-    const timer = setTimeout(() => showLoading.set(true), 150);
-    return () => clearTimeout(timer);
-  });
-
-  const cardFrame = signal<{ selected: ReturnType<typeof targetSource>; snapshot: AgentDirectorySnapshot | null } | null>(null);
-  const cardsLeaving = computed(() => !reduceMotion() && cardFrame()?.snapshot != null &&
-    cardFrame()?.selected !== targetSource());
-  effect(() => {
-    if (!cardsLeaving()) return;
-    const timer = setTimeout(() => cardFrame.set({ selected: targetSource(), snapshot: snapshot() }), 80);
-    return () => clearTimeout(timer);
-  });
-  effect(() => {
-    const selected = targetSource();
-    const current = snapshot();
-    const reduced = reduceMotion();
-    untracked(() => {
-      if (reduced || cardFrame()?.snapshot == null || cardFrame()?.selected === selected) {
-        cardFrame.set({ selected, snapshot: current });
-      }
-    });
-  });
-  const cardSnapshot = computed(() => reduceMotion() ? snapshot() : cardFrame()?.snapshot ?? null);
-  const cardEntries = computed(() => cardSnapshot()?.entries ?? []);
-  const cardFiltered = computed(() => filterEntries(cardEntries(), query()));
-  const cardsVisible = computed(() => !cardsLeaving() && cardSnapshot() !== null);
   const summary = computed(() => {
     const current = snapshot();
     if (scanError() !== null || current?.error != null) return null;
     if (current !== null) return countSkills(current.entries);
-    return targetSource() === null || showLoading() ? null : undefined;
+    return targetSource() === null ? null : undefined;
   });
 
   const inspectionVersion = signal(0);
@@ -420,7 +387,7 @@ export function createAgentsController(store: AppStore) {
   }
 
   function cleanupDisabled(entry: AgentDirectoryEntry): boolean {
-    return cardsLeaving() || writesBlocked() ||
+    return writesBlocked() ||
       (entry.skill_id !== undefined && store.updatingSkillIds().has(entry.skill_id));
   }
 
@@ -752,7 +719,7 @@ export function createAgentsController(store: AppStore) {
     const target = currentTarget();
     const current = agent();
     const fresh = entries().find((item) => item.path === entry.path);
-    if (cardsLeaving() || target === null || current === null || fresh?.previewable !== true) return;
+    if (target === null || current === null || fresh?.previewable !== true) return;
     previewEntry.set(fresh);
     previewRequest.set({ target, agent: current, entry: fresh });
     previewOpen.set(true);
@@ -794,13 +761,9 @@ export function createAgentsController(store: AppStore) {
     scanError,
     entries,
     summary,
-    cardSnapshot,
-    cardEntries,
-    cardFiltered,
-    cardsLeaving,
-    cardsVisible,
+    targetSource,
     busy,
-    showLoading,
+    directoryLoading: directoryResource.loading,
     cleanupBusy,
     cleanupDisabled,
     clearDanglingLink,

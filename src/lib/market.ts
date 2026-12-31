@@ -81,14 +81,6 @@ export async function searchMarket(
   });
 }
 
-/** Drops every cached marketplace list and preview. */
-export function clearMarketCaches(): number {
-  const cleared = marketCache.size + previewCache.size;
-  marketCache.clear();
-  previewCache.clear();
-  return cleared;
-}
-
 /** Loads a preview, preferring an installed copy and caching remote downloads briefly. */
 export async function loadSkillPreview(
   source: SkillSource,

@@ -64,7 +64,7 @@ pub struct SnapshotCandidate {
 /// One staged or downloaded Skill whose temporary directory lives with the JS instance.
 #[class]
 pub struct StagedSkill {
-    inner: Option<Arc<DownloadedSkill>>,
+    inner: Option<DownloadedSkill>,
     source: Option<SkillSource>,
 }
 
@@ -82,17 +82,17 @@ impl StagedSkill {
         source: Option<SkillSource>,
     ) -> Self {
         Self {
-            inner: Some(Arc::new(downloaded)),
+            inner: Some(downloaded),
             source,
         }
     }
 
     /// Takes the staged download exactly once so a commit consumes the instance.
-    pub(crate) fn take_downloaded(&mut self) -> Result<Arc<DownloadedSkill>> {
+    pub(crate) fn take_downloaded(&mut self) -> Result<DownloadedSkill> {
         self.inner.take().ok_or_else(consumed_error)
     }
 
-    fn downloaded(&self) -> std::result::Result<&Arc<DownloadedSkill>, JsError> {
+    fn downloaded(&self) -> std::result::Result<&DownloadedSkill, JsError> {
         self.inner
             .as_ref()
             .ok_or_else(|| js_error(consumed_error()))
@@ -320,7 +320,7 @@ impl ExtractedArchive {
 /// Helper for module functions that need a live staged download from an instance.
 pub(crate) fn take_staged_instance(
     staged: &Instance<StagedSkill>,
-) -> std::result::Result<Arc<DownloadedSkill>, JsError> {
+) -> std::result::Result<DownloadedSkill, JsError> {
     if staged.is_disposed() {
         return Err(js_error(AppError::new(
             ErrorCode::NotFound,
@@ -421,7 +421,7 @@ mod tests {
         let outcome = install::commit_prepared(
             &repo,
             &store,
-            taken.as_ref(),
+            &taken,
             instance.with(StagedSkill::source),
             None,
             &test_context(false),

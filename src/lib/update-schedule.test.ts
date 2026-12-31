@@ -1,6 +1,5 @@
 import { expect, test } from "nsh/test";
-import { normalizeUpdateCheckInterval } from "./settings";
-import { dueUpdateCheckIds, planUpdateChecks } from "./update-schedule";
+import { planUpdateChecks } from "./update-schedule";
 import type { InstalledSkill, SkillSource } from "./types";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -40,7 +39,7 @@ function skill(overrides: Partial<InstalledSkill> = {}): InstalledSkill {
 }
 
 test("selects remote Skills whose check is missing or older than the interval", () => {
-  const ids = dueUpdateCheckIds(
+  const plan = planUpdateChecks(
     [
       skill({ id: "fresh", updateCheckedAt: NOW - 2 * HOUR_MS }),
       skill({ id: "stale", updateCheckedAt: NOW - 4 * HOUR_MS }),
@@ -60,27 +59,24 @@ test("selects remote Skills whose check is missing or older than the interval", 
     NOW,
   );
 
-  expect(ids).toEqual(["never", "well-known", "stale"]);
+  expect(plan.ids).toEqual(["never", "well-known", "stale"]);
+  expect(plan.nextAt).toBe(NOW + HOUR_MS);
 });
 
 test("an interval boundary counts as due and unsupported values fall back to three hours", () => {
-  expect(normalizeUpdateCheckInterval(6)).toBe(6);
-  expect(normalizeUpdateCheckInterval(0)).toBe(3);
-  expect(normalizeUpdateCheckInterval(-1)).toBe(3);
-
-  const boundary = dueUpdateCheckIds(
+  const boundary = planUpdateChecks(
     [skill({ id: "boundary", updateCheckedAt: NOW - 3 * HOUR_MS })],
     3,
     NOW,
   );
-  expect(boundary).toEqual(["boundary"]);
+  expect(boundary.ids).toEqual(["boundary"]);
 
-  const fallback = dueUpdateCheckIds(
+  const fallback = planUpdateChecks(
     [skill({ id: "old", updateCheckedAt: NOW - 4 * HOUR_MS })],
     0,
     NOW,
   );
-  expect(fallback).toEqual(["old"]);
+  expect(fallback.ids).toEqual(["old"]);
 });
 
 test("plans due checks with session attempts, failure backoff and a startup delay", () => {

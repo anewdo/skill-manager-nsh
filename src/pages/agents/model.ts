@@ -43,16 +43,6 @@ export function workspaceGroups(
   return [...groups.values()];
 }
 
-export function agentByKey(
-  agents: readonly AgentSummary[],
-  key: string | null,
-): AgentSummary | null {
-  if (key === null) {
-    return null;
-  }
-  return agents.find((agent) => agent.key === key) ?? null;
-}
-
 function matchesQuery(entry: AgentDirectoryEntry, term: string): boolean {
   if (term === "") {
     return true;

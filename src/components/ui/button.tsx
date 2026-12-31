@@ -66,6 +66,7 @@ const buttonIconColor: Record<ButtonVariant, IconColor> = {
 };
 
 export interface PressableProps {
+  variant?: "sidebar" | "outlined";
   children?: JSX.Element;
   onPress?: () => void;
   disabled?: boolean;
@@ -81,7 +82,11 @@ export interface PressableProps {
 export function Pressable(props: PressableProps) {
   return (
     <BaseButton
-      class={props.class}
+      class={cx(
+        props.variant === "sidebar" && "w-full flex-row items-center gap-2.5 rounded-(--radius-md) px-3 py-2 hover:bg-sidebar-accent/60",
+        props.variant === "outlined" && "w-full flex-row items-center gap-2 rounded-(--radius-md) border border-sidebar-border bg-card px-3 py-2 shadow-card transition-all duration-150 ease-snappy hover:border-primary/35 hover:shadow-raised active:scale-[0.99]",
+        props.class,
+      )}
       onPress={props.onPress}
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel}

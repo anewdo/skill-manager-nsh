@@ -1,6 +1,5 @@
 import { View } from "nsh";
-import { Tooltip } from "nsh/base";
-import { IconButton, Label, ProgressBar, Spinner } from "../components/ui";
+import { IconButton, Label, ProgressBar, Spinner, Tooltip } from "../components/ui";
 import { progressPercent } from "../lib/format";
 import { isCancellable, operationDetail, operationTitle } from "../lib/operation-text";
 import type { OperationSnapshot } from "../lib/types";
@@ -31,9 +30,8 @@ export function OperationRow(props: OperationRowProps) {
               placement="top"
               align="start"
               offset={4}
-              class="w-[344px] rounded-(--radius-md) border border-border bg-popover px-3 py-2 shadow-raised transition-all duration-150 ease-snappy"
-              startingClass="translate-y-1 scale-95 opacity-0"
-              endingClass="translate-y-1 scale-95 opacity-0"
+              variant="detail"
+              class="w-[344px]"
             >
               <Label variant="caption" tone="danger">
                 {detail()}

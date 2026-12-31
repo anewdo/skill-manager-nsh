@@ -6,7 +6,7 @@ use super::inspect::inspect_local;
 use super::replace::replace_skill_files;
 use crate::core::central_repo::CentralRepo;
 use crate::core::content_identity::content_baselines;
-use crate::core::deploy::service::{CopySyncFailure, ensure_copies_unmodified, refresh_copies};
+use crate::core::deploy::refresh::{CopySyncFailure, ensure_copies_unmodified, refresh_copies};
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{
     InstalledSkill, LocalState, OperationProgress, SkillSource, UpdateConflictPolicy,

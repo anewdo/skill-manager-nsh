@@ -65,7 +65,7 @@ fn missing_library_deletion_retracts_dangling_links_and_allows_a_fresh_install()
                 agent_key: "test_agent",
                 skill_id: &skill.id,
                 enabled,
-                mode: Some(crate::core::model::DeployMode::Link),
+                mode: crate::core::model::DeployMode::Link,
                 scope: crate::core::deploy::service::DeploymentScope::Global,
             },
             &test_context(false),

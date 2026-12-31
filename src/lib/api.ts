@@ -27,11 +27,7 @@ async function withTemporaryTask<T>(prefix: string, run: (id: string) => Promise
   try {
     return await run(taskId);
   } finally {
-    try {
-      TasksNative.unregister(taskId);
-    } catch {
-      // 注销失败不改变任务结果。
-    }
+    TasksNative.unregister(taskId);
   }
 }
 

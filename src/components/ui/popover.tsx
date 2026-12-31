@@ -13,10 +13,13 @@ export interface PopoverProps {
   trigger: JSX.Element;
   children?: JSX.Element;
   /** Padding preset of the popup surface, default `"sm"`. */
-  padding?: "none" | "sm";
+  padding?: "none" | "sm" | "md";
+  variant?: "default" | "raised";
   /** Layout classes only: width, overflow or maximum height. */
   class?: string;
 }
+
+const paddingClass = { none: "p-0", sm: "p-1", md: "p-2" };
 
 /** A themed floating surface anchored to its trigger. */
 export function Popover(props: PopoverProps) {
@@ -29,12 +32,15 @@ export function Popover(props: PopoverProps) {
       offset={props.offset}
       margin={props.margin}
       popupClass={cx(
-        "rounded-(--radius-md) border border-border bg-popover shadow-overlay transition-all duration-150 ease-snappy",
-        props.padding === "none" ? "p-0" : "p-1",
+        "border border-border bg-popover shadow-overlay transition-all",
+        props.variant === "raised"
+          ? "rounded-(--radius-lg) duration-200 ease-emph"
+          : "rounded-(--radius-md) duration-150 ease-snappy",
+        paddingClass[props.padding ?? "sm"],
         props.class,
       )}
-      popupStartingClass="scale-95 opacity-0"
-      popupEndingClass="scale-95 opacity-0"
+      popupStartingClass={props.variant === "raised" ? "translate-y-2 scale-95 opacity-0" : "scale-95 opacity-0"}
+      popupEndingClass={props.variant === "raised" ? "translate-y-1 scale-95 opacity-0" : "scale-95 opacity-0"}
       trigger={props.trigger}
     >
       {props.children}

@@ -26,6 +26,7 @@ import type { MessageKey } from "../../i18n";
 import { deploymentAnomalyKey, deployReasonKey } from "../../lib/deploy";
 import type {
   AgentDirectoryEntry,
+  AgentDirectorySnapshot,
   AgentEntryKind,
   AgentManagedSource,
   DeployMode,
@@ -36,6 +37,7 @@ import { gridColumnsFor } from "../../lib/window";
 import type { AppStore, TextFn } from "../../store";
 import { Toasts } from "../../shell/Toasts";
 import { createAgentsController, type AgentsController } from "./controller";
+import { filterEntries } from "./model";
 import type { DeploymentRowView } from "./deployment";
 import { AgentPreviewModal } from "./components/AgentPreviewModal";
 import { ProjectSelect } from "./components/ProjectSelect";
@@ -112,7 +114,7 @@ function EntryCard(props: {
               size="sm"
               variant="danger"
               busy={props.cleanupBusy}
-              disabled={props.cleanupDisabled}
+              disabled={props.leaving || props.cleanupDisabled}
               onPress={() => props.onClear(props.entry)}
               testID={`clear-link-${props.entry.name}`}
             />
@@ -301,6 +303,39 @@ function AgentList(props: {
 export function AgentsPage(props: { store: AppStore; onManageAgents: () => void }) {
   const text = props.store.text;
   const c = createAgentsController(props.store);
+  const showLoading = signal(false);
+  effect(() => {
+    c.targetSource();
+    const loading = c.snapshot() === null && c.directoryLoading();
+    untracked(() => showLoading.set(false));
+    if (!loading) return;
+    const timer = setTimeout(() => showLoading.set(true), 150);
+    return () => clearTimeout(timer);
+  });
+
+  const cardFrame = signal<{ selected: ReturnType<typeof c.targetSource>; snapshot: AgentDirectorySnapshot | null } | null>(null);
+  const cardsLeaving = computed(() => !reduceMotion() && cardFrame()?.snapshot != null &&
+    cardFrame()?.selected !== c.targetSource());
+  effect(() => {
+    if (!cardsLeaving()) return;
+    const timer = setTimeout(() => cardFrame.set({ selected: c.targetSource(), snapshot: c.snapshot() }), 80);
+    return () => clearTimeout(timer);
+  });
+  effect(() => {
+    const selected = c.targetSource();
+    const current = c.snapshot();
+    const reduced = reduceMotion();
+    untracked(() => {
+      if (reduced || cardFrame()?.snapshot == null || cardFrame()?.selected === selected) {
+        cardFrame.set({ selected, snapshot: current });
+      }
+    });
+  });
+  const cardSnapshot = computed(() => reduceMotion() ? c.snapshot() : cardFrame()?.snapshot ?? null);
+  const cardEntries = computed(() => cardSnapshot()?.entries ?? []);
+  const cardFiltered = computed(() => filterEntries(cardEntries(), c.query()));
+  const cardsVisible = computed(() => !cardsLeaving() && cardSnapshot() !== null);
+
   const columns = () => gridColumnsFor(windowSize().width);
   const viewState = computed<"no-agent" | "no-project" | "unavailable" | "ready">(() => {
     if (c.agent() === null) {
@@ -324,7 +359,8 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
   };
   const summaryValue = (key: "managed" | "total") => {
     const value = c.summary();
-    return value == null ? value : value[key];
+    if (value === undefined) return showLoading() ? null : undefined;
+    return value?.[key] ?? null;
   };
 
   return (
@@ -528,7 +564,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                   </If>
 
                                   <View class="relative min-h-0 flex-1">
-                                    <If when={c.showLoading() && !c.cardsLeaving()}>
+                                    <If when={showLoading() && !cardsLeaving()}>
                                       {() => (
                                         <View class="absolute inset-0">
                                           <SkeletonCards columns={columns()} />
@@ -536,10 +572,10 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                       )}
                                     </If>
                                     <View
-                                      class={`min-h-0 flex-1 motion-safe:transition-opacity ${c.cardsLeaving() ? "duration-80" : "duration-140"}`}
-                                      style={{ opacity: c.cardsVisible() ? 1 : 0, pointerEvents: c.cardsLeaving() ? "none" : "auto" }}
+                                      class={`min-h-0 flex-1 motion-safe:transition-opacity ${cardsLeaving() ? "duration-80" : "duration-140"}`}
+                                      style={{ opacity: cardsVisible() ? 1 : 0, pointerEvents: cardsLeaving() ? "none" : "auto" }}
                                     >
-                                      <If when={c.cardSnapshot()?.exists === false}>
+                                      <If when={cardSnapshot()?.exists === false}>
                                         {() => (
                                           <EmptyState
                                             icon="folder"
@@ -548,7 +584,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                         )}
                                       </If>
 
-                                      <If when={c.cardSnapshot()?.exists === true && c.cardEntries().length === 0}>
+                                      <If when={cardSnapshot()?.exists === true && cardEntries().length === 0}>
                                         {() => (
                                           <EmptyState
                                             icon="folder"
@@ -557,13 +593,13 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                         )}
                                       </If>
 
-                                      <If when={c.cardEntries().length > 0 && c.cardFiltered().length === 0}>
+                                      <If when={cardEntries().length > 0 && cardFiltered().length === 0}>
                                         {() => <EmptyState icon="searchX" title={text("common.noMatches")} />}
                                       </If>
 
-                                      <View class="min-h-0 flex-1" style={{ display: c.cardFiltered().length > 0 ? "flex" : "none" }}>
+                                      <View class="min-h-0 flex-1" style={{ display: cardFiltered().length > 0 ? "flex" : "none" }}>
                                         <List<AgentDirectoryEntry>
-                                          each={c.cardFiltered()}
+                                          each={cardFiltered()}
                                           numColumns={columns()}
                                           estimatedItemSize={110}
                                           class="flex-1"
@@ -578,7 +614,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                               onClear={c.clearDanglingLink}
                                               cleanupBusy={c.cleanupBusy(entry())}
                                               cleanupDisabled={c.cleanupDisabled(entry())}
-                                              leaving={c.cardsLeaving()}
+                                              leaving={cardsLeaving()}
                                             />
                                           )}
                                         </List>

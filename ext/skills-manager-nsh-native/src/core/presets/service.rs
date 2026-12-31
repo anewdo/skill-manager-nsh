@@ -267,8 +267,7 @@ fn sync_skill_on_target(
     if !should_change {
         return Ok(false);
     }
-    let outcome =
-        deploy_service::set_on_target(store, repo, target, skill_id, enabled, None, context)?;
+    let outcome = deploy_service::set_on_target(store, repo, target, skill_id, enabled, context)?;
     Ok(outcome.changed)
 }
 
