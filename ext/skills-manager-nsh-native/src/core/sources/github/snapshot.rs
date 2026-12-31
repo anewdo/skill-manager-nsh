@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use super::input::{self, RepositoryInput};
-use super::process::{run_git, run_git_with_env};
+use super::process::{GitOperation, run_git, run_git_with_env};
 use super::repository::{list_skill_candidates, read_candidate_metadata};
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::metadata::SkillMetadata;
@@ -94,7 +94,7 @@ impl RepositorySnapshot {
         let remote = run_git(
             ["ls-remote", "--symref", "--", remote_url.as_str()].map(OsString::from),
             &network.proxy,
-            true,
+            GitOperation::LsRemote,
             None,
             observer,
         )?;
@@ -200,7 +200,7 @@ impl RepositorySnapshot {
         run_git(
             [OsString::from("init"), checkout.as_os_str().to_owned()],
             &network.proxy,
-            false,
+            GitOperation::Local { retryable: false },
             None,
             observer,
         )?;
@@ -280,7 +280,14 @@ impl RepositorySnapshot {
             args.push(OsString::from("--"));
             args.extend(roots.iter().map(OsString::from));
         }
-        Ok(run_git(args, proxy, false, None, observer)?.stdout)
+        Ok(run_git(
+            args,
+            proxy,
+            GitOperation::Local { retryable: false },
+            None,
+            observer,
+        )?
+        .stdout)
     }
 
     /// Checks out a single validated skill directly into a fresh staging
@@ -357,7 +364,7 @@ impl RepositorySnapshot {
         run_git_with_env(
             args,
             proxy,
-            true,
+            GitOperation::Local { retryable: true },
             Some("staging files"),
             &[
                 ("GIT_INDEX_FILE", index_file.as_os_str()),
@@ -418,10 +425,15 @@ impl RepositorySnapshot {
         step: Option<&str>,
         observer: &dyn DownloadObserver,
     ) -> Result<String> {
+        let operation = if args.first() == Some(&"fetch") {
+            GitOperation::Fetch
+        } else {
+            GitOperation::Local { retryable: true }
+        };
         let args = [OsString::from("-C"), self.checkout.as_os_str().to_owned()]
             .into_iter()
             .chain(args.iter().map(OsString::from));
-        let output = run_git(args, proxy, true, step, observer)?;
+        let output = run_git(args, proxy, operation, step, observer)?;
         String::from_utf8(output.stdout)
             .map_err(|_| AppError::new(ErrorCode::Git, "Git output is not UTF-8"))
     }

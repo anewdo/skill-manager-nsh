@@ -1,13 +1,14 @@
-import { cleanup, computed, resource, signal, type ListRef, type ScrollEvent } from "nsh";
-import { toAppError } from "../../lib/errors";
+import { cleanup, computed, linkedSignal, openUrl, resource, signal, type ListRef, type ScrollEvent } from "nsh";
+import { appError, toAppError } from "../../lib/errors";
 import { fetchLeaderboard, loadSkillPreview, searchMarket } from "../../lib/market";
 import { appDataDirectory } from "../../lib/paths";
-import type { LeaderboardKind, MarketplaceSkill, SkillPreview } from "../../lib/types";
+import type { MarketplaceSkill, SkillPreview } from "../../lib/types";
 import type { AppStore } from "../../store";
 import {
   SEARCH_LIMIT,
   filterBySource,
   githubOwner,
+  marketplaceDetailUrl,
   type SourceFilter,
 } from "./model";
 
@@ -21,19 +22,21 @@ export type MarketplaceController = ReturnType<typeof createMarketplaceControlle
 
 /** The marketplace page's state: the ranking or search shown, and the preview open. */
 export function createMarketplaceController(store: AppStore) {
-  const listSource = signal<{ kind: LeaderboardKind; query: string }>({ kind: "all_time", query: "" });
-  const kind = () => listSource().kind;
+  const listSource = signal({ query: "" });
   const query = signal("");
   const appliedQuery = () => listSource().query;
-  const sourceFilter = signal<SourceFilter>("all");
   const listResource = resource(listSource, async (source, { refetching }): Promise<MarketplaceSkill[] | null> => source.query !== ""
     ? searchMarket(source.query, SEARCH_LIMIT, refetching)
-    : fetchLeaderboard(source.kind, refetching));
+    : fetchLeaderboard(refetching));
   const entries = () => listResource() ?? null;
   const loading = listResource.loading;
   const loadError = () => listResource.error() == null ? null : toAppError(listResource.error());
 
   const previewEntry = signal<MarketplaceSkill | null>(null);
+  const previewUrl = computed(() => {
+    const entry = previewEntry();
+    return entry === null ? null : marketplaceDetailUrl(entry);
+  });
   const previewOpen = signal(false);
   const previewLoading = signal(false);
   // Keep the request stable when its resolved lineage updates the displayed entry.
@@ -66,6 +69,16 @@ export function createMarketplaceController(store: AppStore) {
   const grid = signal<ListRef | null>(null);
   const scrolled = signal(false);
 
+  const sourceCounts = computed(() => {
+    const counts = { all: entries()?.length ?? 0, github: 0, well_known: 0 };
+    for (const entry of entries() ?? []) {
+      if (entry.lineage.sourceType === "github") counts.github += 1;
+      if (entry.lineage.sourceType === "well_known") counts.well_known += 1;
+    }
+    return counts;
+  });
+  const showSourceFilter = computed(() => sourceCounts().github > 0 && sourceCounts().well_known > 0);
+  const sourceFilter = linkedSignal((): SourceFilter => { showSourceFilter(); return "all"; });
   const filtered = computed(() => filterBySource(entries() ?? [], sourceFilter()));
   const searching = computed(() => appliedQuery() !== "");
   const showAvatars = computed(() => store.settings()?.showMarketAvatars !== false);
@@ -85,7 +98,7 @@ export function createMarketplaceController(store: AppStore) {
       return;
     }
     avatarFailures.set(new Set<string>());
-    listSource.set({ kind: kind(), query: term });
+    listSource.set({ query: term });
   }
 
   /** The search field changed: searches once typing pauses, at once when emptied. */
@@ -101,14 +114,6 @@ export function createMarketplaceController(store: AppStore) {
 
   function submitQuery(): void {
     applyQuery(query().trim());
-  }
-
-  function selectKind(next: LeaderboardKind): void {
-    stopSearchTimer();
-    query.set("");
-    avatarFailures.set(new Set<string>());
-    listResource.mutate(null);
-    listSource.set({ kind: next, query: "" });
   }
 
   function refresh(): void {
@@ -200,6 +205,18 @@ export function createMarketplaceController(store: AppStore) {
     previewOpen.set(false);
   }
 
+  async function openMarketplaceDetail(): Promise<void> {
+    const url = previewUrl();
+    if (url === null) return;
+    try {
+      if (!(await openUrl(url)).opened) {
+        throw appError("INTERNAL", "failed to open the skills.sh detail page");
+      }
+    } catch (error) {
+      store.notify("error", store.errorText(toAppError(error)));
+    }
+  }
+
   /** Drops what the preview showed, once it is gone. */
   function previewClosed(): void {
     if (!previewOpen()) {
@@ -215,9 +232,10 @@ export function createMarketplaceController(store: AppStore) {
   });
 
   return {
-    kind,
     query,
     sourceFilter,
+    sourceCounts,
+    showSourceFilter,
     entries,
     filtered,
     loading,
@@ -225,7 +243,6 @@ export function createMarketplaceController(store: AppStore) {
     searching,
     editQuery,
     submitQuery,
-    selectKind,
     refresh,
     status,
     install,
@@ -239,11 +256,13 @@ export function createMarketplaceController(store: AppStore) {
     trackScroll,
     scrollToTop,
     previewEntry,
+    previewUrl,
     previewOpen,
     preview,
     previewLoading,
     previewError,
     openPreview,
+    openMarketplaceDetail,
     closePreview,
     previewClosed,
   };

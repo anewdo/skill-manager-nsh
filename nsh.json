@@ -13,6 +13,7 @@
     "homeDir": true,
     "picker": true,
     "windows": true,
+    "openUrl": { "schemes": ["https"] },
     "network": { "hosts": ["*"] },
     "fs": { "read": ["${dataDir}"] }
   },

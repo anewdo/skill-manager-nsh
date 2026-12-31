@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 
 use super::common::GitIdentity;
-use super::process::run_git;
+use super::process::{GitOperation, run_git};
 use super::repository::resolve_skill_root;
 use super::snapshot::RepositorySnapshot;
 use crate::core::error::{AppError, ErrorCode, Result};
@@ -37,7 +37,7 @@ pub fn resolve_target(
         ]
         .map(OsString::from),
         &network.proxy,
-        true,
+        GitOperation::LsRemote,
         Some("starting git"),
         observer,
     )?;

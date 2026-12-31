@@ -6,6 +6,7 @@ use nsh_core::prelude::*;
 
 use crate::core::central_repo::{CentralRepo, capture_app_dirs};
 use crate::core::error::{AppError, Result};
+use crate::core::http::HttpClient;
 use crate::core::model::OperationProgress;
 use crate::core::operations::{OperationContext, OperationEvent, OperationEventSink};
 use crate::core::store::Store;
@@ -14,6 +15,7 @@ use crate::core::tasks;
 pub(crate) struct AppState {
     pub(crate) repo: CentralRepo,
     pub(crate) store: Store,
+    pub(crate) http: HttpClient,
 }
 
 static APP_STATE: OnceLock<Result<Arc<AppState>>> = OnceLock::new();
@@ -26,7 +28,11 @@ pub(crate) fn app_state() -> Result<Arc<AppState>> {
             if let Err(error) = repo.sweep_staging_orphans() {
                 log::warn!("failed to sweep staging orphans: {error}");
             }
-            Ok(Arc::new(AppState { repo, store }))
+            Ok(Arc::new(AppState {
+                repo,
+                store,
+                http: HttpClient::default(),
+            }))
         })
         .clone()
 }

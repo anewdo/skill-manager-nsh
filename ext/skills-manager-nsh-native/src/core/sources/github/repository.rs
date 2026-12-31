@@ -1,7 +1,9 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use super::process::{git_error, run_git, run_git_with_input, run_git_with_input_and_env};
+use super::process::{
+    GitOperation, git_error, run_git, run_git_with_input, run_git_with_input_and_env,
+};
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::metadata::{SkillMetadata, parse_skill_md_content};
 use crate::core::model::{ProxySettings, SkillSource};
@@ -95,7 +97,7 @@ fn preview_snapshot(
             OsString::from(&oids[0]),
         ],
         proxy,
-        true,
+        GitOperation::Local { retryable: true },
         None,
         None,
         &[("GIT_NO_LAZY_FETCH", OsStr::new("1"))],
@@ -436,7 +438,13 @@ pub(super) fn list_skill_candidates(
     if let Some(scope) = scope {
         args.extend([OsString::from("--"), OsString::from(scope)]);
     }
-    let output = run_git(args, proxy, false, None, observer)?;
+    let output = run_git(
+        args,
+        proxy,
+        GitOperation::Local { retryable: false },
+        None,
+        observer,
+    )?;
 
     let mut entries = Vec::new();
     for record in output.stdout.split(|byte| *byte == 0) {
@@ -585,7 +593,7 @@ pub(super) fn read_objects(
             OsString::from(mode),
         ],
         proxy,
-        true,
+        GitOperation::Local { retryable: true },
         None,
         Some(input),
         &[("GIT_NO_LAZY_FETCH", OsStr::new("1"))],
@@ -651,7 +659,7 @@ pub(super) fn prefetch_missing_blobs(
                 .map(OsString::from),
             ),
         proxy,
-        true,
+        GitOperation::Fetch,
         step,
         Some(format!("{}\n", missing.join("\n")).into_bytes()),
         observer,
@@ -939,7 +947,7 @@ mod tests {
                 OsString::from("HEAD:skills/unrelated-directory/nested/asset.bin"),
             ],
             &network.proxy,
-            false,
+            GitOperation::Local { retryable: false },
             None,
             &SilentObserver,
         )

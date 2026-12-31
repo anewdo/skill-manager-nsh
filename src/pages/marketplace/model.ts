@@ -6,6 +6,16 @@ export type SourceFilter = "all" | "github" | "well_known";
 
 export const sourceFilters: SourceFilter[] = ["all", "github", "well_known"];
 
+export function marketplaceDetailUrl(entry: MarketplaceSkill): string | null {
+  const type = entry.lineage.sourceType;
+  if (type !== "github" && type !== "well_known") return null;
+  const source = entry.source.split("/");
+  if (source.length !== (type === "github" ? 2 : 1)) return null;
+  const segments = [...source, entry.skill_id];
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) return null;
+  return `https://www.skills.sh/${type === "well_known" ? "site/" : ""}${segments.map(encodeURIComponent).join("/")}`;
+}
+
 export function filterBySource(
   skills: readonly MarketplaceSkill[],
   filter: SourceFilter,

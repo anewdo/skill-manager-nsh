@@ -6,7 +6,6 @@ import { readSkillDocument, requireLibraryDirectory } from "./skill-file";
 import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "./source";
 import type {
   InstalledSkill,
-  LeaderboardKind,
   MarketplaceSkill,
   SkillPreview,
   SkillSource,
@@ -44,13 +43,11 @@ const inflight = new Map<string, Promise<MarketplaceSkill[]>>();
 
 /** Fetches a skills.sh leaderboard, reusing a fresh cached list unless forced. */
 export async function fetchLeaderboard(
-  kind: LeaderboardKind,
   forceRefresh = false,
 ): Promise<MarketplaceSkill[]> {
-  const key = `leaderboard:${kind}`;
-  return loadCached(key, forceRefresh, async () => {
+  return loadCached("leaderboard", forceRefresh, async () => {
     const body = await HttpNative.request(
-      leaderboardUrl(kind),
+      "https://www.skills.sh/",
       REQUEST_TIMEOUT_MS,
       MAX_RESPONSE_BYTES,
     );
@@ -73,7 +70,7 @@ export async function searchMarket(
   }
   const key = `search:${trimmed.toLowerCase()}:${limit}`;
   return loadCached(key, forceRefresh, async () => {
-    const url = new URL("https://skills.sh/api/search");
+    const url = new URL("https://www.skills.sh/api/search");
     url.searchParams.set("q", trimmed);
     url.searchParams.set("limit", String(limit));
     const body = await HttpNative.request(url.toString(), REQUEST_TIMEOUT_MS, MAX_RESPONSE_BYTES);
@@ -177,19 +174,6 @@ export function parseSearchResponse(body: string): MarketplaceSkill[] {
     throw invalidResponse("skills.sh search response is missing skills");
   }
   return parseSkillsArray(skills as unknown[]);
-}
-
-function leaderboardUrl(kind: LeaderboardKind): string {
-  switch (kind) {
-    case "all_time":
-      return "https://skills.sh/";
-    case "trending":
-      return "https://skills.sh/trending";
-    case "hot":
-      return "https://skills.sh/hot";
-    default:
-      throw appError("INVALID_INPUT", "unknown leaderboard kind");
-  }
 }
 
 async function loadCached(

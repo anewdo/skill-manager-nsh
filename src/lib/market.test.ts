@@ -1,6 +1,29 @@
 import { expect, test } from "nsh/test";
-import { FsNative, SourcesNative, TasksNative } from "skills-manager-nsh-native";
-import { loadSkillPreview, parseLeaderboardHtml, parseSearchResponse } from "./market";
+import { FsNative, HttpNative, SourcesNative, TasksNative } from "skills-manager-nsh-native";
+import { fetchLeaderboard, loadSkillPreview, parseLeaderboardHtml, parseSearchResponse } from "./market";
+
+test("leaderboard requests share the canonical URL, cache results and refresh explicitly", async () => {
+  const original = HttpNative.request;
+  const requests: string[] = [];
+  HttpNative.request = async (url) => {
+    requests.push(url);
+    return `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+      props: { pageProps: { skills: [{ source: "market/cache", skillId: `request-${requests.length}` }] } },
+    })}</script>`;
+  };
+  try {
+    const [first, shared] = await Promise.all([fetchLeaderboard(), fetchLeaderboard()]);
+    expect(shared).toEqual(first);
+    expect(await fetchLeaderboard()).toEqual(first);
+    expect(requests).toEqual(["https://www.skills.sh/"]);
+    const refreshed = await fetchLeaderboard(true);
+    expect(refreshed[0].name).toBe("request-2");
+    expect(await fetchLeaderboard()).toEqual(refreshed);
+    expect(requests).toEqual(["https://www.skills.sh/", "https://www.skills.sh/"]);
+  } finally {
+    HttpNative.request = original;
+  }
+});
 
 test("parses leaderboard and search responses and rejects malformed payloads", () => {
   const html = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({

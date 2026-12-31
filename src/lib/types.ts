@@ -81,7 +81,6 @@ export type {
   ValidatedUpdate,
 } from "skills-manager-nsh-native";
 
-export type LeaderboardKind = "all_time" | "trending" | "hot";
 export type InstallStatus = "available" | "queued" | "installing" | "installed";
 export type OperationEvent = NativeOperationEvent | { type: "library-metadata-changed" };
 export type OperationChange = Exclude<OperationEvent, { type: "progress" }>;

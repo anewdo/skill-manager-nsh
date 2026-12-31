@@ -113,6 +113,12 @@ export function describeError(error: AppError, t: Translate, context?: string): 
     }
   }
   if (
+    error.code === "GIT" &&
+    (error.details as { reason?: string } | undefined)?.reason === "timeout"
+  ) {
+    return t("error.git.timeout");
+  }
+  if (
     error.code === "NOT_FOUND" &&
     (error.details as { reason?: string } | undefined)?.reason === "library_missing"
   ) {

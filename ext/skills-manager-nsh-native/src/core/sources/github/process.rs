@@ -1,31 +1,44 @@
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::process::{Child, ChildStderr, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::http;
 use crate::core::model::{ProxyMode, ProxySettings};
-use crate::core::operations::cancelled_error;
 use crate::core::sources::common::{DownloadObserver, DownloadProgress};
 
 const MAX_GIT_STDERR_BYTES: usize = 8_000;
 const MAX_GIT_STDERR_LINE_BYTES: usize = 4_096;
 const GIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const GIT_FETCH_LOW_SPEED_SECONDS: u64 = 20;
+
+#[derive(Clone, Copy)]
+pub(super) enum GitOperation {
+    Local { retryable: bool },
+    LsRemote,
+    Fetch,
+}
+
+impl GitOperation {
+    fn timeout(self) -> Option<Duration> {
+        match self {
+            Self::Local { .. } => None,
+            Self::LsRemote => Some(Duration::from_secs(10)),
+            Self::Fetch => Some(Duration::from_secs(120)),
+        }
+    }
+
+    fn retryable(self) -> bool {
+        !matches!(self, Self::Local { retryable: false })
+    }
+}
 
 pub(super) fn git_command(proxy: &ProxySettings) -> Result<Command> {
     let mut command = Command::new("git");
     command
-        .args([
-            "-c",
-            "http.timeout=60",
-            "-c",
-            "http.lowSpeedLimit=1024",
-            "-c",
-            "http.lowSpeedTime=30",
-        ])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .env("LC_ALL", "C");
@@ -62,51 +75,51 @@ pub(super) fn git_command(proxy: &ProxySettings) -> Result<Command> {
 pub(super) fn run_git(
     args: impl IntoIterator<Item = OsString>,
     proxy: &ProxySettings,
-    retryable: bool,
+    operation: GitOperation,
     initial_step: Option<&str>,
     observer: &dyn DownloadObserver,
 ) -> Result<Output> {
-    run_git_with_input(args, proxy, retryable, initial_step, None, observer)
+    run_git_with_input(args, proxy, operation, initial_step, None, observer)
 }
 
 pub(super) fn run_git_with_input(
     args: impl IntoIterator<Item = OsString>,
     proxy: &ProxySettings,
-    retryable: bool,
+    operation: GitOperation,
     initial_step: Option<&str>,
     input: Option<Vec<u8>>,
     observer: &dyn DownloadObserver,
 ) -> Result<Output> {
-    run_git_inner(args, proxy, retryable, initial_step, input, &[], observer)
+    run_git_inner(args, proxy, operation, initial_step, input, &[], observer)
 }
 
 pub(super) fn run_git_with_env(
     args: impl IntoIterator<Item = OsString>,
     proxy: &ProxySettings,
-    retryable: bool,
+    operation: GitOperation,
     initial_step: Option<&str>,
     envs: &[(&str, &std::ffi::OsStr)],
     observer: &dyn DownloadObserver,
 ) -> Result<Output> {
-    run_git_inner(args, proxy, retryable, initial_step, None, envs, observer)
+    run_git_inner(args, proxy, operation, initial_step, None, envs, observer)
 }
 
 pub(super) fn run_git_with_input_and_env(
     args: impl IntoIterator<Item = OsString>,
     proxy: &ProxySettings,
-    retryable: bool,
+    operation: GitOperation,
     initial_step: Option<&str>,
     input: Option<Vec<u8>>,
     envs: &[(&str, &std::ffi::OsStr)],
     observer: &dyn DownloadObserver,
 ) -> Result<Output> {
-    run_git_inner(args, proxy, retryable, initial_step, input, envs, observer)
+    run_git_inner(args, proxy, operation, initial_step, input, envs, observer)
 }
 
 fn run_git_inner(
     args: impl IntoIterator<Item = OsString>,
     proxy: &ProxySettings,
-    retryable: bool,
+    operation: GitOperation,
     initial_step: Option<&str>,
     input: Option<Vec<u8>>,
     envs: &[(&str, &std::ffi::OsStr)],
@@ -123,6 +136,13 @@ fn run_git_inner(
         })?;
     }
     let mut command = git_command(proxy)?;
+    if matches!(operation, GitOperation::Fetch) {
+        // Git 按真实 HTTP 传输速度检测停滞，元数据请求无需进度回调。
+        command.env("GIT_HTTP_LOW_SPEED_LIMIT", "1").env(
+            "GIT_HTTP_LOW_SPEED_TIME",
+            GIT_FETCH_LOW_SPEED_SECONDS.to_string(),
+        );
+    }
     command
         .args(args)
         .envs(envs.iter().copied())
@@ -142,11 +162,15 @@ fn run_git_inner(
             let _ = stdin.write_all(&input);
         })
     });
-    let output = wait_git_child(&mut child, initial_step.is_some(), observer);
+    let output = wait_git_child(
+        &mut child,
+        initial_step.is_some(),
+        operation.timeout(),
+        observer,
+    )?;
     if let Some(writer) = writer {
         let _ = writer.join();
     }
-    let output = output?;
     if output.status.success() {
         return Ok(output);
     }
@@ -158,7 +182,7 @@ fn run_git_inner(
         } else {
             format!("git failed: {detail}")
         },
-        retryable,
+        operation.retryable(),
     ))
 }
 
@@ -168,6 +192,7 @@ fn run_git_inner(
 pub(super) fn wait_git_child(
     child: &mut Child,
     report_progress: bool,
+    timeout: Option<Duration>,
     observer: &dyn DownloadObserver,
 ) -> Result<Output> {
     let stdout = child.stdout.take().expect("stdout was piped");
@@ -176,7 +201,8 @@ pub(super) fn wait_git_child(
     let (progress_sender, progress_receiver) = mpsc::channel::<GitProgress>();
     let stderr_reader = thread::spawn(move || read_git_stderr(stderr, progress_sender));
 
-    let mut cancelled = false;
+    let started = Instant::now();
+    let mut stopped: Option<AppError> = None;
     let mut status: Option<ExitStatus> = None;
     let mut bytes: Option<u64> = None;
     while status.is_none() {
@@ -186,8 +212,6 @@ pub(super) fn wait_git_child(
             }
             if let Err(error) = report_git_progress(observer, report_progress, update, bytes) {
                 terminate_tree(child);
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
                 return Err(error);
             }
         }
@@ -196,15 +220,21 @@ pub(super) fn wait_git_child(
             Ok(None) => {}
             Err(error) => {
                 terminate_tree(child);
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
                 return Err(git_error(format!("failed to wait for git: {error}"), false));
             }
         }
-        if status.is_none() && observer.check_cancelled().is_err() {
-            cancelled = true;
-            terminate_tree(child);
-            break;
+        if status.is_none() {
+            if let Err(error) = observer.check_cancelled() {
+                stopped = Some(error);
+            } else if let Some(timeout) = timeout
+                && started.elapsed() >= timeout
+            {
+                stopped = Some(git_timeout_error(timeout.as_secs()));
+            }
+            if stopped.is_some() {
+                terminate_tree(child);
+                break;
+            }
         }
         if status.is_none() {
             thread::sleep(GIT_POLL_INTERVAL);
@@ -215,22 +245,25 @@ pub(super) fn wait_git_child(
         terminate_tree(child);
     }
 
+    observer.check_cancelled()?;
+    if let Some(error) = stopped {
+        // 清理受限时后代仍可能持有管道，让 I/O 线程自行结束。
+        return Err(error);
+    }
     let stdout = stdout_reader
         .join()
         .map_err(|_| AppError::internal("git stdout reader panicked"))?;
     let stderr = stderr_reader
         .join()
         .map_err(|_| AppError::internal("git stderr reader panicked"))?;
-    if cancelled {
-        return Err(cancelled_error());
-    }
+    observer.check_cancelled()?;
     while let Ok(update) = progress_receiver.try_recv() {
         if update.bytes.is_some() {
             bytes = update.bytes;
         }
         report_git_progress(observer, report_progress, update, bytes)?;
     }
-    let status = status.expect("the loop only ends with an exit status or a cancellation");
+    let status = status.expect("the loop only ends with an exit status or an error");
     Ok(Output {
         status,
         stdout,
@@ -291,7 +324,7 @@ struct GitProgress {
 
 /// Collects stderr for error messages and forwards every transfer progress
 /// line, splitting on `\r` as well as `\n` because git redraws them in place.
-fn read_git_stderr(mut reader: ChildStderr, sender: mpsc::Sender<GitProgress>) -> Vec<u8> {
+fn read_git_stderr(mut reader: impl Read, sender: mpsc::Sender<GitProgress>) -> Vec<u8> {
     let mut collected = Vec::new();
     let mut line = Vec::new();
     let mut truncated = false;
@@ -310,9 +343,11 @@ fn read_git_stderr(mut reader: ChildStderr, sender: mpsc::Sender<GitProgress>) -
                     {
                         let _ = sender.send(update);
                     }
-                    if !truncated && collected.len() + line.len() < MAX_GIT_STDERR_BYTES {
+                    if !truncated {
                         collected.extend_from_slice(&line);
                         collected.push(b'\n');
+                        let excess = collected.len().saturating_sub(MAX_GIT_STDERR_BYTES);
+                        collected.drain(..excess);
                     }
                     line.clear();
                     truncated = false;
@@ -324,8 +359,10 @@ fn read_git_stderr(mut reader: ChildStderr, sender: mpsc::Sender<GitProgress>) -
             }
         }
     }
-    if !truncated && !line.is_empty() && collected.len() + line.len() < MAX_GIT_STDERR_BYTES {
+    if !truncated && !line.is_empty() {
         collected.extend_from_slice(&line);
+        let excess = collected.len().saturating_sub(MAX_GIT_STDERR_BYTES);
+        collected.drain(..excess);
     }
     collected
 }
@@ -377,29 +414,32 @@ fn parse_git_bytes(rest: &str) -> Option<u64> {
 
 /// `git` leaves transport helpers behind; killing the process tree stops them
 /// from holding files in the temporary checkout on Windows.
-fn terminate_tree(child: &mut Child) {
+fn terminate_tree(child: &mut Child) -> bool {
     #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
+    let tree_terminated = {
+        let terminated = Command::new("taskkill")
             .args(["/T", "/F", "/PID", &child.id().to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .is_ok_and(|status| status.success());
         // `taskkill` can miss a direct child that exited between the two
         // calls; killing it as well guarantees its pipes close.
         let _ = child.kill();
-    }
+        terminated
+    };
     #[cfg(not(windows))]
-    {
-        let _ = child.kill();
-    }
+    let tree_terminated = child.kill().is_ok();
     let _ = child.wait();
+    tree_terminated
 }
 
 pub(super) fn git_error(message: impl Into<String>, retryable: bool) -> AppError {
     let message = message.into();
     let lower = message.to_ascii_lowercase();
-    let reason = if lower.contains("429") || lower.contains("rate limit") {
+    let reason = if lower.contains("operation too slow") || lower.contains("curl 28") {
+        "timeout"
+    } else if lower.contains("429") || lower.contains("rate limit") {
         "rate_limited"
     } else if lower.contains("repository not found")
         || lower.contains("does not appear to be a git repository")
@@ -429,9 +469,195 @@ pub(super) fn git_error(message: impl Into<String>, retryable: bool) -> AppError
         .with_details(serde_json::json!({ "reason": reason }))
 }
 
+fn git_timeout_error(seconds: u64) -> AppError {
+    AppError::new(
+        ErrorCode::Git,
+        format!("git timed out after {seconds} seconds"),
+    )
+    .retryable(true)
+    .with_details(serde_json::json!({
+        "reason": "timeout",
+        "timeout": "total",
+        "timeoutSeconds": seconds,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::operations::cancelled_error;
+    use crate::core::sources::common::SilentObserver;
+
+    fn test_child(mode: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "core::sources::github::process::tests::git_process_helper",
+                "--nocapture",
+            ])
+            .env("SKILLS_MANAGER_GIT_TEST_MODE", mode)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    #[test]
+    fn git_process_helper() {
+        let Ok(mode) = std::env::var("SKILLS_MANAGER_GIT_TEST_MODE") else {
+            return;
+        };
+        let child = if mode == "tree" {
+            let child = test_child("wait")
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap();
+            std::fs::write(
+                std::env::var_os("SKILLS_MANAGER_GIT_TEST_PID").unwrap(),
+                child.id().to_string(),
+            )
+            .unwrap();
+            Some(child)
+        } else {
+            None
+        };
+        let test_dir = std::env::var_os("SKILLS_MANAGER_GIT_TEST_PID")
+            .map(std::path::PathBuf::from)
+            .map(|path| path.parent().unwrap().to_path_buf());
+        let duration = if mode == "finish" {
+            Duration::from_millis(80)
+        } else {
+            Duration::from_secs(30)
+        };
+        let started = Instant::now();
+        while started.elapsed() < duration && test_dir.as_ref().is_none_or(|path| path.exists()) {
+            thread::sleep(GIT_POLL_INTERVAL);
+        }
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    #[test]
+    fn only_remote_operations_have_total_time_limits() {
+        assert_eq!(
+            GitOperation::LsRemote.timeout(),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(
+            GitOperation::Fetch.timeout(),
+            Some(Duration::from_secs(120))
+        );
+        for retryable in [false, true] {
+            assert_eq!(GitOperation::Local { retryable }.timeout(), None);
+        }
+        let mut child = test_child("finish").spawn().unwrap();
+        assert!(
+            wait_git_child(&mut child, false, None, &SilentObserver)
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+
+    #[test]
+    fn silent_git_process_times_out_and_is_reaped() {
+        let mut child = test_child("wait").spawn().unwrap();
+        let error = wait_git_child(
+            &mut child,
+            false,
+            Some(Duration::from_millis(30)),
+            &SilentObserver,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Git);
+        assert!(error.retryable);
+        assert_eq!(error.details.unwrap()["reason"], "timeout");
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn cancellation_takes_priority_over_timeout() {
+        struct CancelledObserver;
+        impl DownloadObserver for CancelledObserver {
+            fn check_cancelled(&self) -> Result<()> {
+                Err(cancelled_error())
+            }
+            fn report(&self, _: DownloadProgress) -> Result<()> {
+                self.check_cancelled()
+            }
+        }
+        let mut child = test_child("wait").spawn().unwrap();
+        let error = wait_git_child(&mut child, false, Some(Duration::ZERO), &CancelledObserver)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Cancelled);
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[cfg(windows)]
+    fn spawn_test_tree() -> (tempfile::TempDir, Child) {
+        let temp = tempfile::tempdir().unwrap();
+        let pid_path = temp.path().join("child.pid");
+        let mut child = test_child("tree")
+            .env("SKILLS_MANAGER_GIT_TEST_PID", &pid_path)
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        while !pid_path.exists() && started.elapsed() < Duration::from_secs(5) {
+            thread::sleep(GIT_POLL_INTERVAL);
+        }
+        if !pid_path.exists() {
+            terminate_tree(&mut child);
+            panic!("transport descendant did not start");
+        }
+        (temp, child)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn timeout_returns_promptly_with_inherited_pipes() {
+        let (_temp, mut child) = spawn_test_tree();
+        let started = Instant::now();
+        let result = wait_git_child(
+            &mut child,
+            false,
+            Some(Duration::from_millis(30)),
+            &SilentObserver,
+        );
+        assert_eq!(result.unwrap_err().details.unwrap()["reason"], "timeout");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn successful_tree_cleanup_closes_descendant_pipes() {
+        let (_temp, mut child) = spawn_test_tree();
+        let started = Instant::now();
+        if terminate_tree(&mut child) {
+            // 后代继承管道；树清理成功后读取线程也必须及时结束。
+            let output = wait_git_child(&mut child, false, None, &SilentObserver).unwrap();
+            assert!(!output.status.success());
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn keeps_timeout_errors_after_verbose_progress() {
+        let mut stderr = "Receiving objects:  45% (450/1001), 1.20 MiB | 2.00 MiB/s\r".repeat(200);
+        stderr.push_str("error: RPC failed; curl 28 Operation too slow. Less than 1 bytes/sec transferred the last 20 seconds\n");
+        let (sender, _receiver) = mpsc::channel();
+        let captured = read_git_stderr(stderr.as_bytes(), sender);
+        assert!(captured.len() <= MAX_GIT_STDERR_BYTES);
+        let error = git_error(String::from_utf8_lossy(&captured), true);
+        assert_eq!(error.details.unwrap()["reason"], "timeout");
+        assert!(error.retryable);
+        let error = git_error("RPC failed; curl 28 Connection timed out", true);
+        assert_eq!(error.details.unwrap()["reason"], "timeout");
+    }
 
     #[test]
     fn git_failures_keep_distinct_reasons_and_retryability() {

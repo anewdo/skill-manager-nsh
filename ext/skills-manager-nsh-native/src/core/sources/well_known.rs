@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::common::{DownloadObserver, DownloadProgress, DownloadedSkill};
 use super::skills_sh::marketplace_source;
-use crate::core::archive::extract_zip;
+use crate::core::archive::extract_site_archive;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::http;
 use crate::core::metadata::discover_single;
@@ -135,30 +135,29 @@ fn fetch_index(
     source_url: &str,
     observer: &dyn DownloadObserver,
 ) -> Result<DiscoveryIndex> {
+    let base = Url::parse(source_url)
+        .map_err(|_| AppError::invalid_input("invalid well-known source URL"))?;
     for path in [".well-known/agent-skills", ".well-known/skills"] {
         observer.check_cancelled()?;
-        let base = Url::parse(source_url)
-            .map_err(|_| AppError::invalid_input("invalid well-known source URL"))?;
         let url = base
             .join(&format!("{path}/index.json"))
             .map_err(|_| invalid_response("cannot construct the skills index URL"))?;
-        let Ok(response) = client.get(url.clone()).send() else {
+        let response = client.get(url.clone()).send();
+        observer.check_cancelled()?;
+        let response = response.map_err(|error| network_error(&url, error))?;
+        if matches!(response.status().as_u16(), 404 | 410) {
             continue;
-        };
-        let Ok(response) = response.error_for_status() else {
-            continue;
-        };
-        let bytes = match read_response(
+        }
+        let response = response
+            .error_for_status()
+            .map_err(|error| network_error(&url, error))?;
+        let bytes = read_response(
             response,
             &url,
             MAX_DOWNLOAD_BYTES,
             observer,
             ReadProgress::None,
-        ) {
-            Ok(bytes) => bytes,
-            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
-            Err(_) => continue,
-        };
+        )?;
         let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
@@ -279,7 +278,7 @@ fn download_v2_entry(
 
     match kind {
         "skill-md" => std::fs::write(skill_dir.join("SKILL.md"), bytes)?,
-        "archive" => extract_zip(&bytes, skill_dir, observer)?,
+        "archive" => extract_site_archive(&bytes, skill_dir, observer)?,
         other => {
             return Err(invalid_response(format!(
                 "unsupported skills index entry type: {other}"
@@ -307,9 +306,9 @@ fn get_bytes_limited(
     progress: ReadProgress,
 ) -> Result<Vec<u8>> {
     observer.check_cancelled()?;
-    let response = client
-        .get(url.clone())
-        .send()
+    let response = client.get(url.clone()).send();
+    observer.check_cancelled()?;
+    let response = response
         .map_err(|error| network_error(url, error))?
         .error_for_status()
         .map_err(|error| network_error(url, error))?;
@@ -343,7 +342,9 @@ fn read_response(
     let mut buffer = [0u8; 64 * 1024];
     loop {
         observer.check_cancelled()?;
-        let read = reader.read(&mut buffer).map_err(|error| {
+        let read = reader.read(&mut buffer);
+        observer.check_cancelled()?;
+        let read = read.map_err(|error| {
             AppError::new(
                 ErrorCode::Network,
                 format!("failed to read download from {url}: {error}"),
@@ -415,7 +416,200 @@ fn invalid_skill(message: impl Into<String>) -> AppError {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+    use std::time::Duration;
+
+    use super::super::common::SilentObserver;
     use super::*;
+
+    fn fetch_from_server(
+        timeout: Duration,
+        observer: &dyn DownloadObserver,
+        mut respond: impl FnMut(usize, &mut TcpStream) + Send + 'static,
+    ) -> (Result<DiscoveryIndex>, Vec<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let source_url = format!("http://{}/", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_stop = Arc::clone(&stop);
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            while !server_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(1)))
+                            .unwrap();
+                        let mut reader = BufReader::new(&mut stream);
+                        let mut request = String::new();
+                        reader.read_line(&mut request).unwrap();
+                        requests.push(request.split_whitespace().nth(1).unwrap().to_string());
+                        loop {
+                            let mut header = String::new();
+                            let length = reader.read_line(&mut header).unwrap();
+                            if length == 0 || header == "\r\n" {
+                                break;
+                            }
+                        }
+                        respond(requests.len(), &mut stream);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            requests
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(timeout)
+            .build()
+            .unwrap();
+        let result = fetch_index(&client, &source_url, observer);
+        stop.store(true, Ordering::SeqCst);
+        (result, server.join().unwrap())
+    }
+
+    fn response(status: u16, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[test]
+    fn tries_fallback_only_for_missing_or_unsupported_indexes() {
+        for first in [
+            response(404, ""),
+            response(410, ""),
+            response(200, "invalid JSON"),
+            response(200, r#"{"skills":{}}"#),
+        ] {
+            let (result, requests) = fetch_from_server(
+                Duration::from_secs(1),
+                &SilentObserver,
+                move |number, stream| {
+                    let body = if number == 1 {
+                        first.clone()
+                    } else {
+                        response(200, r#"{"skills":[]}"#)
+                    };
+                    stream.write_all(body.as_bytes()).unwrap();
+                },
+            );
+            assert!(result.unwrap().url.path().ends_with("/skills/index.json"));
+            assert_eq!(
+                requests,
+                [
+                    "/.well-known/agent-skills/index.json",
+                    "/.well-known/skills/index.json"
+                ]
+            );
+        }
+        let (result, requests) =
+            fetch_from_server(Duration::from_secs(1), &SilentObserver, |_, stream| {
+                stream.write_all(response(404, "").as_bytes()).unwrap();
+            });
+        let error = result.err().unwrap();
+        assert_eq!(error.code, ErrorCode::Network);
+        assert!(!error.retryable);
+        assert!(error.message.contains("no supported skills index found"));
+        assert_eq!(requests.len(), 2);
+    }
+
+    #[test]
+    fn preserves_http_and_body_errors_without_fallback() {
+        let mut cases = vec![
+            (
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    MAX_DOWNLOAD_BYTES + 1
+                ),
+                ErrorCode::InvalidSkill,
+                false,
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort".to_string(),
+                ErrorCode::Network,
+                true,
+            ),
+        ];
+        for status in [401, 403, 408, 429, 500, 503] {
+            cases.push((
+                response(status, ""),
+                ErrorCode::Network,
+                matches!(status, 408 | 429 | 500 | 503),
+            ));
+        }
+        for (body, code, retryable) in cases {
+            let (result, requests) =
+                fetch_from_server(Duration::from_secs(1), &SilentObserver, move |_, stream| {
+                    stream.write_all(body.as_bytes()).unwrap();
+                });
+            let error = result.err().unwrap();
+            assert_eq!(error.code, code);
+            assert_eq!(error.retryable, retryable);
+            assert_eq!(requests.len(), 1);
+        }
+        let (result, requests) =
+            fetch_from_server(Duration::from_millis(250), &SilentObserver, |_, _| {
+                thread::sleep(Duration::from_millis(750));
+            });
+        let error = result.err().unwrap();
+        assert_eq!(error.code, ErrorCode::Network);
+        assert!(error.retryable);
+        assert_eq!(requests.len(), 1);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        drop(listener);
+        let client = Client::builder().no_proxy().build().unwrap();
+        let error = fetch_index(&client, &url, &SilentObserver).err().unwrap();
+        assert_eq!(error.code, ErrorCode::Network);
+        assert!(error.retryable);
+    }
+
+    struct CancelObserver(Arc<AtomicBool>);
+
+    impl DownloadObserver for CancelObserver {
+        fn check_cancelled(&self) -> Result<()> {
+            if self.0.load(Ordering::SeqCst) {
+                return Err(AppError::new(ErrorCode::Cancelled, "operation cancelled"));
+            }
+            Ok(())
+        }
+
+        fn report(&self, _: DownloadProgress) -> Result<()> {
+            self.check_cancelled()
+        }
+    }
+
+    #[test]
+    fn cancellation_wins_over_send_and_body_failures() {
+        for during_body in [false, true] {
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let observer = CancelObserver(Arc::clone(&cancelled));
+            let (result, requests) =
+                fetch_from_server(Duration::from_secs(1), &observer, move |_, stream| {
+                    if during_body {
+                        stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+                            .unwrap();
+                        stream.flush().unwrap();
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    cancelled.store(true, Ordering::SeqCst);
+                });
+            assert_eq!(result.err().unwrap().code, ErrorCode::Cancelled);
+            assert_eq!(requests.len(), 1);
+        }
+    }
 
     #[test]
     fn parses_canonical_site_refs_and_rejects_other_urls() {

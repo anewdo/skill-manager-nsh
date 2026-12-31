@@ -21,15 +21,29 @@ export function PreviewModal(props: { store: AppStore; controller: MarketplaceCo
       footer={
         <If when={c.previewEntry()}>
           {(entry) => (
-            <InstallButton
-              status={c.status(entry())}
-              text={text}
-              onPress={() => {
-                c.install(entry());
-                c.closePreview();
-              }}
-              testID="market-preview-install"
-            />
+            <View class="flex-1 flex-row items-center gap-2">
+              <If when={c.previewUrl()}>
+                {() => (
+                  <Button
+                    label={text("marketplace.preview.openOriginal")}
+                    icon="link"
+                    variant="ghost"
+                    onPress={() => void c.openMarketplaceDetail()}
+                    testID="market-preview-original"
+                  />
+                )}
+              </If>
+              <View class="flex-1" />
+              <InstallButton
+                status={c.status(entry())}
+                text={text}
+                onPress={() => {
+                  c.install(entry());
+                  c.closePreview();
+                }}
+                testID="market-preview-install"
+              />
+            </View>
           )}
         </If>
       }

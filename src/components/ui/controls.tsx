@@ -1,4 +1,4 @@
-import { View } from "nsh";
+import { View, type JSX } from "nsh";
 import {
   Checkbox as BaseCheckbox,
   Input,
@@ -117,6 +117,7 @@ export interface SegmentedProps<T extends string> {
   value: T;
   /** The text of an option; read again when what it reads changes. */
   label: (option: T) => string;
+  tooltip?: (option: T) => JSX.Element;
   /** The user picked another option than `value`. */
   onChange: (option: T) => void;
   /** Its size, default `sm`; `md` matches the height of toolbar controls. */
@@ -150,6 +151,7 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
         {(option) => (
           <Tab
             selected={option() === props.value}
+            tooltip={props.tooltip?.(option())}
             onPress={() => {
               if (props.disabled === true) {
                 return;

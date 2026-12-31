@@ -19,8 +19,9 @@ impl HttpNative {
         max_bytes: u64,
     ) -> std::result::Result<String, JsError> {
         run_short_blocking(move || {
-            let proxy = app_state()?.store.settings()?.proxy;
-            http::get_text(
+            let state = app_state()?;
+            let proxy = state.store.settings()?.proxy;
+            state.http.get_text(
                 &proxy,
                 &url,
                 Duration::from_millis(timeout_ms.max(1)),

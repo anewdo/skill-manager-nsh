@@ -14,10 +14,11 @@ import {
   Switch,
   TextField,
   Toolbar,
+  Tooltip,
 } from "../../components/ui";
 import type { MessageKey } from "../../i18n";
 import { formatCount } from "../../lib/format";
-import type { LeaderboardKind, MarketplaceSkill } from "../../lib/types";
+import type { MarketplaceSkill } from "../../lib/types";
 import { gridColumnsFor } from "../../lib/window";
 import type { AppStore } from "../../store";
 import { MarketCard } from "./components/MarketCard";
@@ -28,15 +29,7 @@ import { createImportController, type MarketplaceTab } from "./import-controller
 import { createMarketplaceController } from "./controller";
 import { sourceFilters, type SourceFilter } from "./model";
 
-const kinds: LeaderboardKind[] = ["all_time", "trending", "hot"];
-
 const tabs: MarketplaceTab[] = ["square", "local", "url"];
-
-const kindKeys: Record<LeaderboardKind, MessageKey> = {
-  all_time: "marketplace.leaderboard.all_time",
-  trending: "marketplace.leaderboard.trending",
-  hot: "marketplace.leaderboard.hot",
-};
 
 const sourceKeys: Record<SourceFilter, MessageKey> = {
   all: "marketplace.sourceFilter.all",
@@ -105,24 +98,22 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
             </Toolbar>
 
             <Toolbar>
-            <If when={!c.searching()}>
-              {() => (
-                <Segmented
-                  options={kinds}
-                  value={c.kind()}
-                  label={(option) => text(kindKeys[option])}
-                  onChange={c.selectKind}
-                  testID="marketplace-kind"
-                />
-              )}
-            </If>
-              <Segmented
-                options={sourceFilters}
-                value={c.sourceFilter()}
-                label={(option) => text(sourceKeys[option])}
-                onChange={(value) => c.sourceFilter.set(value)}
-                testID="marketplace-source"
-              />
+              <If when={c.showSourceFilter()}>
+                {() => (
+                  <Segmented
+                    options={sourceFilters}
+                    value={c.sourceFilter()}
+                    label={(option) => `${text(sourceKeys[option])} (${formatCount(c.sourceCounts()[option])})`}
+                    tooltip={(option) => option === "well_known" ? (
+                      <Tooltip class="max-w-[320px]">
+                        <Label variant="caption">{text("marketplace.sourceFilter.wellKnownHint")}</Label>
+                      </Tooltip>
+                    ) : undefined}
+                    onChange={(value) => c.sourceFilter.set(value)}
+                    testID="marketplace-source"
+                  />
+                )}
+              </If>
               <View class="flex-1" />
               <View class="flex-row items-center gap-2">
                 <Label variant="caption" tone="muted">
@@ -165,27 +156,11 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
 
             <If when={c.entries() !== null && c.filtered().length === 0}>
               {() => (
-                <If
-                  when={(c.entries()?.length ?? 0) > 0}
-                  else={
-                    <EmptyState
-                      icon={c.searching() ? "searchX" : "store"}
-                      title={
-                        c.searching() ? text("common.noMatches") : text("common.noSkills")
-                      }
-                      hint={c.searching() ? undefined : text("marketplace.emptyHint")}
-                    />
-                  }
-                >
-                  {() => (
-                    <EmptyState icon="searchX" title={text("common.noMatches")}>
-                      <Button
-                        label={text("marketplace.sourceFilter.all")}
-                        onPress={() => c.sourceFilter.set("all")}
-                      />
-                    </EmptyState>
-                  )}
-                </If>
+                <EmptyState
+                  icon={c.searching() ? "searchX" : "store"}
+                  title={c.searching() ? text("common.noMatches") : text("common.noSkills")}
+                  hint={c.searching() ? undefined : text("marketplace.emptyHint")}
+                />
               )}
             </If>
 

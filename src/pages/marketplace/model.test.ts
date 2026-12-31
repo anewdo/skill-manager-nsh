@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import type { InstalledSkill, MarketplaceSkill, SourceType } from "../../lib/types";
 import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "../../lib/source";
 import { SourcesNative } from "skills-manager-nsh-native";
-import { filterBySource, githubOwner } from "./model";
+import { filterBySource, githubOwner, marketplaceDetailUrl } from "./model";
 
 function entry(name: string, sourceType: SourceType = "github"): MarketplaceSkill {
   const source = sourceType === "well_known" ? "example.com" : "owner/repo";
@@ -49,6 +49,23 @@ test("filters the entries by source type", () => {
   expect(filterBySource(entries, "all")).toEqual(entries);
   expect(filterBySource(entries, "github").map((item) => item.name)).toEqual(["a", "c"]);
   expect(filterBySource(entries, "well_known").map((item) => item.name)).toEqual(["b"]);
+});
+
+test("builds skills.sh detail URLs using market IDs and encoded path segments", () => {
+  const github = entry("market-name");
+  github.lineage = { ...github.lineage, subpath: "skills/resolved-directory" };
+  expect(marketplaceDetailUrl(github)).toBe("https://www.skills.sh/owner/repo/market-name");
+  expect(marketplaceDetailUrl(entry("site-skill", "well_known")))
+    .toBe("https://www.skills.sh/site/example.com/site-skill");
+  expect(marketplaceDetailUrl({ ...github, skill_id: "nested/skill ?#中文" }))
+    .toBe(`https://www.skills.sh/owner/repo/${encodeURIComponent("nested/skill ?#中文")}`);
+  expect(marketplaceDetailUrl({ ...github, skill_id: "//evil.example/path" }))
+    .toBe("https://www.skills.sh/owner/repo/%2F%2Fevil.example%2Fpath");
+  for (const source of ["owner/repo/extra", "../repo", "owner/.", "owner/"]) {
+    expect(marketplaceDetailUrl({ ...github, source })).toBeNull();
+  }
+  expect(marketplaceDetailUrl({ ...github, skill_id: ".." })).toBeNull();
+  expect(marketplaceDetailUrl({ ...github, lineage: { ...github.lineage, sourceType: "folder" } })).toBeNull();
 });
 
 test("keeps missing library records installed in the marketplace", () => {
