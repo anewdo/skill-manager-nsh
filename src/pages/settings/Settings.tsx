@@ -128,7 +128,7 @@ export function SettingsPage(props: { store: AppStore }) {
                   </SettingRow>
                 )}
               </If>
-              <SettingRow label={text("settings.mirror.title")}>
+              <SettingRow label={text("settings.mirror.title")} hint={text("settings.mirror.hint")}>
                 <Switch
                   checked={c.mirrorEnabled()}
                   label={text("settings.mirror.title")}
@@ -141,7 +141,7 @@ export function SettingsPage(props: { store: AppStore }) {
                   <SettingRow label={text("settings.mirror.url")}>
                     <SelectField
                       class="w-[320px]"
-                      options={MIRROR_OPTIONS}
+                      options={[{ value: "auto", label: text("settings.mirror.auto") }, ...MIRROR_OPTIONS]}
                       value={c.mirrorUrl()}
                       label={text("settings.mirror.url")}
                       onChange={(value) => void c.setMirrorUrl(value)}
@@ -154,13 +154,28 @@ export function SettingsPage(props: { store: AppStore }) {
                 label={text("settings.proxy.connectivity")}
                 end={
                   <View class="max-w-[260px] items-end gap-1">
-                    <Button
-                      label={text("settings.proxy.test")}
-                      icon="globe"
-                      busy={c.testBusy()}
-                      onPress={() => void c.testConnectivity()}
-                      testID="settings-test-connectivity"
-                    />
+                    <View class="flex-row gap-2">
+                      <If when={!(c.mirrorEnabled() && c.mirrorUrl() === "auto")}>
+                        {() => (
+                          <Button
+                            label={text("settings.proxy.test")}
+                            icon="globe"
+                            busy={c.testBusy() && !c.testAll()}
+                            disabled={c.testBusy() && c.testAll()}
+                            onPress={() => void c.testConnectivity()}
+                            testID="settings-test-connectivity"
+                          />
+                        )}
+                      </If>
+                      <Button
+                        label={text("settings.proxy.testAll")}
+                        variant="secondary"
+                        busy={c.testBusy() && c.testAll()}
+                        disabled={c.testBusy() && !c.testAll()}
+                        onPress={() => void c.testConnectivity(true)}
+                        testID="settings-test-all-routes"
+                      />
+                    </View>
                     <If when={c.testError()}>
                       {(error) => (
                         <Label variant="caption" tone="danger" testID="settings-connectivity-error">
@@ -171,19 +186,19 @@ export function SettingsPage(props: { store: AppStore }) {
                   </View>
                 }
               >
-                <View class="flex-1 flex-row items-center gap-3">
-                  <Each of={c.testChecks()} key={(check) => check.target}>
+                <View class="flex-1 gap-2">
+                  <Each of={c.testChecks()} key={(check) => check.mirrorUrl ?? check.target}>
                     {(check) => (
                       <View
                         class="flex-row items-center gap-1"
-                        testID={`settings-connectivity-${check().target}`}
+                        testID={`settings-connectivity-${check().mirrorUrl?.replace(/^https:\/\//, "") ?? check().target}`}
                       >
                         <Icon
                           name={check().ok ? "circleCheck" : "error"}
                           color={check().ok ? "success" : "destructive"}
                         />
                         <Label variant="caption" tone={check().ok ? "default" : "danger"}>
-                          {`${text(targetKeys[check().target])} · ${
+                          {`${check().mirrorUrl?.replace(/^https:\/\//, "") ?? text(targetKeys[check().target])} · ${
                             check().ok
                               ? text("settings.proxy.test.ok", { latency: check().latencyMs })
                               : connectivityFailureText(text, check().error ?? "")

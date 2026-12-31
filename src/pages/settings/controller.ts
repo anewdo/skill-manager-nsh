@@ -1,5 +1,5 @@
 import { HttpNative } from "skills-manager-nsh-native";
-import { linkedSignal, signal } from "nsh";
+import { computed, linkedSignal, signal } from "nsh";
 import { toAppError } from "../../lib/errors";
 import { appDataDirectory } from "../../lib/paths";
 import { tryNormalizeProxyUrl } from "../../lib/settings";
@@ -43,16 +43,31 @@ export function createSettingsController(store: AppStore) {
   const dataDirError = signal<AppError | null>(null);
 
   const testBusy = signal(false);
-  const testChecks = signal<ConnectivityCheck[]>([]);
-  const testError = signal<AppError | null>(null);
+  const testAll = signal(false);
+  const checks = signal<ConnectivityCheck[]>([]);
+  const checkError = signal<AppError | null>(null);
+  const checkedNetwork = signal<string | null>(null);
+  const savedNetwork = () => {
+    const settings = store.settings();
+    return JSON.stringify([settings?.proxy, settings?.githubMirror]);
+  };
+  const testChecks = computed(() => checkedNetwork() === savedNetwork() ? checks() : []);
+  const testError = computed(() => checkedNetwork() === savedNetwork() ? checkError() : null);
+  let testRequest = 0;
+  let networkSaving: Promise<boolean> = Promise.resolve(true);
+  let proxySaveRequest = 0;
+  let mirrorEnabledSaveRequest = 0;
+  let mirrorUrlSaveRequest = 0;
+  let saveRequest = 0;
 
   async function persist(patch: SettingsPatch): Promise<boolean> {
+    const request = ++saveRequest;
     saveError.set(null);
     try {
       await store.saveSettings(patch);
       return true;
     } catch (error) {
-      saveError.set(store.errorText(toAppError(error)));
+      if (request === saveRequest) saveError.set(store.errorText(toAppError(error)));
       return false;
     }
   }
@@ -82,23 +97,42 @@ export function createSettingsController(store: AppStore) {
   }
 
   function clearTest(): void {
-    testChecks.set([]);
-    testError.set(null);
+    testRequest++;
+    testBusy.set(false);
+    checks.set([]);
+    checkError.set(null);
+    checkedNetwork.set(null);
+  }
+
+  function persistNetwork(patch: SettingsPatch): Promise<boolean> {
+    const task = persist(patch);
+    networkSaving = task;
+    void task.then(() => {
+      if (networkSaving === task) networkSaving = Promise.resolve(true);
+    });
+    return task;
   }
 
   function setProxyMode(value: ProxyMode): void {
+    const request = ++proxySaveRequest;
     proxyMode.set(value);
     clearTest();
     saveError.set(null);
-    if (value !== "custom") {
-      void persist({ proxy: { mode: value } });
-    } else if (customUrl().trim() !== "") {
-      void persist({ proxy: { mode: value, custom_url: customUrl().trim() } });
-    }
+    if (value === "custom" && customUrl().trim() === "") return;
+    const proxy = value === "custom"
+      ? { mode: value, custom_url: customUrl().trim() }
+      : { mode: value };
+    void persistNetwork({ proxy }).then((saved) => {
+      if (!saved && request === proxySaveRequest) {
+        proxyMode.set(store.settings()?.proxy.mode ?? "system");
+      }
+    });
   }
 
   function editCustomUrl(value: string): void {
+    proxySaveRequest++;
     customUrl.set(value);
+    clearTest();
     saveError.set(null);
   }
 
@@ -117,47 +151,53 @@ export function createSettingsController(store: AppStore) {
     if (normalized !== null && saved?.mode === "custom" && saved.customUrl === normalized) {
       return true;
     }
-    return await persist({ proxy: { mode: "custom", custom_url: url } });
+    proxySaveRequest++;
+    return await persistNetwork({ proxy: { mode: "custom", custom_url: url } });
   }
 
-  async function testConnectivity(): Promise<void> {
-    if (testBusy() || !(await saveCustomUrl())) {
-      return;
-    }
-    testBusy.set(true);
+  async function testConnectivity(allMirrors = false): Promise<void> {
+    if (testBusy()) return;
     clearTest();
+    const request = testRequest;
+    testAll.set(allMirrors);
+    testBusy.set(true);
+    let network: string | null = null;
     try {
-      const checks = await HttpNative.testConnectivity();
-      for (const check of checks) {
-        if (!check.ok && check.error !== null) {
-          console.warn(
-            `[connectivity] target=${check.target} error=${JSON.stringify(check.error)}`,
-          );
-        }
-      }
-      testChecks.set(checks);
+      if (!(await networkSaving)) return;
+      if (request !== testRequest || !(await saveCustomUrl())) return;
+      if (!(await networkSaving)) return;
+      if (request !== testRequest) return;
+      network = savedNetwork();
+      checkedNetwork.set(network);
+      const result = await HttpNative.testConnectivity(allMirrors);
+      if (request !== testRequest || savedNetwork() !== network) return;
+      checks.set(result);
     } catch (error) {
-      testError.set(toAppError(error));
+      if (request === testRequest && network === savedNetwork()) {
+        checkError.set(toAppError(error));
+      }
     } finally {
-      testBusy.set(false);
+      if (request === testRequest) testBusy.set(false);
     }
   }
 
   async function setMirrorEnabled(value: boolean): Promise<void> {
-    const previous = mirrorEnabled();
+    clearTest();
+    const request = ++mirrorEnabledSaveRequest;
     mirrorEnabled.set(value);
     saveError.set(null);
-    if (!(await persist({ github_mirror: { enabled: value } }))) {
-      mirrorEnabled.set(previous);
+    if (!(await persistNetwork({ github_mirror: { enabled: value } })) && request === mirrorEnabledSaveRequest) {
+      mirrorEnabled.set(store.settings()?.githubMirror.enabled ?? false);
     }
   }
 
   async function setMirrorUrl(value: string): Promise<void> {
-    const previous = mirrorUrl();
+    clearTest();
+    const request = ++mirrorUrlSaveRequest;
     mirrorUrl.set(value);
     saveError.set(null);
-    if (!(await persist({ github_mirror: { url: value } }))) {
-      mirrorUrl.set(previous);
+    if (!(await persistNetwork({ github_mirror: { url: value } })) && request === mirrorUrlSaveRequest) {
+      mirrorUrl.set(normalizeMirrorUrl(store.settings()?.githubMirror.url ?? ""));
     }
   }
 
@@ -213,6 +253,7 @@ export function createSettingsController(store: AppStore) {
     setAutoCheckUpdates,
     setUpdateCheckInterval,
     testBusy,
+    testAll,
     testChecks,
     testError,
     testConnectivity,

@@ -1,16 +1,15 @@
 use std::io::Read;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use base64::Engine;
+use hyper_util::client::proxy::matcher::Matcher;
 use reqwest::blocking::{Client, ClientBuilder, Response};
+use sha2::{Digest, Sha256};
 
 use super::error::{AppError, ErrorCode, Result};
-use super::model::{ConnectivityCheck, ConnectivityTarget, ProxyMode, ProxySettings};
+use super::model::{ProxyMode, ProxySettings};
 
-const CONNECTIVITY_TARGETS: [(ConnectivityTarget, &str); 2] = [
-    (ConnectivityTarget::GitHub, "https://github.com/"),
-    (ConnectivityTarget::SkillsSh, "https://skills.sh/"),
-];
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn build_client(proxy: &ProxySettings, timeout: Duration) -> Result<Client> {
@@ -36,8 +35,8 @@ fn client_builder(proxy: &ProxySettings) -> Result<ClientBuilder> {
             let proxy_url =
                 custom_proxy_url(proxy)?.expect("custom proxy mode requires a validated proxy URL");
             let configured = reqwest::Proxy::all(proxy_url)
-                .map_err(|error| AppError::invalid_input(error.to_string()))?;
-            builder = builder.proxy(configured);
+                .map_err(|_| AppError::invalid_input("custom proxy URL is invalid"))?;
+            builder = builder.no_proxy().proxy(configured);
         }
     }
 
@@ -46,22 +45,19 @@ fn client_builder(proxy: &ProxySettings) -> Result<ClientBuilder> {
 
 #[derive(Default)]
 pub struct HttpClient {
-    cached: Mutex<Option<(ProxySettings, Client)>>,
+    cached: Mutex<Option<(String, Client)>>,
 }
 
 impl HttpClient {
     fn client(&self, proxy: &ProxySettings) -> Result<Client> {
-        let key = ProxySettings {
-            mode: proxy.mode,
-            custom_url: custom_proxy_url(proxy)?,
-        };
+        let key = proxy_cache_key(proxy)?;
         let mut cached = self.cached.lock().map_err(AppError::internal)?;
         if let Some((previous, client)) = cached.as_ref()
             && previous == &key
         {
             return Ok(client.clone());
         }
-        let client = client_builder(&key)?.build().map_err(AppError::internal)?;
+        let client = client_builder(proxy)?.build().map_err(AppError::internal)?;
         *cached = Some((key, client.clone()));
         Ok(client)
     }
@@ -116,43 +112,20 @@ fn network_error(url: &str, error: reqwest::Error) -> AppError {
         || error.status().is_some_and(|status| {
             status.as_u16() == 408 || status.as_u16() == 429 || status.is_server_error()
         });
+    let details = serde_json::json!({
+        "status": error.status().map(|status| status.as_u16()),
+        "reason": if error.is_timeout() { "timeout" } else { "network" },
+    });
     AppError::new(
         ErrorCode::Network,
-        format!("request failed for {url}: {error}"),
+        redact_proxy_credentials(&format!("request failed for {url}: {error}"), None),
     )
     .retryable(retryable)
+    .with_details(details)
 }
 
 fn invalid_response(message: impl Into<String>) -> AppError {
     AppError::new(ErrorCode::Network, message)
-}
-
-/// Probes every download source through the configured proxy.
-pub fn test_connectivity(proxy: &ProxySettings) -> Result<Vec<ConnectivityCheck>> {
-    let client = build_client(proxy, Duration::from_secs(10))?;
-    let mut checks = Vec::with_capacity(CONNECTIVITY_TARGETS.len());
-    for (target, url) in CONNECTIVITY_TARGETS {
-        let started = Instant::now();
-        let check = match client.head(url).send() {
-            Ok(response) => {
-                let status = response.status();
-                ConnectivityCheck {
-                    target,
-                    ok: status.is_success(),
-                    latency_ms: started.elapsed().as_millis() as u64,
-                    error: (!status.is_success()).then(|| format!("HTTP {}", status.as_u16())),
-                }
-            }
-            Err(error) => ConnectivityCheck {
-                target,
-                ok: false,
-                latency_ms: started.elapsed().as_millis() as u64,
-                error: Some(error.to_string()),
-            },
-        };
-        checks.push(check);
-    }
-    Ok(checks)
 }
 
 pub fn custom_proxy_url(proxy: &ProxySettings) -> Result<Option<String>> {
@@ -170,14 +143,152 @@ pub fn custom_proxy_url(proxy: &ProxySettings) -> Result<Option<String>> {
     } else {
         format!("http://{proxy_url}")
     };
-    let parsed = reqwest::Url::parse(&normalized)
+    let mut parsed = reqwest::Url::parse(&normalized)
         .map_err(|_| AppError::invalid_input("custom proxy URL is invalid"))?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+    if proxy_url
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+        || !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h")
+        || parsed.host_str().is_none()
+        || !matches!(parsed.path(), "" | "/")
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
         return Err(AppError::invalid_input(
-            "custom proxy must be an HTTP(S) URL with a host",
+            "custom proxy must be an HTTP(S) or SOCKS5 URL with a host and no path, query or fragment",
         ));
     }
-    Ok(Some(normalized))
+    if matches!(parsed.scheme(), "socks5" | "socks5h") && parsed.port().is_none() {
+        parsed
+            .set_port(Some(1080))
+            .expect("SOCKS proxy supports ports");
+    }
+    Ok(Some(parsed.as_str().trim_end_matches('/').to_string()))
+}
+
+/// 系统模式与 reqwest 使用同一解析器，包含环境变量、系统配置和 NO_PROXY。
+pub(crate) fn effective_proxy_url(proxy: &ProxySettings, remote: &str) -> Result<Option<String>> {
+    match proxy.mode {
+        ProxyMode::None => Ok(None),
+        ProxyMode::Custom => custom_proxy_url(proxy),
+        ProxyMode::System => {
+            let Some(intercept) = remote
+                .parse()
+                .ok()
+                .and_then(|uri| Matcher::from_system().intercept(&uri))
+            else {
+                return Ok(None);
+            };
+            intercepted_proxy_url(&intercept).map(Some)
+        }
+    }
+}
+
+fn intercepted_proxy_url(
+    intercept: &hyper_util::client::proxy::matcher::Intercept,
+) -> Result<String> {
+    let mut url = reqwest::Url::parse(&intercept.uri().to_string())
+        .map_err(|_| AppError::invalid_input("system proxy URL is invalid"))?;
+    let credentials = if let Some(auth) = intercept.basic_auth() {
+        let encoded = auth
+            .to_str()
+            .ok()
+            .and_then(|value| value.strip_prefix("Basic "))
+            .ok_or_else(|| AppError::invalid_input("system proxy credentials are invalid"))?;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .ok_or_else(|| AppError::invalid_input("system proxy credentials are invalid"))?;
+        Some(
+            decoded
+                .split_once(':')
+                .map(|(user, pass)| (user.to_owned(), pass.to_owned()))
+                .unwrap_or((decoded, String::new())),
+        )
+    } else {
+        intercept
+            .raw_auth()
+            .map(|(user, pass)| (user.to_owned(), pass.to_owned()))
+    };
+    if let Some((user, pass)) = credentials {
+        url.set_username(&user)
+            .map_err(|_| AppError::invalid_input("system proxy username is invalid"))?;
+        url.set_password(Some(&pass))
+            .map_err(|_| AppError::invalid_input("system proxy password is invalid"))?;
+    }
+    if matches!(url.scheme(), "socks5" | "socks5h") && url.port().is_none() {
+        url.set_port(Some(1080))
+            .expect("SOCKS proxy supports ports");
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+pub(crate) fn proxy_cache_key(proxy: &ProxySettings) -> Result<String> {
+    let mut digest = Sha256::new();
+    digest.update(format!("{:?}", proxy.mode));
+    if proxy.mode == ProxyMode::System {
+        for variable in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "REQUEST_METHOD",
+        ] {
+            digest.update(variable);
+            let value = std::env::var_os(variable);
+            digest.update(format!("{value:?}"));
+        }
+        #[cfg(windows)]
+        if let Ok(settings) = windows_registry::CURRENT_USER
+            .open("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
+        {
+            digest.update(settings.get_u32("ProxyEnable").unwrap_or(0).to_le_bytes());
+            for key in ["ProxyServer", "ProxyOverride"] {
+                digest.update(settings.get_string(key).unwrap_or_default());
+                digest.update([0]);
+            }
+        }
+        #[cfg(not(windows))]
+        digest.update(format!("{:?}", Matcher::from_system()));
+    } else if let Some(url) = custom_proxy_url(proxy)? {
+        digest.update(url);
+    }
+    Ok(hex::encode(digest.finalize()))
+}
+
+pub(crate) fn redact_proxy_credentials(message: &str, proxy_url: Option<&str>) -> String {
+    let mut sanitized = message.to_string();
+    if let Some(url) = proxy_url.and_then(|value| reqwest::Url::parse(value).ok()) {
+        for encoded in [Some(url.username()), url.password()]
+            .into_iter()
+            .flatten()
+            .filter(|value| !value.is_empty())
+        {
+            let decoded = percent_encoding::percent_decode_str(encoded).decode_utf8_lossy();
+            sanitized = sanitized
+                .replace(encoded, "[redacted]")
+                .replace(decoded.as_ref(), "[redacted]");
+        }
+    }
+    let mut start = 0;
+    while let Some(offset) = sanitized[start..].find("://") {
+        let authority = start + offset + 3;
+        let end = sanitized[authority..]
+            .find(['/', ' ', '\r', '\n', '\t', '\'', '"'])
+            .map_or(sanitized.len(), |offset| authority + offset);
+        if let Some(at) = sanitized[authority..end].rfind('@') {
+            sanitized.replace_range(authority..authority + at, "[redacted]");
+            start = authority + "[redacted]".len() + 1;
+        } else {
+            start = end;
+        }
+    }
+    sanitized
 }
 
 #[cfg(test)]
@@ -185,6 +296,7 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
     use std::thread;
+    use std::time::Instant;
 
     use super::*;
 
@@ -200,7 +312,7 @@ mod tests {
             .unwrap();
         (
             HttpClient {
-                cached: Mutex::new(Some((proxy.clone(), client))),
+                cached: Mutex::new(Some((proxy_cache_key(&proxy).unwrap(), client))),
             },
             proxy,
         )
@@ -351,7 +463,11 @@ mod tests {
         for custom_url in [
             None,
             Some(""),
-            Some("socks5://127.0.0.1:1080"),
+            Some("socks4://127.0.0.1:1080"),
+            Some("http://proxy.local/path"),
+            Some("http://proxy.local?query"),
+            Some("http://proxy.local#fragment"),
+            Some("http://user name@proxy.local"),
             Some("not a URL"),
         ] {
             let settings = ProxySettings {
@@ -378,6 +494,14 @@ mod tests {
                 mode: ProxyMode::Custom,
                 custom_url: Some("127.0.0.1:7897".to_string()),
             },
+            ProxySettings {
+                mode: ProxyMode::Custom,
+                custom_url: Some("socks5://user:password@127.0.0.1:1080".to_string()),
+            },
+            ProxySettings {
+                mode: ProxyMode::Custom,
+                custom_url: Some("socks5h://127.0.0.1".to_string()),
+            },
         ] {
             build_client(&settings, Duration::from_secs(1)).unwrap();
         }
@@ -402,5 +526,209 @@ mod tests {
             custom_proxy_url(&secure).unwrap().as_deref(),
             Some("https://proxy.local:8443")
         );
+        let socks = ProxySettings {
+            mode: ProxyMode::Custom,
+            custom_url: Some("socks5h://proxy.local".to_string()),
+        };
+        assert_eq!(
+            custom_proxy_url(&socks).unwrap().as_deref(),
+            Some("socks5h://proxy.local:1080")
+        );
+    }
+
+    #[test]
+    fn system_matcher_preserves_auth_and_no_proxy() {
+        let matcher = Matcher::builder()
+            .https("http://name:pass%40word@127.0.0.1:7897")
+            .no(".internal.test,127.0.0.0/8")
+            .build();
+        for remote in [
+            "https://internal.test/",
+            "https://sub.internal.test/",
+            "https://127.0.0.1/",
+        ] {
+            assert!(matcher.intercept(&remote.parse().unwrap()).is_none());
+        }
+        let intercept = matcher
+            .intercept(&"https://example.invalid/".parse().unwrap())
+            .unwrap();
+        assert_eq!(
+            intercepted_proxy_url(&intercept).unwrap(),
+            "http://name:pass%40word@127.0.0.1:7897"
+        );
+        let matcher = Matcher::builder()
+            .all("socks5h://name:pass%40word@127.0.0.1")
+            .build();
+        let intercept = matcher
+            .intercept(&"https://example.invalid/".parse().unwrap())
+            .unwrap();
+        assert_eq!(
+            intercepted_proxy_url(&intercept).unwrap(),
+            "socks5h://name:pass%40word@127.0.0.1:1080"
+        );
+    }
+
+    #[test]
+    fn proxy_errors_hide_credentials() {
+        let message = "proxy http://alice:pass%40word@localhost failed for alice pass@word";
+        let sanitized =
+            redact_proxy_credentials(message, Some("http://alice:pass%40word@localhost"));
+        for secret in ["alice", "pass%40word", "pass@word"] {
+            assert!(!sanitized.contains(secret));
+        }
+        assert!(
+            !redact_proxy_credentials("invalid socks5h://name:secret@host/", None)
+                .contains("secret")
+        );
+    }
+
+    #[test]
+    fn http_and_git_use_socks_auth_and_dns_policy() {
+        use crate::core::sources::github::process::probe_github;
+        for scheme in ["socks5", "socks5h"] {
+            for git in [false, true] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let settings = ProxySettings {
+                    mode: ProxyMode::Custom,
+                    custom_url: Some(format!(
+                        "{scheme}://name:secret@{}",
+                        listener.local_addr().unwrap()
+                    )),
+                };
+                let server = thread::spawn(move || {
+                    let mut stream = accept(&listener);
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut greeting = [0; 2];
+                    stream.read_exact(&mut greeting).unwrap();
+                    assert_eq!(greeting[0], 5);
+                    let mut methods = vec![0; greeting[1] as usize];
+                    stream.read_exact(&mut methods).unwrap();
+                    assert!(methods.contains(&2));
+                    stream.write_all(&[5, 2]).unwrap();
+                    let mut auth = [0; 2];
+                    stream.read_exact(&mut auth).unwrap();
+                    assert_eq!(auth, [1, 4]);
+                    let mut username = [0; 4];
+                    stream.read_exact(&mut username).unwrap();
+                    assert_eq!(&username, b"name");
+                    let mut size = [0];
+                    stream.read_exact(&mut size).unwrap();
+                    let mut password = vec![0; size[0] as usize];
+                    stream.read_exact(&mut password).unwrap();
+                    assert_eq!(password, b"secret");
+                    stream.write_all(&[1, 0]).unwrap();
+                    let mut request = [0; 4];
+                    stream.read_exact(&mut request).unwrap();
+                    assert_eq!(&request[..3], &[5, 1, 0]);
+                    if scheme == "socks5h" {
+                        assert_eq!(request[3], 3);
+                    } else {
+                        assert!(matches!(request[3], 1 | 4));
+                    }
+                    stream.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+                });
+                let remote = if scheme == "socks5h" {
+                    "https://github.com/repo.git"
+                } else {
+                    "https://localhost/repo.git"
+                };
+                if git {
+                    assert!(probe_github(remote, &settings).is_err());
+                } else {
+                    assert!(
+                        build_client(&settings, Duration::from_secs(3))
+                            .unwrap()
+                            .get(remote)
+                            .send()
+                            .is_err()
+                    );
+                }
+                server.join().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn system_proxy_child_helper() {
+        let Ok(mode) = std::env::var("SKILLS_MANAGER_PROXY_TEST") else {
+            return;
+        };
+        let proxy = ProxySettings::default();
+        if mode == "bypass" {
+            assert!(
+                effective_proxy_url(&proxy, "https://github.com/repo.git")
+                    .unwrap()
+                    .is_none()
+            );
+            return;
+        }
+        let url = "https://github.com/repo.git";
+        assert!(
+            HttpClient::default()
+                .get_text(&proxy, url, Duration::from_secs(2), 16)
+                .is_err()
+        );
+        assert!(crate::core::sources::github::process::probe_github(url, &proxy).is_err());
+    }
+
+    #[test]
+    fn system_http_and_git_share_environment_and_bypass_rules() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_url = format!("http://name:secret@{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let mut stream = accept(&listener);
+                assert!(
+                    read_request(&mut stream).starts_with("CONNECT github.com:443 HTTP/1.1\r\n")
+                );
+                stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        for mode in ["proxy", "bypass"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "core::http::tests::system_proxy_child_helper",
+                    "--nocapture",
+                ])
+                .env("SKILLS_MANAGER_PROXY_TEST", mode)
+                .env("HTTPS_PROXY", &proxy_url)
+                .env("https_proxy", &proxy_url)
+                .env("ALL_PROXY", "http://wrong.invalid:1")
+                .env("all_proxy", "http://wrong.invalid:1")
+                .env(
+                    "NO_PROXY",
+                    if mode == "bypass" {
+                        ".github.com"
+                    } else {
+                        "example.internal"
+                    },
+                )
+                .env(
+                    "no_proxy",
+                    if mode == "bypass" {
+                        ".github.com"
+                    } else {
+                        "example.internal"
+                    },
+                )
+                .env_remove("REQUEST_METHOD")
+                .env("GIT_CONFIG_COUNT", "2")
+                .env("GIT_CONFIG_KEY_0", "http.proxy")
+                .env("GIT_CONFIG_VALUE_0", "http://wrong.invalid:2")
+                .env("GIT_CONFIG_KEY_1", "http.https://github.com/repo.git.proxy")
+                .env("GIT_CONFIG_VALUE_1", "http://wrong.invalid:3")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        server.join().unwrap();
     }
 }

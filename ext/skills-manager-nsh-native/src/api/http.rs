@@ -1,10 +1,13 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use nsh_core::prelude::*;
 
 use crate::api::native::{app_state, run_short_blocking};
-use crate::core::http;
 use crate::core::model::ConnectivityCheck;
+use crate::core::{connectivity, network};
+
+static CONNECTIVITY_REQUEST: AtomicU64 = AtomicU64::new(0);
 
 /// Network capabilities shared with the TSX layer.
 #[module]
@@ -32,10 +35,20 @@ impl HttpNative {
     }
 
     /// Probes the download sources through the configured proxy.
-    pub async fn test_connectivity() -> std::result::Result<Vec<ConnectivityCheck>, JsError> {
-        run_short_blocking(|| {
-            let proxy = app_state()?.store.settings()?.proxy;
-            http::test_connectivity(&proxy)
+    pub async fn test_connectivity(
+        all_mirrors: bool,
+    ) -> std::result::Result<Vec<ConnectivityCheck>, JsError> {
+        let request = CONNECTIVITY_REQUEST.fetch_add(1, Ordering::SeqCst) + 1;
+        run_short_blocking(move || {
+            let state = app_state()?;
+            let settings = state.store.settings()?.network();
+            let checks = connectivity::test_connectivity(&state.http, &settings, all_mirrors)?;
+            if CONNECTIVITY_REQUEST.load(Ordering::SeqCst) == request
+                && state.store.settings()?.network() == settings
+            {
+                network::record_probe_results(&settings, &checks);
+            }
+            Ok(checks)
         })
         .await
     }

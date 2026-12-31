@@ -1,12 +1,10 @@
-use std::ffi::OsString;
-
 use super::common::GitIdentity;
-use super::process::{GitOperation, run_git};
 use super::repository::resolve_skill_root;
+use super::routing;
 use super::snapshot::RepositorySnapshot;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{ProxySettings, SkillSource};
-use crate::core::network::{self, NetworkSettings};
+use crate::core::network::{GithubRoute, NetworkSettings};
 use crate::core::skill_path::safe_relative_path;
 use crate::core::sources::common::{DownloadObserver, DownloadProgress};
 
@@ -15,6 +13,7 @@ pub struct RemoteTarget {
     pub url: String,
     pub reference: String,
     pub revision: String,
+    pub(crate) route: GithubRoute,
 }
 
 pub fn resolve_target(
@@ -25,20 +24,11 @@ pub fn resolve_target(
 ) -> Result<RemoteTarget> {
     let requested = reference.unwrap_or("HEAD");
     let peeled_ref = format!("{requested}^{{}}");
-    let remote = network::github_remote_url(network, url);
-    let output = run_git(
-        [
-            "ls-remote",
-            "--symref",
-            "--",
-            remote.as_str(),
-            requested,
-            peeled_ref.as_str(),
-        ]
-        .map(OsString::from),
+    let route = GithubRoute::new(network, url, &observer.github_routes())?;
+    let output = routing::ls_remote(
+        &route,
         &network.proxy,
-        GitOperation::LsRemote,
-        Some("starting git"),
+        &[requested, peeled_ref.as_str()],
         observer,
     )?;
     let output = String::from_utf8(output.stdout)
@@ -64,10 +54,12 @@ pub fn resolve_target(
         AppError::new(ErrorCode::NotFound, "remote reference was not found")
             .with_details(serde_json::json!({"reason":"reference_not_found"}))
     })?;
+    super::snapshot::validate_revision(&revision)?;
     Ok(RemoteTarget {
         url: url.to_string(),
         reference: resolved,
         revision,
+        route,
     })
 }
 
@@ -87,15 +79,17 @@ pub fn skill_root(
         bytes_total: None,
         detail: Some("selecting skill".to_string()),
     })?;
-    resolve_skill_root(
-        &snapshot.checkout,
-        source
-            .marketplace_skill_id
-            .as_deref()
-            .ok_or_else(|| AppError::invalid_input("marketplace skill ID is required"))?,
-        proxy,
-        observer,
-    )
+    snapshot.with_route_retry(observer, || {
+        resolve_skill_root(
+            &snapshot.checkout,
+            source
+                .marketplace_skill_id
+                .as_deref()
+                .ok_or_else(|| AppError::invalid_input("marketplace skill ID is required"))?,
+            proxy,
+            observer,
+        )
+    })
 }
 
 /// Resolves a snapshot Skill's root and tree identity. When a previously verified

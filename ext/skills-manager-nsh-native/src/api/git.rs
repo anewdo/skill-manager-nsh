@@ -90,12 +90,13 @@ impl GitNative {
             .map_err(js_error)?;
         let state = app_state().map_err(js_error)?;
         let prepared = run_task(task_id, on_event, move |context| {
-            let proxy = state.store.settings()?.proxy;
+            let network = state.store.settings()?.network();
+            snapshot_core.refresh_network(&network, &context)?;
             prepare_roots(
                 &snapshot_core,
                 &roots,
                 &state.repo.staging_dir(),
-                &proxy,
+                &network.proxy,
                 &context,
             )
         })
@@ -147,6 +148,7 @@ impl GitNative {
         let state = app_state().map_err(js_error)?;
         run_task(task_id, on_event, move |context| {
             context.check_cancelled()?;
+            crate::core::sources::github::snapshot::validate_revision(&revision)?;
             let network = state.store.settings()?.network();
             let mut snapshot = CoreRepositorySnapshot::fetch(
                 &state.repo.staging_dir(),
@@ -174,12 +176,13 @@ impl GitNative {
         let state = app_state().map_err(js_error)?;
         run_task(task_id, on_event, move |context| {
             context.check_cancelled()?;
-            let proxy = state.store.settings()?.proxy;
+            let network = state.store.settings()?.network();
+            snapshot.refresh_network(&network, &context)?;
             let (root, identity) = updates::inspect_skill(
                 &snapshot,
                 &source,
                 known_root.as_deref(),
-                &proxy,
+                &network.proxy,
                 &context,
             )?;
             Ok(SnapshotSkill { root, identity })
@@ -198,12 +201,13 @@ impl GitNative {
         let state = app_state().map_err(js_error)?;
         run_task(task_id, on_event, move |context| {
             context.check_cancelled()?;
-            let proxy = state.store.settings()?.proxy;
+            let network = state.store.settings()?.network();
+            snapshot.refresh_network(&network, &context)?;
             let downloaded = download_into_staging(
                 &snapshot,
                 &root,
                 &state.repo.staging_dir(),
-                &proxy,
+                &network.proxy,
                 &context,
             )?;
             Ok(StagedSkill::from_downloaded(downloaded, None))

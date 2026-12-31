@@ -10,10 +10,10 @@ import type {
 /** The GitHub acceleration mirrors the settings offer. */
 export const GITHUB_MIRROR_URLS: readonly string[] = [
   "https://gh-proxy.com",
-  "https://ghfast.top",
+  "https://gh-proxy.org",
   "https://ghproxy.net",
-  "https://ghproxy.cc",
-  "https://hub.gitmirror.com",
+  "https://fastgit.cc",
+  "https://gh.monlor.com",
 ];
 
 export const DEFAULT_GITHUB_MIRROR_URL = GITHUB_MIRROR_URLS[0];
@@ -39,7 +39,7 @@ export function normalizeUpdateCheckInterval(value: number): UpdateCheckInterval
 
 /** Keeps the chosen option, falling back to the first one for unknown saved URLs. */
 export function normalizeMirrorUrl(url: string): string {
-  return GITHUB_MIRROR_URLS.includes(url) ? url : DEFAULT_GITHUB_MIRROR_URL;
+  return url === "auto" || GITHUB_MIRROR_URLS.includes(url) ? url : DEFAULT_GITHUB_MIRROR_URL;
 }
 
 /** Keeps the remembered project roots in order, trimmed and without duplicates. */
@@ -71,6 +71,9 @@ export function normalizeProxyUrl(raw: string): string {
     throw appError("INVALID_INPUT", "custom proxy URL is required");
   }
   const withScheme = trimmed.includes("://") ? trimmed : `http://${trimmed}`;
+  if (/[\s\x00-\x1f\x7f]/.test(trimmed) || trimmed.includes("?") || trimmed.includes("#")) {
+    throw appError("INVALID_INPUT", "custom proxy URL is invalid");
+  }
   let parsed: URL;
   try {
     parsed = new URL(withScheme);
@@ -78,10 +81,17 @@ export function normalizeProxyUrl(raw: string): string {
     throw appError("INVALID_INPUT", "custom proxy URL is invalid");
   }
   if (
-    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
-    parsed.hostname.length === 0
+    !["http:", "https:", "socks5:", "socks5h:"].includes(parsed.protocol) ||
+    parsed.hostname.length === 0 ||
+    (parsed.pathname !== "" && parsed.pathname !== "/") ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
   ) {
-    throw appError("INVALID_INPUT", "custom proxy must be an HTTP(S) URL with a host");
+    throw appError("INVALID_INPUT", "custom proxy must be an HTTP(S) or SOCKS5 URL with a host and no path, query or fragment");
+  }
+  if ((parsed.protocol === "socks5:" || parsed.protocol === "socks5h:") && parsed.port === "") {
+    parsed.port = "1080";
+    return parsed.toString();
   }
   return withScheme;
 }
@@ -156,6 +166,9 @@ function normalizeMirror(
   urlPatched: boolean,
 ): GithubMirrorSettings {
   const raw = mirror.url.trim().replace(/\/+$/, "");
+  if (raw === "auto") {
+    return { enabled: mirror.enabled, url: raw };
+  }
   const candidate = !urlPatched && !isKnownMirror(raw) ? DEFAULT_GITHUB_MIRROR_URL : raw;
   const canonical = GITHUB_MIRROR_URLS.find(
     (option) =>

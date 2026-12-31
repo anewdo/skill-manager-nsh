@@ -1,6 +1,7 @@
 pub mod agents;
 pub(crate) mod archive;
 pub mod central_repo;
+pub mod connectivity;
 pub mod content_identity;
 pub mod deploy;
 pub mod directory_scan;

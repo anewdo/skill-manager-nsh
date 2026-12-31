@@ -7,7 +7,7 @@ use crate::core::central_repo::CentralRepo;
 use crate::core::error::{AppError, Result};
 use crate::core::metadata::{SkillCandidate, SkillMetadata, relative_path};
 use crate::core::model::{SkillSource, SourceType};
-use crate::core::network::NetworkSettings;
+use crate::core::network::{GithubRoutes, NetworkSettings};
 use crate::core::operations::OperationContext;
 
 #[derive(Debug)]
@@ -39,11 +39,19 @@ pub struct DownloadProgress {
 /// Watches a running download: `check_cancelled` lets each transfer loop stop
 /// as soon as the user cancels, `report` publishes the transferred amount.
 pub trait DownloadObserver {
+    fn github_routes(&self) -> GithubRoutes {
+        GithubRoutes::default()
+    }
+
     fn check_cancelled(&self) -> Result<()>;
     fn report(&self, progress: DownloadProgress) -> Result<()>;
 }
 
 impl DownloadObserver for OperationContext {
+    fn github_routes(&self) -> GithubRoutes {
+        OperationContext::github_routes(self)
+    }
+
     fn check_cancelled(&self) -> Result<()> {
         OperationContext::check_cancelled(self)
     }

@@ -518,6 +518,8 @@ pub enum ConnectivityTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsObject)]
 pub struct ConnectivityCheck {
     pub target: ConnectivityTarget,
+    #[prop(nullable)]
+    pub mirror_url: Option<String>,
     pub ok: bool,
     pub latency_ms: u64,
     #[prop(nullable)]

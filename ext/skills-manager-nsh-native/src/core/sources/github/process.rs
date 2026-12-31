@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::http;
-use crate::core::model::{ProxyMode, ProxySettings};
-use crate::core::sources::common::{DownloadObserver, DownloadProgress};
+use crate::core::model::ProxySettings;
+use crate::core::sources::common::{DownloadObserver, DownloadProgress, SilentObserver};
 
 const MAX_GIT_STDERR_BYTES: usize = 8_000;
 const MAX_GIT_STDERR_LINE_BYTES: usize = 4_096;
@@ -19,6 +19,7 @@ const GIT_FETCH_LOW_SPEED_SECONDS: u64 = 20;
 pub(super) enum GitOperation {
     Local { retryable: bool },
     LsRemote,
+    Probe,
     Fetch,
 }
 
@@ -27,6 +28,7 @@ impl GitOperation {
         match self {
             Self::Local { .. } => None,
             Self::LsRemote => Some(Duration::from_secs(10)),
+            Self::Probe => Some(Duration::from_secs(5)),
             Self::Fetch => Some(Duration::from_secs(120)),
         }
     }
@@ -36,35 +38,99 @@ impl GitOperation {
     }
 }
 
-pub(super) fn git_command(proxy: &ProxySettings) -> Result<Command> {
+pub(super) fn git_command() -> Command {
     let mut command = Command::new("git");
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .env("LC_ALL", "C");
-    match proxy.mode {
-        ProxyMode::System => {}
-        ProxyMode::None => {
-            command.arg("-c").arg("http.proxy=");
-            for variable in [
-                "HTTP_PROXY",
-                "HTTPS_PROXY",
-                "ALL_PROXY",
-                "http_proxy",
-                "https_proxy",
-                "all_proxy",
-            ] {
-                command.env_remove(variable);
-            }
-            command.env("NO_PROXY", "*").env("no_proxy", "*");
-        }
-        ProxyMode::Custom => {
-            let proxy_url = http::custom_proxy_url(proxy)?
-                .expect("custom proxy mode requires a validated proxy URL");
-            command.arg("-c").arg(format!("http.proxy={proxy_url}"));
+    command
+}
+
+fn configure_proxy(
+    command: &mut Command,
+    proxy: &ProxySettings,
+    remote: &str,
+) -> Result<Option<String>> {
+    let effective = http::effective_proxy_url(proxy, remote)?;
+    for variable in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        command.env_remove(variable);
+    }
+    command.env(
+        "SKILLS_MANAGER_GIT_PROXY",
+        effective.as_deref().unwrap_or(""),
+    );
+    // 精确 URL 和 origin 覆盖 URL-scoped/global 配置；凭据仅经子进程环境传入。
+    for key in [
+        "http.proxy".to_string(),
+        format!("http.{remote}.proxy"),
+        "remote.origin.proxy".to_string(),
+    ] {
+        command.arg(format!("--config-env={key}=SKILLS_MANAGER_GIT_PROXY"));
+    }
+    Ok(effective)
+}
+
+fn remote_url(args: &[OsString]) -> Result<Option<String>> {
+    if let Some(remote) = args
+        .iter()
+        .filter_map(|arg| arg.to_str())
+        .find(|arg| arg.starts_with("https://") || arg.starts_with("http://"))
+    {
+        return Ok(Some(remote.to_string()));
+    }
+    let Some(pair) = args.windows(2).find(|pair| pair[0] == "-C") else {
+        return Ok(None);
+    };
+    // 快照由应用创建，origin URL 是未引用的单行值。
+    let path = std::path::Path::new(&pair[1]).join(".git/config");
+    let contents = std::fs::read_to_string(path)?;
+    let mut origin = false;
+    for line in contents.lines().map(str::trim) {
+        if line.starts_with('[') {
+            origin = line == "[remote \"origin\"]";
+        } else if origin
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "url"
+        {
+            return Ok(Some(value.trim().to_string()));
         }
     }
-    Ok(command)
+    Ok(None)
+}
+
+pub(crate) fn probe_github(remote: &str, proxy: &ProxySettings) -> Result<()> {
+    let output = run_git(
+        ["ls-remote", "--exit-code", "--", remote, "HEAD"].map(OsString::from),
+        proxy,
+        GitOperation::Probe,
+        None,
+        &SilentObserver,
+    )?;
+    let valid = std::str::from_utf8(&output.stdout)
+        .ok()
+        .is_some_and(|text| {
+            text.lines().any(|line| {
+                line.split_once('\t').is_some_and(|(oid, name)| {
+                    name == "HEAD"
+                        && matches!(oid.len(), 40 | 64)
+                        && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            })
+        });
+    if !valid {
+        return Err(git_error("Git HEAD reference is invalid", false));
+    }
+    Ok(())
 }
 
 /// Runs git and returns what it printed; a non-zero exit becomes an error.
@@ -135,7 +201,36 @@ fn run_git_inner(
             detail: Some(step.to_string()),
         })?;
     }
-    let mut command = git_command(proxy)?;
+    let args = args.into_iter().collect::<Vec<_>>();
+    let remote = if matches!(operation, GitOperation::Local { .. }) {
+        None
+    } else {
+        remote_url(&args)?
+    };
+    let mut command = git_command();
+    command.envs(envs.iter().copied());
+    let _anonymous_home = remote
+        .as_deref()
+        .map(|remote| super::anonymous::configure(&mut command, remote))
+        .transpose()?;
+    let effective_proxy = remote
+        .as_deref()
+        .map(|remote| configure_proxy(&mut command, proxy, remote))
+        .transpose()?
+        .flatten();
+    if !matches!(operation, GitOperation::Local { .. }) {
+        command
+            .env(
+                "GIT_HTTP_MAX_RETRIES",
+                if matches!(operation, GitOperation::Probe) {
+                    "0"
+                } else {
+                    "1"
+                },
+            )
+            .env("GIT_HTTP_RETRY_AFTER", "2")
+            .env("GIT_HTTP_MAX_RETRY_TIME", "3");
+    }
     if matches!(operation, GitOperation::Fetch) {
         // Git 按真实 HTTP 传输速度检测停滞，元数据请求无需进度回调。
         command.env("GIT_HTTP_LOW_SPEED_LIMIT", "1").env(
@@ -145,7 +240,6 @@ fn run_git_inner(
     }
     command
         .args(args)
-        .envs(envs.iter().copied())
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -176,14 +270,27 @@ fn run_git_inner(
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let detail: String = stderr.trim().chars().take(MAX_GIT_STDERR_BYTES).collect();
-    Err(git_error(
+    let mut error = git_error(
         if detail.is_empty() {
             format!("git exited with status {}", output.status)
         } else {
             format!("git failed: {detail}")
         },
         operation.retryable(),
-    ))
+    );
+    let failure = super::routing::classify(&error);
+    let details = error.details.as_mut().expect("Git errors have details");
+    details["routeFailure"] = match failure {
+        crate::core::network::RouteFailure::Temporary => "temporary",
+        crate::core::network::RouteFailure::Stop => "stop",
+        crate::core::network::RouteFailure::RateLimited(duration) => {
+            details["retry_after_seconds"] = duration.as_secs().into();
+            "rateLimited"
+        }
+    }
+    .into();
+    error.message = http::redact_proxy_credentials(&error.message, effective_proxy.as_deref());
+    Err(error)
 }
 
 /// Reads both pipes in worker threads while git runs. The loop forwards git's
@@ -437,9 +544,18 @@ fn terminate_tree(child: &mut Child) -> bool {
 pub(super) fn git_error(message: impl Into<String>, retryable: bool) -> AppError {
     let message = message.into();
     let lower = message.to_ascii_lowercase();
-    let reason = if lower.contains("operation too slow") || lower.contains("curl 28") {
+    let reason = if [
+        "operation too slow",
+        "curl 28",
+        "operation timed out",
+        "connection timed out",
+        "timeout was reached",
+    ]
+    .iter()
+    .any(|part| lower.contains(part))
+    {
         "timeout"
-    } else if lower.contains("429") || lower.contains("rate limit") {
+    } else if super::routing::http_status(&lower, 429) || lower.contains("rate limit") {
         "rate_limited"
     } else if lower.contains("repository not found")
         || lower.contains("does not appear to be a git repository")
@@ -447,8 +563,9 @@ pub(super) fn git_error(message: impl Into<String>, retryable: bool) -> AppError
         "repository_not_found"
     } else if lower.contains("authentication failed")
         || lower.contains("could not read username")
-        || lower.contains("403")
-        || lower.contains("401")
+        || [401, 403, 407]
+            .iter()
+            .any(|status| super::routing::http_status(&lower, *status))
     {
         "authentication_required"
     } else if lower.contains("couldn't find remote ref")
@@ -487,6 +604,64 @@ mod tests {
     use super::*;
     use crate::core::operations::cancelled_error;
     use crate::core::sources::common::SilentObserver;
+
+    #[test]
+    fn explicit_proxy_overrides_git_config_without_command_line_credentials() {
+        use crate::core::model::ProxyMode;
+        let remote = "https://github.com/example/repo.git";
+        for custom_url in [None, Some("socks5h://name:secret@127.0.0.1:1080")] {
+            let settings = ProxySettings {
+                mode: if custom_url.is_some() {
+                    ProxyMode::Custom
+                } else {
+                    ProxyMode::None
+                },
+                custom_url: custom_url.map(str::to_string),
+            };
+            let mut command = git_command();
+            command
+                .env("GIT_CONFIG_COUNT", "3")
+                .env("GIT_CONFIG_KEY_0", "http.proxy")
+                .env("GIT_CONFIG_VALUE_0", "http://wrong.invalid:1")
+                .env("GIT_CONFIG_KEY_1", format!("http.{remote}.proxy"))
+                .env("GIT_CONFIG_VALUE_1", "http://wrong.invalid:2")
+                .env("GIT_CONFIG_KEY_2", "core.pager")
+                .env("GIT_CONFIG_VALUE_2", "preserved");
+            configure_proxy(&mut command, &settings, remote).unwrap();
+            assert!(
+                command
+                    .get_args()
+                    .all(|arg| !arg.to_string_lossy().contains("secret"))
+            );
+            let output = command
+                .args(["config", "--get-urlmatch", "http.proxy", remote])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                custom_url.unwrap_or("")
+            );
+            let mut command = git_command();
+            command
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "core.pager")
+                .env("GIT_CONFIG_VALUE_0", "preserved");
+            configure_proxy(&mut command, &settings, remote).unwrap();
+            let output = command
+                .args(["config", "--get", "core.pager"])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                "preserved"
+            );
+        }
+    }
 
     fn test_child(mode: &str) -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
@@ -542,6 +717,7 @@ mod tests {
 
     #[test]
     fn only_remote_operations_have_total_time_limits() {
+        assert_eq!(GitOperation::Probe.timeout(), Some(Duration::from_secs(5)));
         assert_eq!(
             GitOperation::LsRemote.timeout(),
             Some(Duration::from_secs(10))

@@ -36,6 +36,7 @@ export function updateCheckIntervalHours(option: UpdateCheckIntervalOption): Upd
 
 /** The reason a target failed to connect, without exposing the raw backend text. */
 export function connectivityFailureText(t: Translate, error: string): string {
+  if (error === "TIMEOUT") return t("settings.proxy.test.timeout");
   const status = /^HTTP (\d+)$/.exec(error);
   if (status !== null) {
     return t("settings.proxy.test.httpStatus", { status: status[1] });

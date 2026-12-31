@@ -1,16 +1,18 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use tempfile::TempDir;
 
 use super::input::{self, RepositoryInput};
 use super::process::{GitOperation, run_git, run_git_with_env};
 use super::repository::{list_skill_candidates, read_candidate_metadata};
+use super::routing;
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::metadata::SkillMetadata;
 use crate::core::model::ProxySettings;
-use crate::core::network::{self, NetworkSettings};
+use crate::core::network::{GithubRoute, NetworkSettings};
 use crate::core::skill_path::safe_relative_path;
 use crate::core::sources::common::{DownloadObserver, DownloadProgress};
 
@@ -19,6 +21,8 @@ pub struct RepositorySnapshot {
     pub checkout: PathBuf,
     pub reference: String,
     pub revision: String,
+    route: Mutex<Option<GithubRoute>>,
+    remote: Mutex<String>,
 }
 
 pub type DiscoveredMetadata = Vec<(String, Option<SkillMetadata>)>;
@@ -31,6 +35,8 @@ impl RepositorySnapshot {
             _temp: temp,
             reference: String::new(),
             revision: String::new(),
+            route: Mutex::new(None),
+            remote: Mutex::new(String::new()),
         }
     }
 
@@ -90,22 +96,20 @@ impl RepositorySnapshot {
         network: &NetworkSettings,
         observer: &dyn DownloadObserver,
     ) -> Result<(Self, DiscoveredMetadata, Option<String>)> {
-        let remote_url = network::github_remote_url(network, url);
-        let remote = run_git(
-            ["ls-remote", "--symref", "--", remote_url.as_str()].map(OsString::from),
-            &network.proxy,
-            GitOperation::LsRemote,
-            None,
-            observer,
-        )?;
+        let route = GithubRoute::new(network, url, &observer.github_routes())?;
+        let remote = routing::ls_remote(&route, &network.proxy, &[], observer)?;
         let remote = String::from_utf8(remote.stdout)
             .map_err(|_| AppError::new(ErrorCode::Git, "Git refs are not UTF-8"))?;
         let mut default = String::new();
         let mut refs = Vec::new();
+        let mut revisions = std::collections::HashMap::new();
         for line in remote.lines() {
             let Some((value, name)) = line.split_once('\t') else {
                 continue;
             };
+            if !value.starts_with("ref: ") {
+                revisions.insert(name.to_string(), value.to_string());
+            }
             if name == "HEAD" {
                 if let Some(reference) = value.strip_prefix("ref: ") {
                     default = reference.to_string();
@@ -123,7 +127,16 @@ impl RepositorySnapshot {
             );
         }
         let (reference, root, single) = input::resolve(input, &refs, &default)?;
-        let snapshot = Self::fetch(staging, url, &reference, network, observer)?;
+        let revision = revisions
+            .get(&format!("{reference}^{{}}"))
+            .or_else(|| revisions.get(&reference))
+            .ok_or_else(|| {
+                AppError::new(ErrorCode::NotFound, "remote reference was not found")
+                    .with_details(serde_json::json!({"reason":"reference_not_found"}))
+            })?;
+        validate_revision(revision)?;
+        let mut snapshot = Self::fetch_with_route(staging, revision, network, route, observer)?;
+        snapshot.reference = reference.clone();
         // 来源以真实 HEAD 归一化，快照仍保留本次下载实际解析的引用。
         let source_reference = (reference != default).then_some(reference);
         let scope = if single {
@@ -176,8 +189,9 @@ impl RepositorySnapshot {
                 ));
             }
         }
-        let metadata =
-            read_candidate_metadata(&snapshot.checkout, &entries, &network.proxy, observer)?;
+        let metadata = snapshot.with_route_retry(observer, || {
+            read_candidate_metadata(&snapshot.checkout, &entries, &network.proxy, observer)
+        })?;
         let candidates = entries
             .into_iter()
             .zip(metadata)
@@ -193,6 +207,38 @@ impl RepositorySnapshot {
         network: &NetworkSettings,
         observer: &dyn DownloadObserver,
     ) -> Result<Self> {
+        if url.starts_with("https://github.com/") {
+            validate_revision(reference)?;
+        }
+        let route = GithubRoute::new(network, url, &observer.github_routes())?;
+        Self::fetch_with_route(staging, reference, network, route, observer)
+    }
+
+    pub(crate) fn fetch_target(
+        staging: &Path,
+        target: &super::updates::RemoteTarget,
+        network: &NetworkSettings,
+        observer: &dyn DownloadObserver,
+    ) -> Result<Self> {
+        validate_revision(&target.revision)?;
+        let mut snapshot = Self::fetch_with_route(
+            staging,
+            &target.revision,
+            network,
+            target.route.clone(),
+            observer,
+        )?;
+        snapshot.reference = target.reference.clone();
+        Ok(snapshot)
+    }
+
+    fn fetch_with_route(
+        staging: &Path,
+        reference: &str,
+        network: &NetworkSettings,
+        route: GithubRoute,
+        observer: &dyn DownloadObserver,
+    ) -> Result<Self> {
         let temp = tempfile::Builder::new()
             .prefix("github-snapshot-")
             .tempdir_in(staging)?;
@@ -204,15 +250,15 @@ impl RepositorySnapshot {
             None,
             observer,
         )?;
+        let remote = route.remote()?;
         let mut snapshot = Self {
             _temp: temp,
             checkout,
             reference: reference.to_string(),
             revision: String::new(),
+            route: Mutex::new(Some(route)),
+            remote: Mutex::new(remote.clone()),
         };
-        // The mirror is written into the remote, so the blob fetches performed
-        // while materializing reuse it.
-        let remote = network::github_remote_url(network, url);
         snapshot.git(
             &["remote", "add", "origin", &remote],
             &network.proxy,
@@ -228,20 +274,22 @@ impl RepositorySnapshot {
             &network.proxy,
             observer,
         )?;
-        snapshot.git_with_step(
-            &[
-                "fetch",
-                "--depth=1",
-                "--filter=blob:none",
-                "--no-tags",
-                "--progress",
-                "origin",
-                reference,
-            ],
-            &network.proxy,
-            Some("fetching repository"),
-            observer,
-        )?;
+        snapshot.with_route_retry(observer, || {
+            snapshot.git_with_step(
+                &[
+                    "fetch",
+                    "--depth=1",
+                    "--filter=blob:none",
+                    "--no-tags",
+                    "--progress",
+                    "origin",
+                    reference,
+                ],
+                &network.proxy,
+                Some("fetching repository"),
+                observer,
+            )
+        })?;
         report_step(observer, "reading skill metadata")?;
         snapshot.revision = snapshot
             .git(
@@ -381,14 +429,62 @@ impl RepositorySnapshot {
         proxy: &ProxySettings,
         observer: &dyn DownloadObserver,
     ) -> Result<()> {
-        super::repository::prefetch_missing_blobs(
-            &self.checkout,
-            oids,
-            proxy,
-            Some("downloading skill files"),
-            observer,
-        )?;
+        self.with_route_retry(observer, || {
+            super::repository::prefetch_missing_blobs(
+                &self.checkout,
+                oids,
+                proxy,
+                Some("downloading skill files"),
+                observer,
+            )
+        })?;
         report_step(observer, "validating skill files")?;
+        Ok(())
+    }
+
+    pub(super) fn with_route_retry<T>(
+        &self,
+        observer: &dyn DownloadObserver,
+        mut work: impl FnMut() -> Result<T>,
+    ) -> Result<T> {
+        let route = self.route.lock().map_err(AppError::internal)?.clone();
+        let Some(route) = route else {
+            return work();
+        };
+        route.run(
+            |remote| {
+                observer.check_cancelled()?;
+                let mut current = self.remote.lock().map_err(AppError::internal)?;
+                if *current != remote {
+                    self.git(
+                        &["remote", "set-url", "origin", remote],
+                        route.proxy(),
+                        observer,
+                    )?;
+                    *current = remote.to_string();
+                }
+                work()
+            },
+            routing::classify,
+        )
+    }
+
+    pub(crate) fn refresh_network(
+        &self,
+        network: &NetworkSettings,
+        observer: &dyn DownloadObserver,
+    ) -> Result<()> {
+        observer.check_cancelled()?;
+        let mut route = self.route.lock().map_err(AppError::internal)?;
+        if let Some(previous) = route.as_ref()
+            && previous.network() != network
+        {
+            *route = Some(GithubRoute::new(
+                network,
+                previous.source_url(),
+                &observer.github_routes(),
+            )?);
+        }
         Ok(())
     }
 
@@ -447,6 +543,16 @@ fn report_step(observer: &dyn DownloadObserver, step: &str) -> Result<()> {
         bytes_total: None,
         detail: Some(step.to_string()),
     })
+}
+
+pub(crate) fn validate_revision(revision: &str) -> Result<()> {
+    if matches!(revision.len(), 40 | 64) && revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(AppError::invalid_input(
+            "Git revision must be a full commit object ID",
+        ))
+    }
 }
 
 fn sparse_pattern(root: &str) -> String {
@@ -586,6 +692,72 @@ fn validate_blob_size_output(output: &[u8], expected_count: usize) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_snapshot_actions_apply_changed_network_settings_and_keep_unchanged_budget() {
+        let mut snapshot = RepositorySnapshot::for_test(tempfile::tempdir().unwrap());
+        snapshot.revision = "a".repeat(40);
+        let mut network = NetworkSettings {
+            proxy: ProxySettings {
+                mode: crate::core::model::ProxyMode::Custom,
+                custom_url: Some("http://127.0.0.1:45873".into()),
+            },
+            ..Default::default()
+        };
+        network.github_mirror.enabled = true;
+        network.github_mirror.url = "auto".into();
+        let route = GithubRoute::new(
+            &network,
+            "https://github.com/a/b.git",
+            &crate::core::network::GithubRoutes::default(),
+        )
+        .unwrap();
+        let _: Result<()> = route.run(
+            |_| Err(AppError::new(ErrorCode::Git, "connection reset")),
+            |_| crate::core::network::RouteFailure::Temporary,
+        );
+        *snapshot.route.lock().unwrap() = Some(route);
+        let observer = crate::core::sources::common::SilentObserver;
+        snapshot.refresh_network(&network, &observer).unwrap();
+        let preserved = snapshot.route.lock().unwrap().clone().unwrap();
+        let mut attempts = 0;
+        let _: Result<()> = preserved.run(
+            |_| {
+                attempts += 1;
+                Err(AppError::new(ErrorCode::Git, "connection reset"))
+            },
+            |_| crate::core::network::RouteFailure::Temporary,
+        );
+        assert_eq!(attempts, 1);
+        network.proxy = ProxySettings {
+            mode: crate::core::model::ProxyMode::None,
+            custom_url: None,
+        };
+        network.github_mirror.enabled = false;
+        snapshot.refresh_network(&network, &observer).unwrap();
+        let changed = snapshot.route.lock().unwrap().clone().unwrap();
+        assert_eq!(changed.remote().unwrap(), "https://github.com/a/b.git");
+        assert_eq!(changed.network(), &network);
+        assert_eq!(snapshot.revision, "a".repeat(40));
+    }
+
+    #[test]
+    fn fetch_revision_requires_a_full_hex_object_id() {
+        validate_revision(&"a".repeat(40)).unwrap();
+        validate_revision(&"B".repeat(64)).unwrap();
+        for revision in [
+            "HEAD",
+            "--upload-pack=other",
+            "abc",
+            &"z".repeat(40),
+            &format!("{}\n", "a".repeat(39)),
+        ] {
+            assert_eq!(
+                validate_revision(revision).unwrap_err().code,
+                ErrorCode::InvalidInput
+            );
+        }
+    }
 
     #[test]
     fn validate_tree_accepts_asset_heavy_skill_over_4096_files() {

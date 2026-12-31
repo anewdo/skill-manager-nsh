@@ -1,6 +1,8 @@
+mod anonymous;
 pub mod common;
 pub mod input;
-mod process;
+pub(crate) mod process;
 pub(crate) mod repository;
+mod routing;
 pub mod snapshot;
 pub mod updates;

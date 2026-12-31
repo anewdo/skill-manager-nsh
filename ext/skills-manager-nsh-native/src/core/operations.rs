@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use super::error::{AppError, ErrorCode, Result};
 use super::model::OperationProgress;
+use super::network::GithubRoutes;
 use super::tasks::CancellationToken;
 
 pub type OperationEventSink = Arc<dyn Fn(OperationEvent) + Send + Sync + 'static>;
@@ -28,11 +29,25 @@ pub enum OperationEvent {
 pub struct OperationContext {
     token: CancellationToken,
     sink: OperationEventSink,
+    routes: GithubRoutes,
 }
 
 impl OperationContext {
     pub fn new(token: CancellationToken, sink: OperationEventSink) -> Self {
-        Self { token, sink }
+        Self {
+            token,
+            sink,
+            routes: GithubRoutes::default(),
+        }
+    }
+
+    pub(crate) fn with_routes(mut self, routes: GithubRoutes) -> Self {
+        self.routes = routes;
+        self
+    }
+
+    pub(crate) fn github_routes(&self) -> GithubRoutes {
+        self.routes.clone()
     }
 
     pub fn check_cancelled(&self) -> Result<()> {
@@ -68,6 +83,7 @@ impl OperationContext {
                 }
             }),
         )
+        .with_routes(self.routes.clone())
     }
 
     fn emit(&self, event: OperationEvent) {

@@ -3,14 +3,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use super::error::{AppError, ErrorCode, Result};
+use super::network::GithubRoutes;
 
-static TASKS: OnceLock<Mutex<HashMap<String, CancellationToken>>> = OnceLock::new();
+struct TaskState {
+    token: CancellationToken,
+    routes: GithubRoutes,
+}
 
-fn tasks() -> &'static Mutex<HashMap<String, CancellationToken>> {
+static TASKS: OnceLock<Mutex<HashMap<String, TaskState>>> = OnceLock::new();
+
+fn tasks() -> &'static Mutex<HashMap<String, TaskState>> {
     TASKS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn lock() -> MutexGuard<'static, HashMap<String, CancellationToken>> {
+fn lock() -> MutexGuard<'static, HashMap<String, TaskState>> {
     tasks()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -50,7 +56,13 @@ pub fn register(id: &str) -> Result<()> {
             "operation id is already in use",
         ));
     }
-    tasks.insert(id.to_owned(), CancellationToken::new());
+    tasks.insert(
+        id.to_owned(),
+        TaskState {
+            token: CancellationToken::new(),
+            routes: GithubRoutes::default(),
+        },
+    );
     Ok(())
 }
 
@@ -61,9 +73,14 @@ pub fn unregister(id: &str) {
 
 /// Returns the shared cancellation token for a running operation task.
 pub fn token(id: &str) -> Result<CancellationToken> {
+    state(id).map(|(token, _)| token)
+}
+
+/// 取得同一任务注册项的取消令牌和线路状态。
+pub(crate) fn state(id: &str) -> Result<(CancellationToken, GithubRoutes)> {
     lock()
         .get(id)
-        .cloned()
+        .map(|task| (task.token.clone(), task.routes.clone()))
         .ok_or_else(|| AppError::new(ErrorCode::NotFound, "operation was not found"))
 }
 
@@ -75,8 +92,8 @@ pub fn cancel(id: &str) -> Result<()> {
 
 /// Cancels every active operation task, for application shutdown.
 pub fn cancel_all() {
-    for token in lock().values() {
-        token.cancel();
+    for task in lock().values() {
+        task.token.cancel();
     }
 }
 

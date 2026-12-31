@@ -72,7 +72,9 @@ fn preview_snapshot(
         .oid
         .ok_or_else(|| AppError::unsafe_path("SKILL.md must be a regular file"))?;
     let oids = [oid];
-    prefetch_missing_blobs(&snapshot.checkout, &oids, proxy, None, observer)?;
+    snapshot.with_route_retry(observer, || {
+        prefetch_missing_blobs(&snapshot.checkout, &oids, proxy, None, observer)
+    })?;
     let sizes = read_objects(&snapshot.checkout, &oids, "--batch-check", proxy, observer)?;
     let size = std::str::from_utf8(&sizes)
         .ok()
@@ -153,14 +155,8 @@ fn fetch_source_snapshot(
         .as_deref()
         .ok_or_else(|| AppError::invalid_input("GitHub source URL is required"))?;
     let target = super::updates::resolve_target(url, source.git_ref.as_deref(), network, observer)?;
-    let mut snapshot = super::snapshot::RepositorySnapshot::fetch(
-        staging_dir,
-        url,
-        &target.revision,
-        network,
-        observer,
-    )?;
-    snapshot.reference = target.reference;
+    let snapshot =
+        super::snapshot::RepositorySnapshot::fetch_target(staging_dir, &target, network, observer)?;
     Ok(snapshot)
 }
 

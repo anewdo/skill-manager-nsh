@@ -82,13 +82,13 @@ fn spawn_task_worker<T: Send + 'static>(
     work: impl FnOnce(OperationContext) -> Result<T> + Send + 'static,
 ) -> Result<WorkerChannel<T>> {
     capture_app_dirs()?;
-    let token = tasks::token(&task_id)?;
+    let (token, routes) = tasks::state(&task_id)?;
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<WorkerMessage<T>>();
     let sink_sender = sender.clone();
     let sink: OperationEventSink = Arc::new(move |event| {
         let _ = sink_sender.send(WorkerMessage::Event(event));
     });
-    let context = OperationContext::new(token, sink);
+    let context = OperationContext::new(token, sink).with_routes(routes);
     // Dispatched onto nsh's tokio blocking pool; completion and events travel
     // through the channel so no thread handle needs to be joined.
     drop(blocking(move || {
