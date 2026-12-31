@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::core::central_repo::{CentralRepo, resolve_within};
 use crate::core::error::{AppError, ErrorCode, Result};
 use crate::core::model::{InstalledSkill, OperationProgress};
 
@@ -96,4 +97,34 @@ pub(super) fn local_modified_error(skill: &InstalledSkill, message: &str) -> App
         "skillId": skill.id,
         "displayName": skill.display_name,
     }))
+}
+
+pub(super) fn rollback_error(backup: &Path, error: &AppError, rollback: &AppError) -> AppError {
+    AppError::internal(format!(
+        "library operation failed ({error}); restoring the original files failed ({rollback}); original files remain at {}",
+        backup.display()
+    ))
+    .with_details(serde_json::json!({
+        "reason": "library_rollback_failed",
+        "backupPath": backup.to_string_lossy(),
+    }))
+}
+
+pub(super) fn backup_original_files(
+    repo: &CentralRepo,
+    source: &Path,
+    name: &str,
+) -> Result<PathBuf> {
+    let relative = format!("recovery/{name}");
+    let backup = resolve_within(repo.root(), &relative)?;
+    fs::create_dir_all(backup.parent().unwrap())?;
+    ensure_target_missing(&backup, &relative)?;
+    fs::rename(source, &backup)?;
+    Ok(backup)
+}
+
+pub(super) fn restore_original_files(backup: &Path, target: &Path, error: &AppError) -> Result<()> {
+    ensure_target_missing(target, &target.to_string_lossy())
+        .and_then(|()| fs::rename(backup, target).map_err(AppError::from))
+        .map_err(|rollback| rollback_error(backup, error, &rollback))
 }

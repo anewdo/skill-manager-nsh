@@ -850,6 +850,18 @@ fn adding_a_copy_saves_the_baseline_and_refuses_to_remove_a_changed_copy() {
     let error = deploy(&env, "one", false).unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
     assert_eq!(error.details.as_ref().unwrap()["reason"], "copy_modified");
+    let target = env.store.target_for_root(&env.root).unwrap().unwrap();
+    let error = service::set_on_target(
+        &env.store,
+        &env.repo,
+        &target,
+        "one",
+        false,
+        None,
+        &operations::test_context(false),
+    )
+    .unwrap_err();
+    assert_eq!(error.details.as_ref().unwrap()["reason"], "copy_modified");
     assert!(deployed.join("SKILL.md").is_file());
     assert!(deployment_record(&env, "one").is_some());
 
@@ -862,6 +874,45 @@ fn adding_a_copy_saves_the_baseline_and_refuses_to_remove_a_changed_copy() {
     assert!(outcome.changed);
     assert!(fs::symlink_metadata(&deployed).is_err());
     assert!(deployment_record(&env, "one").is_none());
+}
+
+#[test]
+fn copy_refresh_reports_the_preserved_backup_when_rollback_fails() {
+    let env = env(DeployMode::Copy);
+    let skill = add_skill(&env, "one", "demo");
+    let source = env.repo.skill_path("demo").unwrap();
+    fs::write(source.join("script.py"), b"initial").unwrap();
+    deploy(&env, "one", true).unwrap();
+    let initial = deployment_record(&env, "one").unwrap();
+    fs::write(source.join("script.py"), b"updated").unwrap();
+    env.store.execute_batch_for_test("CREATE TRIGGER refuse_copy BEFORE UPDATE ON deployments BEGIN SELECT RAISE(ABORT, 'refused'); END;").unwrap();
+    super::testing::inject_tree_remove_failure();
+
+    let failures = service::refresh_copies(
+        &env.store,
+        &env.repo,
+        &skill,
+        &operations::test_context(false),
+    )
+    .unwrap();
+
+    assert_eq!(failures.len(), 1);
+    let pending = env.store.pending_deployments().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].recovery_failed);
+    assert_eq!(
+        pending[0].backup_path.as_deref(),
+        Some(failures[0].path.as_str())
+    );
+    assert_eq!(
+        fs::read(Path::new(&failures[0].path).join("script.py")).unwrap(),
+        b"initial"
+    );
+    assert_eq!(
+        fs::read(env.root.join("demo/script.py")).unwrap(),
+        b"updated"
+    );
+    assert_eq!(deployment_record(&env, "one").unwrap(), initial);
 }
 
 #[test]
@@ -1386,8 +1437,13 @@ fn a_changed_copy_refuses_deleting_its_skill() {
     let env = env(DeployMode::Copy);
     add_skill(&env, "one", "demo");
     deploy(&env, "one", true).unwrap();
+    deploy_global_for(&env, "codex", "one", true, None).unwrap();
+    let records = env.store.deployment_records_for_skill("one").unwrap();
+    assert_eq!(records.len(), 2);
+    let last = records.last().unwrap();
+    let changed_copy = Path::new(&last.target_root).join(&last.dir_name);
     fs::write(
-        env.root.join("demo").join("SKILL.md"),
+        changed_copy.join("SKILL.md"),
         "---\nname: demo\ndescription: Demo\n---\nedited\n",
     )
     .unwrap();
@@ -1398,8 +1454,24 @@ fn a_changed_copy_refuses_deleting_its_skill() {
             .unwrap_err();
 
     assert_eq!(error.details.as_ref().unwrap()["reason"], "copy_modified");
-    assert!(env.root.join("demo").join("SKILL.md").is_file());
-    assert!(deployment_record(&env, "one").is_some());
+    assert_eq!(
+        env.store.deployment_records_for_skill("one").unwrap(),
+        records
+    );
+    for record in &records {
+        assert!(
+            Path::new(&record.target_root)
+                .join(&record.dir_name)
+                .join("SKILL.md")
+                .is_file()
+        );
+    }
+    assert!(
+        fs::read_to_string(changed_copy.join("SKILL.md"))
+            .unwrap()
+            .contains("edited")
+    );
+    assert!(env.store.pending_deployments().unwrap().is_empty());
     assert!(env.store.skill("one").unwrap().is_some());
     assert!(
         env.repo

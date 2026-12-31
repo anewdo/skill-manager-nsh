@@ -5,8 +5,8 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::common::{
-    deployed_error, ensure_target_missing, last_component, local_modified_error, progress,
-    skill_not_found,
+    backup_original_files, deployed_error, ensure_target_missing, last_component,
+    local_modified_error, progress, restore_original_files, skill_not_found,
 };
 use super::inspect::inspect_local;
 use crate::core::central_repo::CentralRepo;
@@ -120,23 +120,28 @@ pub fn delete_skill(
         return Ok(item);
     }
 
-    let staging_relpath = format!("delete-{}", Uuid::new_v4());
-    let staging_path = repo.staging_path(&staging_relpath)?;
-    ensure_target_missing(&staging_path, &staging_relpath)?;
-    fs::rename(&inspection.path, &staging_path)?;
+    let name = format!("delete-{}", Uuid::new_v4());
+    let backup = backup_original_files(repo, &inspection.path, &name)?;
 
     if let Err(error) = store.delete_skill_record(id) {
-        if let Err(rollback) = fs::rename(&staging_path, &inspection.path) {
-            return Err(AppError::internal(format!(
-                "database delete failed ({error}); restoring the skill directory also failed ({rollback}); files remain at {}",
-                staging_path.display()
-            )));
-        }
+        restore_original_files(&backup, &inspection.path, &error)?;
         return Err(error);
     }
     context.library_changed();
 
-    cleanup_deleted_skill_dir(&staging_path, &mut item);
+    match repo.staging_path(&name).and_then(|staging_path| {
+        ensure_target_missing(&staging_path, &name)?;
+        fs::rename(&backup, &staging_path)?;
+        Ok(staging_path)
+    }) {
+        Ok(staging_path) => cleanup_deleted_skill_dir(&staging_path, &mut item),
+        Err(error) => {
+            item.cleanup_warning = Some(format!(
+                "skill was removed from the library, but leftover files at {} could not be staged for cleanup: {error}",
+                backup.display()
+            ));
+        }
+    }
     Ok(item)
 }
 

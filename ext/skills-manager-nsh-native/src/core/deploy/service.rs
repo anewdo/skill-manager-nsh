@@ -480,7 +480,8 @@ fn remove(
     };
 
     let source = repo.skill_path(&skill.root_relpath).ok();
-    remove_record(store, agent_key, &record, source.as_deref(), context)
+    let state = ensure_removable(&record, agent_key, source.as_deref())?;
+    remove_record(store, agent_key, &record, state, context)
 }
 
 /// Retracts every deployment of a Skill before the library removes it.
@@ -509,20 +510,22 @@ pub fn retract_skill(
         entries.push((agent_key, record));
     }
     for (agent_key, record) in &entries {
-        remove_record(store, agent_key, record, source.as_deref(), context)?;
+        let final_path = Path::new(&record.target_root).join(&record.dir_name);
+        let state = authorize::classify(&final_path, source.as_deref());
+        remove_record(store, agent_key, record, state, context)?;
     }
     Ok(())
 }
 
+/// 撤回已在同一写锁内通过 ensure_removable 检查的部署。
 fn remove_record(
     store: &Store,
     agent_key: &str,
     record: &DeploymentRecord,
-    source: Option<&Path>,
+    state: EntryState,
     context: &OperationContext,
 ) -> Result<DeploymentOutcome> {
     let final_path = Path::new(&record.target_root).join(&record.dir_name);
-    let state = authorize::classify(&final_path, source);
 
     match (record.mode, &state) {
         (_, EntryState::Missing) => {
@@ -549,7 +552,7 @@ fn remove_record(
             )
         }
         (DeployMode::Copy, EntryState::RealDirectory) => {
-            remove_copy(store, agent_key, record, &final_path, context)
+            remove_record_files(store, agent_key, record, &final_path, false, context)
         }
         (_, state) => Err(record_mismatch(
             &final_path,
@@ -599,7 +602,7 @@ fn ensure_removable(
     record: &DeploymentRecord,
     agent_key: &str,
     source: Option<&Path>,
-) -> Result<()> {
+) -> Result<EntryState> {
     let final_path = Path::new(&record.target_root).join(&record.dir_name);
     let state = authorize::classify(&final_path, source);
     match (record.mode, &state) {
@@ -646,54 +649,8 @@ fn ensure_removable(
             &record.mode,
             state,
         )),
-    }
-}
-
-fn remove_copy(
-    store: &Store,
-    agent_key: &str,
-    record: &DeploymentRecord,
-    final_path: &Path,
-    context: &OperationContext,
-) -> Result<DeploymentOutcome> {
-    let Some(expected) = record.deployed_hash.as_deref() else {
-        return Err(refusal(
-            "baseline_missing",
-            Some(final_path),
-            agent_key,
-            &record.skill_id,
-            DeployMode::Copy,
-            Some(DeployMode::Copy),
-            "the copy has no baseline to check it against",
-        ));
-    };
-    match baseline::matches(final_path, expected) {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(refusal(
-                "copy_modified",
-                Some(final_path),
-                agent_key,
-                &record.skill_id,
-                DeployMode::Copy,
-                Some(DeployMode::Copy),
-                "the copy was changed; it is kept",
-            ));
-        }
-        Err(error) => {
-            return Err(refusal(
-                "unreadable",
-                Some(final_path),
-                agent_key,
-                &record.skill_id,
-                DeployMode::Copy,
-                Some(DeployMode::Copy),
-                format!("the copy could not be checked: {error}"),
-            ));
-        }
-    }
-
-    remove_record_files(store, agent_key, record, final_path, false, context)
+    }?;
+    Ok(state)
 }
 
 pub(crate) fn remove_record_files(
@@ -826,11 +783,8 @@ pub fn ensure_copies_unmodified(store: &Store, skill_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Replaces every deployed copy of a Skill with the library's current files.
-///
-/// A copy was authorized by `ensure_copies_unmodified` earlier in the same
-/// local commit; it is checked again before it is replaced. One that cannot be
-/// refreshed is reported and left as it was.
+/// Refreshes copies authorized by `ensure_copies_unmodified` under the same write lock.
+/// Reports failures per target so the remaining copies can still be updated.
 pub fn refresh_copies(
     store: &Store,
     repo: &CentralRepo,
@@ -872,7 +826,13 @@ fn refresh_copy(
     let final_path = Path::new(&record.target_root).join(&record.dir_name);
     match fs::symlink_metadata(&final_path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Ok(_) => {}
+        Ok(metadata) if metadata.is_dir() && !crate::core::agents::common::is_link(&metadata) => {}
+        Ok(_) => {
+            return Err(sync_failure(
+                &final_path,
+                "the deployment path is not a real directory".to_owned(),
+            ));
+        }
         Err(error) => {
             return Err(sync_failure(
                 &final_path,
@@ -885,28 +845,6 @@ fn refresh_copy(
     if record.deployed_version_hash.as_deref() == Some(source_version) {
         return Ok(false);
     }
-    let Some(expected) = record.deployed_hash.as_deref() else {
-        return Err(sync_failure(
-            &final_path,
-            "the copy has no baseline to check it against".to_owned(),
-        ));
-    };
-    match baseline::matches(&final_path, expected) {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(sync_failure(
-                &final_path,
-                "the copy was changed after it was deployed; it is kept".to_owned(),
-            ));
-        }
-        Err(error) => {
-            return Err(sync_failure(
-                &final_path,
-                format!("checking it failed: {error}"),
-            ));
-        }
-    }
-
     let staging = tempfile::Builder::new()
         .prefix(STAGING_PREFIX)
         .tempdir_in(final_path.parent().ok_or_else(|| {
@@ -968,7 +906,7 @@ fn refresh_copy(
             &format!("placing the new copy failed ({error}); restoring the old copy also failed"),
             vec![backup_path.clone(), final_path.clone()],
         );
-        return Err(sync_failure(&final_path, error.message));
+        return Err(sync_failure(&backup_path, error.message));
     }
 
     let updated = DeploymentRecord {
@@ -977,22 +915,24 @@ fn refresh_copy(
         ..record.clone()
     };
     if let Err(error) = store.commit_deployment_add(&updated, &pending.id) {
-        let removed = copy::remove_tree(&final_path);
-        let restored = copy::restore_backup(&backup_path, &final_path);
-        if removed.is_ok() && restored.is_ok() {
-            let _ = store.delete_pending(&pending.id);
-            return Err(sync_failure(
-                &final_path,
-                format!("recording the new copy failed: {error}"),
-            ));
+        if let Err(rollback) = copy::remove_tree(&final_path)
+            .and_then(|()| copy::restore_backup(&backup_path, &final_path))
+        {
+            let error = keep_site(
+                store,
+                &pending,
+                &format!(
+                    "recording the new copy failed ({error}); rolling back the new copy also failed ({rollback})"
+                ),
+                vec![backup_path.clone(), final_path.clone()],
+            );
+            return Err(sync_failure(&backup_path, error.message));
         }
-        let error = keep_site(
-            store,
-            &pending,
-            &format!("recording the new copy failed ({error}); restoring the old copy also failed"),
-            vec![backup_path.clone(), final_path.clone()],
-        );
-        return Err(sync_failure(&final_path, error.message));
+        let _ = store.delete_pending(&pending.id);
+        return Err(sync_failure(
+            &final_path,
+            format!("recording the new copy failed: {error}"),
+        ));
     }
 
     if let Err(error) = copy::remove_tree(&backup_path) {

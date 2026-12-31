@@ -356,5 +356,5 @@ export const en: Record<MessageKey, string> = {
   "error.cancelled": "Cancelled",
   "error.unsupported": "Not supported yet",
   "error.internal": "Internal error; retry",
-  "error.library_rollback_failed": "Replacement failed and the original files could not be restored. The original backup is kept at: {path}. Restore it manually.",
+  "error.library_rollback_failed": "The operation failed and the original files could not be restored automatically. Restore them manually from {path}.",
 };

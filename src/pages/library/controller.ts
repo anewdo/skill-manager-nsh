@@ -1,7 +1,7 @@
 import { LibraryNative } from "skills-manager-nsh-native";
 import { computed, resource, signal } from "nsh";
 import { agentKeysForSkills } from "../../lib/deploy";
-import { toAppError } from "../../lib/errors";
+import { libraryRecoveryPath, toAppError } from "../../lib/errors";
 import { deleteSkills, loadSkillDetail } from "../../lib/library";
 import { pendingOperations } from "../../lib/queue";
 import { applyUpdate, checkUpdates } from "../../lib/update";
@@ -447,6 +447,11 @@ export function createLibraryController(store: AppStore) {
       failures.length > 0 ? "warning" : result.cancelled ? "info" : "success",
       result.cancelled ? `${summary} · ${text("common.cancelled")}` : summary,
     );
+    for (const failure of failures) {
+      if (libraryRecoveryPath(failure.error) !== null) {
+        store.notify("warning", store.errorText(failure.error));
+      }
+    }
     const cleanupDetails = result.deleted
       .map((item) => item.cleanupWarning)
       .filter((warning): warning is string => warning != null && warning.length > 0);

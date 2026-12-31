@@ -101,9 +101,9 @@ const invalidSkillReasonKeys: Record<string, MessageKey> = {
 
 export function describeError(error: AppError, t: Translate, context?: string): string {
   logError(error, context);
-  const recovery = error.details as { reason?: string; backupPath?: string } | undefined;
-  if (recovery?.reason === "library_rollback_failed" && typeof recovery.backupPath === "string") {
-    return t("error.library_rollback_failed", { path: recovery.backupPath });
+  const recoveryPath = libraryRecoveryPath(error);
+  if (recoveryPath !== null) {
+    return t("error.library_rollback_failed", { path: recoveryPath });
   }
   if (
     error.code === "NOT_FOUND" &&
@@ -131,6 +131,13 @@ export function describeError(error: AppError, t: Translate, context?: string): 
   }
   const key = `error.${error.code.toLowerCase()}` as MessageKey;
   return t(key);
+}
+
+export function libraryRecoveryPath(error: AppError): string | null {
+  const details = error.details as { reason?: string; backupPath?: string } | undefined;
+  return details?.reason === "library_rollback_failed" && typeof details.backupPath === "string"
+    ? details.backupPath
+    : null;
 }
 
 /** The Installed Skill a lineage conflict points at, when the backend named one. */

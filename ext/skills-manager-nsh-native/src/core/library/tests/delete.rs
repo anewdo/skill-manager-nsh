@@ -183,6 +183,59 @@ fn delete_restores_the_directory_when_the_database_delete_fails() {
 }
 
 #[test]
+fn delete_keeps_original_files_outside_staging_when_restoring_is_blocked() {
+    let (_temp, repo, store) = setup();
+    let before = add_existing(
+        &repo,
+        &store,
+        "one",
+        source("owner/repo"),
+        "demo",
+        "original content",
+    );
+    let original = skill_path(&repo, "demo");
+    let blocker = rusqlite::Connection::open(repo.database_path()).unwrap();
+    blocker
+        .execute_batch(
+            "CREATE TRIGGER reject_delete BEFORE DELETE ON skills
+         BEGIN SELECT RAISE(ABORT, 'forced delete failure'); END;
+         BEGIN IMMEDIATE;",
+        )
+        .unwrap();
+    let error = std::thread::scope(|scope| {
+        let deletion = scope.spawn(|| run_delete(&repo, &store, "one", false));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while original.exists() {
+            assert!(
+                !deletion.is_finished(),
+                "deletion ended before moving the original files"
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "moving the original files timed out"
+            );
+            std::thread::yield_now();
+        }
+        fs::create_dir(&original).unwrap();
+        blocker.execute_batch("ROLLBACK;").unwrap();
+        deletion.join().unwrap().unwrap_err()
+    });
+
+    let details = error.details.unwrap();
+    assert_eq!(details["reason"], "library_rollback_failed");
+    let backup = std::path::Path::new(details["backupPath"].as_str().unwrap());
+    assert!(backup.starts_with(repo.root().join("recovery")));
+    repo.sweep_staging_orphans().unwrap();
+    assert!(
+        fs::read_to_string(backup.join("SKILL.md"))
+            .unwrap()
+            .contains("original content")
+    );
+    assert_eq!(stored(&store, "one"), before);
+    assert_eq!(fs::read_dir(&original).unwrap().count(), 0);
+}
+
+#[test]
 fn delete_of_missing_files_protects_deployed_copies_and_releases_presets() {
     let (temp, repo, store) = setup();
     add_existing(

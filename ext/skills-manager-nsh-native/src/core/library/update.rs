@@ -36,9 +36,6 @@ pub(crate) fn validate_update(
     context.check_cancelled()?;
     let skill = store.skill(id)?.ok_or_else(skill_not_found)?;
     let source = remote_source(&skill)?;
-    // A deployed copy is refreshed after the swap; one someone changed refuses
-    // the update before anything is touched.
-    ensure_copies_unmodified(store, id)?;
     let initial = inspect_local(repo, &skill)?;
     if initial.state == LocalState::Missing {
         return Err(missing_library_error(&skill));

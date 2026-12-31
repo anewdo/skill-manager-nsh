@@ -354,7 +354,7 @@ export const zhCN = {
   "error.cancelled": "已取消",
   "error.unsupported": "暂不支持此操作",
   "error.internal": "内部错误，请重试",
-  "error.library_rollback_failed": "替换失败，原文件恢复失败。原文件备份保留在：{path}，请手动恢复。",
+  "error.library_rollback_failed": "操作失败，无法自动恢复原文件。请从 {path} 手动恢复。",
 };
 
 export type MessageKey = keyof typeof zhCN;

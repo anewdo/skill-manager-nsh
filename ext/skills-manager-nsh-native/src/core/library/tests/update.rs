@@ -643,6 +643,7 @@ fn commit_update_returns_committed_skill_with_copy_failures() {
     drop(item);
 
     assert_eq!(outcome.copy_failures.len(), 1);
+    assert_eq!(fs::read(&copy).unwrap(), b"not a directory");
     assert_eq!(outcome.skill.local_state, LocalState::Clean);
     assert!(read_skill_md(&repo, "demo").contains("updated"));
     assert_eq!(stored(&store, "one"), outcome.skill);

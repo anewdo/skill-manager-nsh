@@ -1,6 +1,7 @@
 import { computed, signal } from "nsh";
 import { expect, test } from "nsh/test";
 import { translate } from "../../i18n";
+import { appError, describeError } from "../../lib/errors";
 import { createOperationQueue, pendingOperations, updatingSkillIds, type OperationQueue, type StartOperationInput } from "../../lib/queue";
 import type { InstalledSkill } from "../../lib/types";
 import type { AppStore } from "../../store";
@@ -126,4 +127,22 @@ test("checks cancelled before starting have no success feedback while completed 
   complete.controller.checkAll();
   await complete.finished;
   expect(complete.notices).toEqual([{ tone: "success", message: "全部已是最新" }]);
+});
+
+test("partial deletion reports the preserved original backup path", async () => {
+  const path = "C:/应用数据/recovery/delete-one";
+  const error = appError("INTERNAL", "rollback failed", {
+    details: { reason: "library_rollback_failed", backupPath: path },
+  });
+  const deleting = setup(async () => ({
+    deleted: [{ id: "one" }], failed: [{ id: "two", error }], cancelled: false,
+  }));
+  deleting.store.errorText = (failure) => describeError(failure, deleting.store.text);
+  deleting.controller.requestDelete(["one", "two"]);
+  deleting.controller.confirmDelete();
+  await deleting.finished;
+  expect(deleting.notices).toEqual([
+    { tone: "warning", message: "已删除 1 个，1 个失败" },
+    { tone: "warning", message: deleting.store.text("error.library_rollback_failed", { path }) },
+  ]);
 });
