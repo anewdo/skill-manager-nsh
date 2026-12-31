@@ -1,10 +1,12 @@
-import { Image, token, View } from "nsh";
+import { View } from "nsh";
 import { Icon } from "../../../components/icon";
 import { Button, Card, Label } from "../../../components/ui";
 import type { MessageKey } from "../../../i18n";
 import { formatCount } from "../../../lib/format";
 import type { InstallStatus, MarketplaceSkill } from "../../../lib/types";
 import type { TextFn } from "../../../store";
+import type { MarketAvatars } from "../avatars";
+import { MarketAvatar } from "./MarketAvatar";
 
 const statusKeys: Record<InstallStatus, MessageKey> = {
   available: "marketplace.card.install",
@@ -36,25 +38,13 @@ export function InstallButton(props: InstallButtonProps) {
   );
 }
 
-/** The circular box the owner avatar and its placeholder share. */
-const avatarShape = {
-  width: 36,
-  height: 36,
-  borderRadius: 18,
-  backgroundColor: token("muted"),
-  borderWidth: 1,
-  borderColor: token("border"),
-};
-
 export interface MarketCardProps {
   entry: MarketplaceSkill;
   status: InstallStatus;
   /** Whether the entry has an owner, so the card always holds the avatar's place. */
-  hasAvatar: boolean;
-  /** The owner's GitHub avatar, null once its image failed: a placeholder takes its place. */
-  avatarUrl: string | null;
+  avatarOwner: string | null;
+  avatars: MarketAvatars;
   text: TextFn;
-  onAvatarError: () => void;
   onPreview: (entry: MarketplaceSkill) => void;
   onInstall: (entry: MarketplaceSkill) => void;
 }
@@ -64,38 +54,25 @@ export function MarketCard(props: MarketCardProps) {
   return (
     <Card class="flex-1 gap-3 p-4" testID={`market-entry-${props.entry.name}`}>
       <View class="flex-row items-center gap-3">
-        <If when={props.hasAvatar}>
-          <View class="relative">
-            <If
-              when={props.avatarUrl}
-              else={
-                <View
-                  class="items-center justify-center"
-                  style={avatarShape}
-                  testID={`market-avatar-placeholder-${props.entry.name}`}
-                >
-                  <Icon name="package" size={16} />
-                </View>
-              }
-            >
-              {(url) => (
-                <Image
-                  src={url()}
-                  style={avatarShape}
-                  onError={() => props.onAvatarError()}
-                  testID={`market-avatar-${props.entry.name}`}
-                />
-              )}
-            </If>
-            {/* Once installed, the avatar says so before the button is read. */}
-            <If when={props.status === "installed"}>
-              {() => (
-                <View class="absolute -right-1 -bottom-1 h-4 w-4 items-center justify-center rounded-full border border-card bg-success">
-                  <Icon name="check" size={10} color="primary-foreground" />
-                </View>
-              )}
-            </If>
-          </View>
+        <If when={props.avatarOwner}>
+          {(owner) => (
+            <View class="relative">
+              <MarketAvatar
+                owner={owner()}
+                avatars={props.avatars}
+                testID={`market-avatar-${props.entry.name}`}
+                placeholderTestID={`market-avatar-placeholder-${props.entry.name}`}
+              />
+              {/* Once installed, the avatar says so before the button is read. */}
+              <If when={props.status === "installed"}>
+                {() => (
+                  <View class="absolute -right-1 -bottom-1 h-4 w-4 items-center justify-center rounded-full border border-card bg-success">
+                    <Icon name="check" size={10} color="primary-foreground" />
+                  </View>
+                )}
+              </If>
+            </View>
+          )}
         </If>
         <View class="flex-1 gap-0.5">
           <Label variant="strong" lines={1}>

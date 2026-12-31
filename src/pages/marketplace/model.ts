@@ -6,6 +6,22 @@ export type SourceFilter = "all" | "github" | "well_known";
 
 export const sourceFilters: SourceFilter[] = ["all", "github", "well_known"];
 
+export const featuredAuthors = [
+  { owner: "vercel-labs", name: "Vercel Labs" },
+  { owner: "anthropics", name: "Anthropic" },
+  { owner: "mattpocock", name: "Matt Pocock" },
+  { owner: "obra", name: "Obra" },
+] as const;
+
+export function availableAuthors(skills: readonly MarketplaceSkill[]) {
+  const owners = new Set(skills.map(githubOwner));
+  return featuredAuthors.filter((author) => owners.has(author.owner));
+}
+
+export function filterByAuthor(skills: readonly MarketplaceSkill[], owner: string): MarketplaceSkill[] {
+  return owner === "all" ? [...skills] : skills.filter((skill) => githubOwner(skill) === owner);
+}
+
 export function marketplaceDetailUrl(entry: MarketplaceSkill): string | null {
   const type = entry.lineage.sourceType;
   if (type !== "github" && type !== "well_known") return null;
@@ -32,5 +48,5 @@ export function githubOwner(entry: MarketplaceSkill): string | null {
     return null;
   }
   const owner = entry.source.split("/")[0];
-  return owner || null;
+  return owner?.toLowerCase() || null;
 }

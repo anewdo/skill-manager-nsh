@@ -1,8 +1,9 @@
 use std::path::Path;
 
+use nsh_core::element::Instance;
 use nsh_core::prelude::*;
 
-use crate::api::artifacts::StagedSkill;
+use crate::api::artifacts::{RepositorySnapshot, StagedSkill, snapshot_core_of};
 use crate::api::native::{app_state, js_error, run_task};
 use crate::core::error::AppError;
 use crate::core::metadata::SkillMetadata;
@@ -11,7 +12,7 @@ use crate::core::operations::OperationEvent;
 use crate::core::sources::common::{
     canonical_source, download as download_source, downloaded_source, resolved_source,
 };
-use crate::core::sources::github::repository;
+use crate::core::sources::github::{input as github_input, repository, snapshot, updates};
 use crate::core::sources::skills_sh::marketplace_source;
 
 #[derive(Debug, JsObject)]
@@ -26,6 +27,7 @@ pub struct GithubPreview {
     pub metadata: SkillMetadata,
     pub relative_root: String,
     pub revision: String,
+    pub reference: String,
     pub skill_md: String,
 }
 
@@ -67,21 +69,89 @@ impl LocalSourceNative {
 
 #[module]
 impl SourcesNative {
-    /// Reads SKILL.md and metadata for a GitHub source.
-    pub async fn preview(
+    /// Fetches a source snapshot, optionally retaining a previously previewed version.
+    pub async fn fetch_snapshot(
+        source: SkillSource,
+        reference: Option<String>,
+        revision: Option<String>,
+        task_id: String,
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<RepositorySnapshot, JsError> {
+        let state = app_state().map_err(js_error)?;
+        run_task(task_id, on_event, move |context| {
+            context.check_cancelled()?;
+            let source = canonical_source(source)?;
+            let network = state.store.settings()?.network();
+            if source.source_type != SourceType::GitHub {
+                return Err(AppError::invalid_input(
+                    "GitHub snapshot source is required",
+                ));
+            }
+            let snapshot = match (reference, revision) {
+                (None, None) => repository::fetch_source_snapshot(
+                    &source,
+                    &network,
+                    &state.repo.staging_dir(),
+                    &context,
+                )?,
+                (Some(reference), Some(revision)) => {
+                    if reference != "HEAD" || source.git_ref.is_some() {
+                        github_input::source(
+                            source.repository.as_deref().unwrap(),
+                            Some(&reference),
+                            "",
+                        )?;
+                    }
+                    if source
+                        .git_ref
+                        .as_ref()
+                        .is_some_and(|value| value != &reference)
+                    {
+                        return Err(AppError::invalid_input(
+                            "snapshot reference does not match the GitHub source",
+                        ));
+                    }
+                    snapshot::validate_revision(&revision)?;
+                    let mut snapshot = snapshot::RepositorySnapshot::fetch(
+                        &state.repo.staging_dir(),
+                        source.url.as_deref().unwrap(),
+                        &revision,
+                        &network,
+                        &context,
+                    )?;
+                    snapshot.reference = reference;
+                    snapshot
+                }
+                _ => {
+                    return Err(AppError::invalid_input(
+                        "snapshot reference and revision are required together",
+                    ));
+                }
+            };
+            context.check_cancelled()?;
+            Ok(RepositorySnapshot::for_source(snapshot, source))
+        })
+        .await
+    }
+
+    /// Reads only the selected SKILL.md from a shared source snapshot.
+    pub async fn preview_snapshot(
+        snapshot: Instance<RepositorySnapshot>,
         source: SkillSource,
         task_id: String,
         on_event: Callback<OperationEvent>,
     ) -> std::result::Result<GithubPreview, JsError> {
+        let snapshot_core = snapshot_core_of(&snapshot)?;
+        let source = snapshot
+            .with(|snapshot| snapshot.validate_source(source))
+            .map_err(js_error)?;
         let state = app_state().map_err(js_error)?;
         run_task(task_id, on_event, move |context| {
-            let source = canonical_source(source)?;
             let network = state.store.settings()?.network();
-            if source.source_type != SourceType::GitHub {
-                return Err(AppError::invalid_input("GitHub preview source is required"));
-            }
+            snapshot_core.refresh_network(&network, &context)?;
+            let root = updates::skill_root(&snapshot_core, &source, &network.proxy, &context)?;
             let document =
-                repository::preview(&source, &network, &state.repo.staging_dir(), &context)?;
+                repository::preview_snapshot(&snapshot_core, &root, &network.proxy, &context)?;
             context.check_cancelled()?;
             let source = resolved_source(source, &document.relative_root)?;
             Ok(GithubPreview {
@@ -89,8 +159,39 @@ impl SourcesNative {
                 metadata: document.metadata,
                 relative_root: document.relative_root,
                 revision: document.revision,
+                reference: snapshot_core.reference.clone(),
                 skill_md: document.skill_md,
             })
+        })
+        .await
+    }
+
+    /// Stages one source into an isolated directory, reusing downloaded snapshot objects.
+    pub async fn stage_snapshot(
+        snapshot: Instance<RepositorySnapshot>,
+        source: SkillSource,
+        task_id: String,
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<StagedSkill, JsError> {
+        let snapshot_core = snapshot_core_of(&snapshot)?;
+        let source = snapshot
+            .with(|snapshot| snapshot.validate_source(source))
+            .map_err(js_error)?;
+        let state = app_state().map_err(js_error)?;
+        run_task(task_id, on_event, move |context| {
+            let network = state.store.settings()?.network();
+            snapshot_core.refresh_network(&network, &context)?;
+            let root = updates::skill_root(&snapshot_core, &source, &network.proxy, &context)?;
+            let downloaded = repository::download_into_staging(
+                &snapshot_core,
+                &root,
+                &state.repo.staging_dir(),
+                &network.proxy,
+                &context,
+            )?;
+            context.check_cancelled()?;
+            let source = downloaded_source(source, &downloaded)?;
+            Ok(StagedSkill::from_downloaded(downloaded, Some(source)))
         })
         .await
     }

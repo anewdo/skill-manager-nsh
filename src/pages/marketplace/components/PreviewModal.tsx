@@ -38,7 +38,7 @@ export function PreviewModal(props: { store: AppStore; controller: MarketplaceCo
                 status={c.status(entry())}
                 text={text}
                 onPress={() => {
-                  c.install(entry());
+                  c.install(entry(), c.preview() ?? undefined);
                   c.closePreview();
                 }}
                 testID="market-preview-install"

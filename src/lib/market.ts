@@ -2,6 +2,7 @@ import { join } from "path";
 import { HttpNative, parseSkillManifest, SourcesNative } from "skills-manager-nsh-native";
 import * as api from "./api";
 import { appError } from "./errors";
+import { marketSnapshots } from "./market-snapshots";
 import { readSkillDocument, requireLibraryDirectory } from "./skill-file";
 import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "./source";
 import type {
@@ -96,7 +97,16 @@ export async function loadSkillPreview(
     return cached;
   }
   if (source.sourceType === "github") {
-    const document = await api.previewGithubSource(source, context.signal);
+    const document = await api.withTemporaryTask("preview", async (id) => {
+      const lease = marketSnapshots.retain(source);
+      try {
+        return await lease.run({ id, signal: context.signal, onEvent: () => {},
+          isCancelRequested: () => context.signal?.aborted ?? false },
+        (snapshot) => SourcesNative.previewSnapshot(snapshot, source, id, () => {}));
+      } finally {
+        lease.release();
+      }
+    }, context.signal);
     api.checkPreviewCancelled(context.signal);
     const local = await localPreview(document.source, context.dataDir, index);
     api.checkPreviewCancelled(context.signal);
@@ -104,7 +114,7 @@ export async function loadSkillPreview(
     const preview: SkillPreview = {
       source: document.source, relative_root: document.relativeRoot,
       name: document.metadata.name, description: document.metadata.description,
-      skill_md: document.skillMd, revision: document.revision, digest: null,
+      skill_md: document.skillMd, revision: document.revision, reference: document.reference, digest: null,
     };
     previewInsert(key, preview);
     return preview;
@@ -134,6 +144,17 @@ export async function loadSkillPreview(
   } finally {
     handle.dispose();
   }
+}
+
+/** 在安装入队时锁定已展示或仍有效的预览版本。 */
+export function retainMarketInstall(source: SkillSource, displayed?: SkillPreview) {
+  if (source.sourceType !== "github") return { source, lease: null };
+  const preview = displayed ?? previewGet(sourceIdentityKeys(source)[0]);
+  const installSource = preview?.source ?? source;
+  return {
+    source: installSource,
+    lease: marketSnapshots.retain(installSource, preview?.reference != null ? preview : undefined),
+  };
 }
 
 /** Parses a skills.sh leaderboard HTML document. */

@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import { HttpNative, SourcesNative, TasksNative } from "skills-manager-nsh-native";
 import { createAppStore } from "../../store";
-import type { MarketplaceSkill } from "../../lib/types";
+import type { MarketplaceSkill, RepositorySnapshot } from "../../lib/types";
 import { createMarketplaceController } from "./controller";
 
 test("source filters count the full result and reset when mixed sources disappear", async () => {
@@ -73,8 +73,76 @@ test("source filters count the full result and reset when mixed sources disappea
   }
 });
 
+test("author filters stay local, restore after search, and fall back when refreshed rankings lose an author", async () => {
+  const original = HttpNative.request;
+  const requests: string[] = [];
+  let removed = false;
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  HttpNative.request = async (url) => {
+    requests.push(url);
+    const skills = url.includes("/api/search")
+      ? [{ source: "author-filter.example", skillId: "website" }, { source: "author-filter/skills", skillId: "github" }]
+      : removed ? [{ source: "anthropics/skills", skillId: "other" }]
+      : [{ source: "vercel-labs/skills", skillId: "first" }, { source: "anthropics/skills", skillId: "other" },
+        { source: "vercel-labs/agent-skills", skillId: "second" }];
+    return url.includes("/api/search") ? JSON.stringify({ skills })
+      : `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: { skills } } })}</script>`;
+  };
+  try {
+    const store = createAppStore();
+    const c = createMarketplaceController(store);
+    await settle();
+    c.refresh();
+    await settle();
+    expect(c.authors().map((author) => author.owner)).toEqual(["vercel-labs", "anthropics"]);
+    expect(c.authorFilter()).toBe("all");
+    const beforeFilter = requests.length;
+    c.selectAuthor("vercel-labs");
+    expect(c.filtered().map((item) => item.name)).toEqual(["first", "second"]);
+    expect(requests.length).toBe(beforeFilter);
+    store.settings.set({
+      language: "zh_cn", theme: "system", proxy: { mode: "system", customUrl: null },
+      githubMirror: { enabled: false, url: "https://gh-proxy.com" }, showMarketAvatars: false,
+      hiddenAgents: [], agentOrder: [], deployMode: "link", autoCheckUpdates: true,
+      updateCheckIntervalHours: 3, projectHistory: [],
+    });
+    expect(c.showAvatars()).toBe(false);
+    expect(c.avatarOwner(c.filtered()[0])).toBeNull();
+    store.settings.set({ ...store.settings()!, showMarketAvatars: true });
+    expect(c.showAvatars()).toBe(true);
+
+    c.editQuery("controller-author-search");
+    c.submitQuery();
+    await settle();
+    expect(c.authors()).toEqual([]);
+    expect(c.showSourceFilter()).toBe(true);
+    expect(c.filtered().length).toBe(2);
+    c.sourceFilter.set("well_known");
+    expect(c.filtered()[0].source).toBe("author-filter.example");
+    c.editQuery("");
+    await settle();
+    expect(c.authorFilter()).toBe("vercel-labs");
+    expect(c.sourceFilter()).toBe("all");
+    expect(c.filtered().map((item) => item.name)).toEqual(["first", "second"]);
+    const beforeRefresh = requests.length;
+    c.refresh();
+    await settle();
+    expect(c.authorFilter()).toBe("vercel-labs");
+    expect(requests.length).toBe(beforeRefresh + 1);
+    removed = true;
+    c.refresh();
+    await settle();
+    expect(c.authorFilter()).toBe("all");
+    expect(c.authors().map((author) => author.owner)).toEqual(["anthropics"]);
+    expect(c.filtered()[0].name).toBe("other");
+  } finally {
+    HttpNative.request = original;
+  }
+});
+
 test("switching and closing a marketplace preview cancel native work and ignore late results", async () => {
-  const original = { request: HttpNative.request, preview: SourcesNative.preview, cancel: TasksNative.cancel,
+  const original = { request: HttpNative.request, preview: SourcesNative.previewSnapshot,
+    snapshot: SourcesNative.fetchSnapshot, cancel: TasksNative.cancel,
     dataDir: Object.getOwnPropertyDescriptor(process, "dataDir") };
   const cancelled: string[] = [];
   const tasks: { id: string; finish(): void }[] = [];
@@ -83,9 +151,10 @@ test("switching and closing a marketplace preview cancel native work and ignore 
   Object.defineProperty(process, "dataDir", { value: "D:/isolated", configurable: true });
   HttpNative.request = async () => '<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"skills":[]}}}</script>';
   TasksNative.cancel = (id) => { cancelled.push(id); };
-  SourcesNative.preview = async (source, id) => {
+  SourcesNative.fetchSnapshot = async () => ({ reference: "refs/heads/main", revision: "rev", dispose() {} }) as RepositorySnapshot;
+  SourcesNative.previewSnapshot = async (_snapshot, source, id) => {
     await new Promise<void>((finish) => { tasks.push({ id, finish }); started(); });
-    return { source, relativeRoot: ".", revision: "rev", metadata: { name: "demo", description: "Preview" },
+    return { source, relativeRoot: ".", revision: "rev", reference: "refs/heads/main", metadata: { name: "demo", description: "Preview" },
       skillMd: "---\nname: demo\ndescription: Preview\n---\nbody\n" };
   };
   const entry = (name: string): MarketplaceSkill => {
@@ -117,7 +186,8 @@ test("switching and closing a marketplace preview cancel native work and ignore 
     for (const task of tasks) task.finish();
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     HttpNative.request = original.request;
-    SourcesNative.preview = original.preview;
+    SourcesNative.previewSnapshot = original.preview;
+    SourcesNative.fetchSnapshot = original.snapshot;
     TasksNative.cancel = original.cancel;
     if (original.dataDir !== undefined) Object.defineProperty(process, "dataDir", original.dataDir);
     else Reflect.deleteProperty(process, "dataDir");

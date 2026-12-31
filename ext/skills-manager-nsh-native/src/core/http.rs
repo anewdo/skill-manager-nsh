@@ -70,6 +70,17 @@ impl HttpClient {
         timeout: Duration,
         max_bytes: u64,
     ) -> Result<String> {
+        let bytes = self.get_bytes(proxy, url, timeout, max_bytes)?;
+        String::from_utf8(bytes).map_err(|_| invalid_response("response is not UTF-8"))
+    }
+
+    pub(crate) fn get_bytes(
+        &self,
+        proxy: &ProxySettings,
+        url: &str,
+        timeout: Duration,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
         let response = self
             .client(proxy)?
             .get(url)
@@ -78,11 +89,11 @@ impl HttpClient {
             .map_err(|error| network_error(url, error))?
             .error_for_status()
             .map_err(|error| network_error(url, error))?;
-        read_text(response, url, max_bytes)
+        read_bytes(response, url, max_bytes)
     }
 }
 
-fn read_text(response: Response, url: &str, max_bytes: u64) -> Result<String> {
+fn read_bytes(response: Response, url: &str, max_bytes: u64) -> Result<Vec<u8>> {
     if response
         .content_length()
         .is_some_and(|length| length > max_bytes)
@@ -103,7 +114,7 @@ fn read_text(response: Response, url: &str, max_bytes: u64) -> Result<String> {
     if bytes.len() as u64 > max_bytes {
         return Err(invalid_response("response exceeds the size limit"));
     }
-    String::from_utf8(bytes).map_err(|_| invalid_response("response is not UTF-8"))
+    Ok(bytes)
 }
 
 fn network_error(url: &str, error: reqwest::Error) -> AppError {

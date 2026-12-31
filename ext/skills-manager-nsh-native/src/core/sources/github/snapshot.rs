@@ -299,6 +299,15 @@ impl RepositorySnapshot {
             )?
             .trim()
             .to_string();
+        if validate_revision(reference).is_ok()
+            && !snapshot.revision.eq_ignore_ascii_case(reference)
+        {
+            return Err(AppError::new(
+                ErrorCode::Git,
+                "fetched Git revision does not match the requested commit",
+            )
+            .with_details(serde_json::json!({"reason": "revision_mismatch"})));
+        }
         snapshot.git(
             &["update-ref", "HEAD", &snapshot.revision],
             &network.proxy,
@@ -476,9 +485,7 @@ impl RepositorySnapshot {
     ) -> Result<()> {
         observer.check_cancelled()?;
         let mut route = self.route.lock().map_err(AppError::internal)?;
-        if let Some(previous) = route.as_ref()
-            && previous.network() != network
-        {
+        if let Some(previous) = route.as_ref() {
             *route = Some(GithubRoute::new(
                 network,
                 previous.source_url(),
@@ -694,7 +701,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_snapshot_actions_apply_changed_network_settings_and_keep_unchanged_budget() {
+    fn new_snapshot_actions_apply_current_settings_and_task_budget() {
         let mut snapshot = RepositorySnapshot::for_test(tempfile::tempdir().unwrap());
         snapshot.revision = "a".repeat(40);
         let mut network = NetworkSettings {
@@ -706,10 +713,11 @@ mod tests {
         };
         network.github_mirror.enabled = true;
         network.github_mirror.url = "auto".into();
+        let observer = crate::core::operations::test_context(false);
         let route = GithubRoute::new(
             &network,
             "https://github.com/a/b.git",
-            &crate::core::network::GithubRoutes::default(),
+            &observer.github_routes(),
         )
         .unwrap();
         let _: Result<()> = route.run(
@@ -717,7 +725,6 @@ mod tests {
             |_| crate::core::network::RouteFailure::Temporary,
         );
         *snapshot.route.lock().unwrap() = Some(route);
-        let observer = crate::core::sources::common::SilentObserver;
         snapshot.refresh_network(&network, &observer).unwrap();
         let preserved = snapshot.route.lock().unwrap().clone().unwrap();
         let mut attempts = 0;
@@ -729,6 +736,18 @@ mod tests {
             |_| crate::core::network::RouteFailure::Temporary,
         );
         assert_eq!(attempts, 1);
+        let next = crate::core::operations::test_context(false);
+        snapshot.refresh_network(&network, &next).unwrap();
+        let refreshed = snapshot.route.lock().unwrap().clone().unwrap();
+        let mut attempts = 0;
+        let _: Result<()> = refreshed.run(
+            |_| {
+                attempts += 1;
+                Err(AppError::new(ErrorCode::Git, "connection reset"))
+            },
+            |_| crate::core::network::RouteFailure::Temporary,
+        );
+        assert_eq!(attempts, 3);
         network.proxy = ProxySettings {
             mode: crate::core::model::ProxyMode::None,
             custom_url: None,

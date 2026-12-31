@@ -35,6 +35,7 @@ export const zhCN = {
   "common.searchSkills": "搜索 Skill",
 
   "marketplace.searchPlaceholder": "搜索 skills.sh",
+  "marketplace.authorFilter.all": "全部",
   "marketplace.sourceFilter.all": "全部",
   "marketplace.sourceFilter.github": "GitHub",
   "marketplace.sourceFilter.well_known": "独立站点",

@@ -1,5 +1,6 @@
 pub mod agents;
 pub(crate) mod archive;
+pub(crate) mod avatars;
 pub mod central_repo;
 pub mod connectivity;
 pub mod content_identity;

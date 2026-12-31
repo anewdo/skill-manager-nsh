@@ -236,6 +236,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       }
       const context: OperationTaskContext = {
         id,
+        signal: cancellation.signal,
         onEvent: (event) => handleEvent(id, event, input.onChange),
         isCancelRequested: () => operations()[id]?.cancel_requested ?? false,
       };
@@ -375,6 +376,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
 
     const context: OperationContext = {
       id,
+      signal: cancellation.signal,
       onEvent: (event) => onEvent?.(event),
       isCancelRequested: () => cancellation.signal.aborted,
       runWithWriteLock: (section, locks) => withLockSet(async () => {

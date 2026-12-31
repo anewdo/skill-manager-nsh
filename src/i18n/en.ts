@@ -37,6 +37,7 @@ export const en: Record<MessageKey, string> = {
   "common.searchSkills": "Search skills",
 
   "marketplace.searchPlaceholder": "Search skills.sh",
+  "marketplace.authorFilter.all": "All",
   "marketplace.sourceFilter.all": "All",
   "marketplace.sourceFilter.github": "GitHub",
   "marketplace.sourceFilter.well_known": "Independent sites",

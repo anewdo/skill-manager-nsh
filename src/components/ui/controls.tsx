@@ -117,12 +117,16 @@ export interface SegmentedProps<T extends string> {
   value: T;
   /** The text of an option; read again when what it reads changes. */
   label: (option: T) => string;
+  /** An optional visual before each option's label. */
+  leading?: (option: T) => JSX.Element;
   tooltip?: (option: T) => JSX.Element;
   /** The user picked another option than `value`. */
   onChange: (option: T) => void;
   /** Its size, default `sm`; `md` matches the height of toolbar controls. */
   size?: SegmentedSize;
   disabled?: boolean;
+  /** Allows options to continue on another row when space is limited. */
+  wrap?: boolean;
   /** Each option's test id is this, a dash and the option. */
   testID?: string;
 }
@@ -143,9 +147,10 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
     <Tabs
       class={cx(
         "flex-row rounded-(--radius-md) bg-muted p-0.5",
+        props.wrap === true ? "flex-wrap gap-0.5" : undefined,
         props.disabled === true ? "opacity-50" : undefined,
       )}
-      indicatorClass="inset-y-0.5 rounded-(--radius-sm) bg-card shadow-pill"
+      indicatorClass={props.wrap === true ? undefined : "inset-y-0.5 rounded-(--radius-sm) bg-card shadow-pill"}
     >
       <Each of={props.options}>
         {(option) => (
@@ -161,11 +166,13 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
               }
             }}
             class={cx(
-              "group flex-row items-center justify-center rounded-(--radius-sm) transition-colors duration-150 ease-snappy hover:bg-accent/60",
+              "group flex-row items-center justify-center gap-1.5 rounded-(--radius-sm) transition-colors duration-150 ease-snappy hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/40",
+              props.wrap === true ? "selected:bg-card selected:shadow-pill" : undefined,
               segmentedTabSizeClass[size()],
             )}
             testID={props.testID === undefined ? undefined : `${props.testID}-${option()}`}
           >
+            {props.leading?.(option())}
             <Label
               variant={size() === "md" ? "body" : "caption"}
               tone="muted"

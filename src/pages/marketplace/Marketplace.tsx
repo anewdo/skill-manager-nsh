@@ -22,6 +22,7 @@ import type { MarketplaceSkill } from "../../lib/types";
 import { gridColumnsFor } from "../../lib/window";
 import type { AppStore } from "../../store";
 import { MarketCard } from "./components/MarketCard";
+import { MarketAvatar } from "./components/MarketAvatar";
 import { LocalImportPanel } from "./components/LocalImportPanel";
 import { PreviewModal } from "./components/PreviewModal";
 import { UrlImportPanel } from "./components/UrlImportPanel";
@@ -71,7 +72,7 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
           <View class="flex-1 pt-2">
             <Toolbar>
               <TextField
-                class="w-[320px]"
+                class="min-w-0 flex-1 max-w-[320px]"
                 icon="search"
                 value={c.query()}
                 placeholder={text("marketplace.searchPlaceholder")}
@@ -87,34 +88,59 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
                 onPress={c.refresh}
                 testID="marketplace-refresh"
               />
-              <View class="flex-1" />
-              <If when={c.entries() !== null}>
-                {() => (
-                  <Label variant="caption" tone="muted">
-                    {text("marketplace.resultCount", { count: formatCount(c.filtered().length) })}
-                  </Label>
-                )}
-              </If>
+              <View class="ml-auto items-end">
+                <If when={c.entries() !== null}>
+                  {() => (
+                    <Label variant="caption" tone="muted">
+                      {text("marketplace.resultCount", { count: formatCount(c.filtered().length) })}
+                    </Label>
+                  )}
+                </If>
+              </View>
             </Toolbar>
 
             <Toolbar>
-              <If when={c.showSourceFilter()}>
-                {() => (
-                  <Segmented
-                    options={sourceFilters}
-                    value={c.sourceFilter()}
-                    label={(option) => `${text(sourceKeys[option])} (${formatCount(c.sourceCounts()[option])})`}
-                    tooltip={(option) => option === "well_known" ? (
-                      <Tooltip class="max-w-[320px]">
-                        <Label variant="caption">{text("marketplace.sourceFilter.wellKnownHint")}</Label>
-                      </Tooltip>
-                    ) : undefined}
-                    onChange={(value) => c.sourceFilter.set(value)}
-                    testID="marketplace-source"
-                  />
-                )}
-              </If>
-              <View class="flex-1" />
+              <View class="min-w-0 flex-1 gap-2">
+                <If when={!c.searching() && c.authors().length > 0}>
+                  {() => (
+                    <Segmented
+                      options={["all", ...c.authors().map((author) => author.owner)]}
+                      value={c.authorFilter()}
+                      label={(owner) => owner === "all" ? text("marketplace.authorFilter.all")
+                        : c.authors().find((author) => author.owner === owner)?.name ?? owner}
+                      leading={(owner) => owner !== "all" && c.showAvatars() ? (
+                        <MarketAvatar
+                          owner={owner}
+                          avatars={c.avatars}
+                          size="sm"
+                          testID={`market-author-avatar-${owner}`}
+                        />
+                      ) : undefined}
+                      wrap
+                      onChange={c.selectAuthor}
+                      testID="marketplace-author"
+                    />
+                  )}
+                </If>
+                <If when={c.showSourceFilter()}>
+                  {() => (
+                    <View class="flex-row">
+                      <Segmented
+                        options={sourceFilters}
+                        value={c.sourceFilter()}
+                        label={(option) => `${text(sourceKeys[option])} (${formatCount(c.sourceCounts()[option])})`}
+                        tooltip={(option) => option === "well_known" ? (
+                          <Tooltip class="max-w-[320px]">
+                            <Label variant="caption">{text("marketplace.sourceFilter.wellKnownHint")}</Label>
+                          </Tooltip>
+                        ) : undefined}
+                        onChange={(value) => c.sourceFilter.set(value)}
+                        testID="marketplace-source"
+                      />
+                    </View>
+                  )}
+                </If>
+              </View>
               <View class="flex-row items-center gap-2">
                 <Label variant="caption" tone="muted">
                   {text("marketplace.showAvatars")}
@@ -181,12 +207,11 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
                       <MarketCard
                         entry={entry()}
                         status={c.status(entry())}
-                        hasAvatar={c.hasAvatar(entry())}
-                        avatarUrl={c.avatarUrl(entry())}
+                        avatarOwner={c.avatarOwner(entry())}
+                        avatars={c.avatars}
                         text={text}
-                        onAvatarError={() => c.avatarFailed(entry())}
                         onPreview={(item) => void c.openPreview(item)}
-                        onInstall={c.install}
+                        onInstall={(item) => c.install(item)}
                       />
                     )}
                   </List>

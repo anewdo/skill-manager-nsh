@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 
 use crate::api::native::{app_state, run_short_blocking};
 use crate::core::model::ConnectivityCheck;
-use crate::core::{connectivity, network};
+use crate::core::{avatars, connectivity, network};
 
 static CONNECTIVITY_REQUEST: AtomicU64 = AtomicU64::new(0);
 
@@ -15,6 +15,21 @@ pub struct HttpNative;
 
 #[module]
 impl HttpNative {
+    /// Loads a GitHub owner's avatar through the current proxy and a seven-day disk cache.
+    pub async fn avatar(owner: String) -> std::result::Result<String, JsError> {
+        run_short_blocking(move || {
+            let state = app_state()?;
+            let proxy = state.store.settings()?.proxy;
+            avatars::load(
+                &state.http,
+                &proxy,
+                &state.repo.root().join("cache").join("avatars"),
+                &owner,
+            )
+        })
+        .await
+    }
+
     /// Fetches a URL with the app's proxy settings and returns its UTF-8 body.
     pub async fn request(
         url: String,

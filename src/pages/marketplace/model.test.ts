@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import type { InstalledSkill, MarketplaceSkill, SourceType } from "../../lib/types";
 import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "../../lib/source";
 import { SourcesNative } from "skills-manager-nsh-native";
-import { filterBySource, githubOwner, marketplaceDetailUrl } from "./model";
+import { availableAuthors, filterByAuthor, filterBySource, githubOwner, marketplaceDetailUrl } from "./model";
 
 function entry(name: string, sourceType: SourceType = "github"): MarketplaceSkill {
   const source = sourceType === "well_known" ? "example.com" : "owner/repo";
@@ -49,6 +49,19 @@ test("filters the entries by source type", () => {
   expect(filterBySource(entries, "all")).toEqual(entries);
   expect(filterBySource(entries, "github").map((item) => item.name)).toEqual(["a", "c"]);
   expect(filterBySource(entries, "well_known").map((item) => item.name)).toEqual(["b"]);
+});
+
+test("featured authors match GitHub owners exactly across repositories and preserve ranking order", () => {
+  const from = (source: string, name: string) => ({ ...entry(name), source });
+  const website = { ...entry("website", "well_known"), source: "anthropics" };
+  const entries = [from("vercel-labs/skills", "first"), from("anthropics/skills", "second"),
+    from("vercel-labs/agent-skills", "third"), from("vercel-labs-community/skills", "other"),
+    from("VERCEL-LABS/examples", "case"), website, from("random/anthropics", "repo-name")];
+  expect(availableAuthors(entries).map((author) => author.owner)).toEqual(["vercel-labs", "anthropics"]);
+  expect(filterByAuthor(entries, "vercel-labs").map((item) => item.name)).toEqual(["first", "third", "case"]);
+  expect(filterByAuthor(entries, "anthropics").map((item) => item.name)).toEqual(["second"]);
+  expect(filterByAuthor(entries, "all")).toEqual(entries);
+  expect(availableAuthors([website, from("unlisted/skills", "empty")])).toEqual([]);
 });
 
 test("builds skills.sh detail URLs using market IDs and encoded path segments", () => {

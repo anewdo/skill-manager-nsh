@@ -23,15 +23,11 @@ export function downloadTransientSource(
   return withTemporaryTask("download", (id) => SourcesNative.download(source, id, () => {}), signal);
 }
 
-export function previewGithubSource(source: SkillSource, signal?: AbortSignal) {
-  return withTemporaryTask("preview", (id) => SourcesNative.preview(source, id, () => {}), signal);
-}
-
 export function checkPreviewCancelled(signal?: AbortSignal): void {
   if (signal?.aborted) throw appError("CANCELLED", "preview was cancelled");
 }
 
-async function withTemporaryTask<T>(prefix: string, run: (id: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function withTemporaryTask<T>(prefix: string, run: (id: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
   checkPreviewCancelled(signal);
   const taskId = `${prefix}-${randomUUID()}`;
   TasksNative.register(taskId);

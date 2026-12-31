@@ -149,6 +149,7 @@ pub struct RepositorySnapshot {
     inner: Option<Arc<CoreRepositorySnapshot>>,
     repository: String,
     candidates: Vec<SnapshotCandidate>,
+    source: Option<SkillSource>,
 }
 
 impl Drop for RepositorySnapshot {
@@ -169,7 +170,31 @@ impl RepositorySnapshot {
             inner: Some(Arc::new(inner)),
             repository,
             candidates,
+            source: None,
         }
+    }
+
+    pub(crate) fn for_source(inner: CoreRepositorySnapshot, source: SkillSource) -> Self {
+        let mut snapshot = Self::new(inner, source.repository.clone().unwrap(), Vec::new());
+        snapshot.source = Some(source);
+        snapshot
+    }
+
+    pub(crate) fn validate_source(&self, source: SkillSource) -> Result<SkillSource> {
+        let source = crate::core::sources::common::canonical_source(source)?;
+        let bound = self
+            .source
+            .as_ref()
+            .ok_or_else(|| AppError::invalid_input("snapshot has no bound GitHub source"))?;
+        if source.source_type != bound.source_type
+            || source.repository != bound.repository
+            || source.git_ref != bound.git_ref
+        {
+            return Err(AppError::invalid_input(
+                "GitHub source does not match the snapshot repository and reference",
+            ));
+        }
+        Ok(source)
     }
 
     pub(crate) fn core(&self) -> Arc<CoreRepositorySnapshot> {
@@ -217,7 +242,7 @@ impl RepositorySnapshot {
         self.shared().revision.clone()
     }
 
-    /// Repository identity (`owner/repo`) for discoveries, empty for plain fetches.
+    /// Repository identity (`owner/repo`) for discoveries and source snapshots.
     #[getter]
     pub fn repository(&self) -> String {
         self.repository.clone()
@@ -460,5 +485,44 @@ mod tests {
         assert!(checkout.is_dir());
         std::thread::spawn(move || drop(worker)).join().unwrap();
         assert!(!checkout.exists());
+    }
+
+    #[test]
+    fn shared_source_snapshot_checks_repository_and_reference_for_each_skill() {
+        use crate::core::sources::github::input::source;
+        use crate::core::sources::skills_sh::marketplace_source;
+
+        let snapshot = RepositorySnapshot::for_source(
+            CoreRepositorySnapshot::for_test(tempfile::tempdir().unwrap()),
+            marketplace_source("owner/repo", "one").unwrap(),
+        );
+        let other_skill = marketplace_source("owner/repo", "two").unwrap();
+        assert_eq!(
+            snapshot
+                .validate_source(other_skill.clone())
+                .unwrap()
+                .source_key,
+            other_skill.source_key
+        );
+        let resolved = source("owner/repo", None, "skills/two").unwrap();
+        snapshot.validate_source(resolved).unwrap();
+        for other_source in [
+            marketplace_source("other/repo", "two").unwrap(),
+            source("owner/repo", Some("refs/heads/main"), "skills/two").unwrap(),
+        ] {
+            assert_eq!(
+                snapshot.validate_source(other_source).unwrap_err().code,
+                ErrorCode::InvalidInput
+            );
+        }
+
+        let explicit = RepositorySnapshot::for_source(
+            CoreRepositorySnapshot::for_test(tempfile::tempdir().unwrap()),
+            source("owner/repo", Some("refs/tags/v1"), "skills/one").unwrap(),
+        );
+        explicit
+            .validate_source(source("owner/repo", Some("refs/tags/v1"), "skills/two").unwrap())
+            .unwrap();
+        assert!(explicit.validate_source(other_skill).is_err());
     }
 }

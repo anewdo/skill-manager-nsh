@@ -4,8 +4,11 @@ import { fetchLeaderboard, loadSkillPreview, searchMarket } from "../../lib/mark
 import { appDataDirectory } from "../../lib/paths";
 import type { MarketplaceSkill, SkillPreview } from "../../lib/types";
 import type { AppStore } from "../../store";
+import { createMarketAvatars } from "./avatars";
 import {
   SEARCH_LIMIT,
+  availableAuthors,
+  filterByAuthor,
   filterBySource,
   githubOwner,
   marketplaceDetailUrl,
@@ -24,10 +27,17 @@ export type MarketplaceController = ReturnType<typeof createMarketplaceControlle
 export function createMarketplaceController(store: AppStore) {
   const listSource = signal({ query: "" });
   const query = signal("");
+  const authorFilter = signal("all");
   const appliedQuery = () => listSource().query;
-  const listResource = resource(listSource, async (source, { refetching }): Promise<MarketplaceSkill[] | null> => source.query !== ""
-    ? searchMarket(source.query, SEARCH_LIMIT, refetching)
-    : fetchLeaderboard(refetching));
+  const listResource = resource(listSource, async (source, { refetching, signal: cancellation }): Promise<MarketplaceSkill[] | null> => {
+    if (source.query !== "") return searchMarket(source.query, SEARCH_LIMIT, refetching);
+    const result = await fetchLeaderboard(refetching);
+    if (!cancellation.aborted && authorFilter() !== "all"
+      && !availableAuthors(result).some((author) => author.owner === authorFilter())) {
+      authorFilter.set("all");
+    }
+    return result;
+  });
   const entries = () => listResource() ?? null;
   const loading = listResource.loading;
   const loadError = () => listResource.error() == null ? null : toAppError(listResource.error());
@@ -64,14 +74,17 @@ export function createMarketplaceController(store: AppStore) {
   const preview = () => previewResource() ?? null;
   const previewError = () => previewResource.error() == null ? null : toAppError(previewResource.error());
 
-  const avatarFailures = signal<ReadonlySet<string>>(new Set<string>());
+  const avatars = createMarketAvatars();
 
   const grid = signal<ListRef | null>(null);
   const scrolled = signal(false);
 
+  const searching = computed(() => appliedQuery() !== "");
+  const authors = computed(() => searching() ? [] : availableAuthors(entries() ?? []));
+  const authorEntries = computed(() => searching() ? entries() ?? [] : filterByAuthor(entries() ?? [], authorFilter()));
   const sourceCounts = computed(() => {
-    const counts = { all: entries()?.length ?? 0, github: 0, well_known: 0 };
-    for (const entry of entries() ?? []) {
+    const counts = { all: authorEntries().length, github: 0, well_known: 0 };
+    for (const entry of authorEntries()) {
       if (entry.lineage.sourceType === "github") counts.github += 1;
       if (entry.lineage.sourceType === "well_known") counts.well_known += 1;
     }
@@ -79,8 +92,7 @@ export function createMarketplaceController(store: AppStore) {
   });
   const showSourceFilter = computed(() => sourceCounts().github > 0 && sourceCounts().well_known > 0);
   const sourceFilter = linkedSignal((): SourceFilter => { showSourceFilter(); return "all"; });
-  const filtered = computed(() => filterBySource(entries() ?? [], sourceFilter()));
-  const searching = computed(() => appliedQuery() !== "");
+  const filtered = computed(() => filterBySource(authorEntries(), sourceFilter()));
   const showAvatars = computed(() => store.settings()?.showMarketAvatars !== false);
 
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -97,7 +109,7 @@ export function createMarketplaceController(store: AppStore) {
     if (term === appliedQuery()) {
       return;
     }
-    avatarFailures.set(new Set<string>());
+    avatars.retry();
     listSource.set({ query: term });
   }
 
@@ -117,7 +129,7 @@ export function createMarketplaceController(store: AppStore) {
   }
 
   function refresh(): void {
-    avatarFailures.set(new Set<string>());
+    avatars.retry();
     listResource.refetch();
   }
 
@@ -125,13 +137,17 @@ export function createMarketplaceController(store: AppStore) {
     return store.installStatus(entry.lineage);
   }
 
-  function install(entry: MarketplaceSkill): void {
-    store.startInstall(entry.lineage, { name: entry.name, source: entry.source });
+  function install(entry: MarketplaceSkill, currentPreview?: SkillPreview): void {
+    store.startInstall(entry.lineage, { name: entry.name, source: entry.source }, currentPreview);
   }
 
-  /** Whether the entry's card holds the avatar's place: a GitHub owner, avatars turned on. */
-  function hasAvatar(entry: MarketplaceSkill): boolean {
-    return showAvatars() && githubOwner(entry) !== null;
+  function selectAuthor(owner: string): void {
+    authorFilter.set(owner);
+    scrollToTop();
+  }
+
+  function avatarOwner(entry: MarketplaceSkill): string | null {
+    return showAvatars() ? githubOwner(entry) : null;
   }
 
   /** Turns the owner avatars on the cards on or off, saved app-wide. */
@@ -140,23 +156,6 @@ export function createMarketplaceController(store: AppStore) {
       await store.saveSettings({ show_market_avatars: value });
     } catch (error) {
       store.notify("error", store.errorText(toAppError(error)));
-    }
-  }
-
-  /** The GitHub avatar of the entry's owner, null when its image failed to load. */
-  function avatarUrl(entry: MarketplaceSkill): string | null {
-    const owner = githubOwner(entry);
-    if (owner === null || avatarFailures().has(owner)) {
-      return null;
-    }
-    return `https://github.com/${owner}.png?size=32`;
-  }
-
-  /** Drops an image that cannot load; the card keeps the avatar's place as a placeholder. */
-  function avatarFailed(entry: MarketplaceSkill): void {
-    const owner = githubOwner(entry);
-    if (owner !== null && !avatarFailures().has(owner)) {
-      avatarFailures.set(new Set([...avatarFailures(), owner]));
     }
   }
 
@@ -233,6 +232,9 @@ export function createMarketplaceController(store: AppStore) {
 
   return {
     query,
+    authors,
+    authorFilter,
+    selectAuthor,
     sourceFilter,
     sourceCounts,
     showSourceFilter,
@@ -246,11 +248,10 @@ export function createMarketplaceController(store: AppStore) {
     refresh,
     status,
     install,
-    hasAvatar,
+    avatarOwner,
     showAvatars,
     setShowAvatars,
-    avatarUrl,
-    avatarFailed,
+    avatars,
     scrolled,
     attachGrid,
     trackScroll,

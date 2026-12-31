@@ -174,6 +174,7 @@ pub(crate) enum RouteFailure {
 }
 
 impl GithubRoute {
+    #[cfg(test)]
     pub(crate) fn network(&self) -> &NetworkSettings {
         &self.network
     }

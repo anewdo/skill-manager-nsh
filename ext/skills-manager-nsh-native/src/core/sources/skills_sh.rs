@@ -77,7 +77,7 @@ fn normalize_skill_id(skill_id: &str) -> Result<&str> {
     Ok(skill_id)
 }
 
-fn valid_github_owner(owner: &str) -> bool {
+pub(crate) fn valid_github_owner(owner: &str) -> bool {
     !owner.is_empty()
         && !owner.starts_with('-')
         && !owner.ends_with('-')

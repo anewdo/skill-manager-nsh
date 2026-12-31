@@ -1,6 +1,12 @@
 import { expect, test } from "nsh/test";
 import { FsNative, HttpNative, SourcesNative, TasksNative } from "skills-manager-nsh-native";
-import { fetchLeaderboard, loadSkillPreview, parseLeaderboardHtml, parseSearchResponse } from "./market";
+import { fetchLeaderboard, loadSkillPreview, parseLeaderboardHtml, parseSearchResponse, retainMarketInstall } from "./market";
+import type { RepositorySnapshot } from "./types";
+
+function snapshot(): RepositorySnapshot {
+  return { reference: "refs/heads/main", revision: "rev", repository: "", candidates: [],
+    dispose() {}, [Symbol.dispose]() {} } as RepositorySnapshot;
+}
 
 test("leaderboard requests share the canonical URL, cache results and refresh explicitly", async () => {
   const original = HttpNative.request;
@@ -83,14 +89,16 @@ test("parses leaderboard and search responses and rejects malformed payloads", (
 });
 
 test("GitHub previews read only a document and cache the resolved nested source", async () => {
-  const original = { preview: SourcesNative.preview, download: SourcesNative.download };
+  const original = { previewSnapshot: SourcesNative.previewSnapshot, download: SourcesNative.download,
+    fetchSnapshot: SourcesNative.fetchSnapshot };
   let reads = 0;
   const [source] = SourcesNative.marketplaceSources([{ source: "preview/cache", skillId: "demo" }]);
   const resolved = { ...source, subpath: "skills/nested/demo", sourceKey: "github:preview/cache/skills/nested/demo" };
-  SourcesNative.preview = async () => {
+  SourcesNative.fetchSnapshot = async () => snapshot();
+  SourcesNative.previewSnapshot = async () => {
     reads += 1;
     return { source: resolved, metadata: { name: "demo", description: "Preview" },
-      relativeRoot: "skills/nested/demo", revision: "rev",
+      relativeRoot: "skills/nested/demo", revision: "rev", reference: "refs/heads/main",
       skillMd: "---\nname: demo\ndescription: Preview\n---\n# Body\n" };
   };
   SourcesNative.download = async () => { throw new Error("unexpected full Skill download"); };
@@ -109,20 +117,22 @@ test("GitHub previews read only a document and cache the resolved nested source"
 });
 
 test("cancelled GitHub previews cannot populate the cache after a late native completion", async () => {
-  const original = { preview: SourcesNative.preview, cancel: TasksNative.cancel };
+  const original = { preview: SourcesNative.previewSnapshot, cancel: TasksNative.cancel,
+    fetch: SourcesNative.fetchSnapshot };
   const [source] = SourcesNative.marketplaceSources([{ source: "preview/cancel", skillId: "demo" }]);
   let finish!: () => void;
   let started!: () => void;
   let reads = 0;
   const ready = new Promise<void>((resolve) => { started = resolve; });
   TasksNative.cancel = () => {};
-  SourcesNative.preview = async () => {
+  SourcesNative.fetchSnapshot = async () => snapshot();
+  SourcesNative.previewSnapshot = async () => {
     reads += 1;
     if (reads === 1) {
       started();
       await new Promise<void>((resolve) => { finish = resolve; });
     }
-    return { source, metadata: { name: "demo", description: "Preview" }, relativeRoot: ".", revision: "rev",
+    return { source, metadata: { name: "demo", description: "Preview" }, relativeRoot: ".", revision: "rev", reference: "refs/heads/main",
       skillMd: "---\nname: demo\ndescription: Preview\n---\nbody\n" };
   };
   try {
@@ -138,7 +148,8 @@ test("cancelled GitHub previews cannot populate the cache after a late native co
     await loadSkillPreview(source, context);
     expect(reads).toBe(2);
   } finally {
-    SourcesNative.preview = original.preview;
+    SourcesNative.previewSnapshot = original.preview;
+    SourcesNative.fetchSnapshot = original.fetch;
     TasksNative.cancel = original.cancel;
   }
 });
@@ -192,4 +203,44 @@ test("builds canonical marketplace sources", () => {
   expect(website.sourceKey).toBe("well_known:www.example.com/ui");
   expect(website.url).toBe("https://skills.sh/site/www.example.com/ui");
 
+});
+
+test("displayed previews retain their version beyond text and snapshot expiry while local previews use the current revision", async () => {
+  const original = { fetch: SourcesNative.fetchSnapshot, preview: SourcesNative.previewSnapshot, now: Date.now };
+  let clock = original.now();
+  let latest = "older-commit";
+  const fetched: { reference: string | null; revision: string | null }[] = [];
+  Date.now = () => clock;
+  SourcesNative.fetchSnapshot = async (_source, reference, revision) => {
+    fetched.push({ reference, revision });
+    return { reference: reference ?? "refs/heads/main", revision: revision ?? latest, dispose() {} } as RepositorySnapshot;
+  };
+  SourcesNative.previewSnapshot = async (snapshot, source) => ({ source,
+    metadata: { name: "demo", description: "Preview" }, relativeRoot: "skills/demo",
+    reference: snapshot.reference, revision: snapshot.revision, skillMd: "body" });
+  const [source] = SourcesNative.marketplaceSources([{ source: "preview/long-open", skillId: "demo" }]);
+  const task = { id: "isolated-preview-install", onEvent() {}, isCancelRequested: () => false };
+  try {
+    const displayed = await loadSkillPreview(source, { skills: [], dataDir: "D:/isolated" });
+    clock += 6 * 60 * 1000;
+    latest = "newer-commit";
+    const queued = retainMarketInstall(source, displayed);
+    expect(await queued.lease!.run(task, async (snapshot) => snapshot.revision)).toBe("older-commit");
+    queued.lease!.release();
+    expect(fetched[1]).toEqual({ reference: "refs/heads/main", revision: "older-commit" });
+    const fresh = retainMarketInstall(source);
+    expect(await fresh.lease!.run(task, async (snapshot) => snapshot.revision)).toBe("newer-commit");
+    fresh.lease!.release();
+    const local = retainMarketInstall(source, { ...displayed, reference: undefined, revision: "local-commit" });
+    expect(await local.lease!.run(task, async (snapshot) => snapshot.revision)).toBe("newer-commit");
+    local.lease!.release();
+    const [website] = SourcesNative.marketplaceSources([{ source: "keep-source.example", skillId: "demo" }]);
+    const remote = retainMarketInstall(website, { ...displayed, source: { ...website, digest: "cached-digest" } });
+    expect(remote.source).toEqual(website);
+    expect(remote.lease).toBeNull();
+  } finally {
+    SourcesNative.fetchSnapshot = original.fetch;
+    SourcesNative.previewSnapshot = original.preview;
+    Date.now = original.now;
+  }
 });

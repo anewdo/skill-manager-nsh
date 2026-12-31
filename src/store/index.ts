@@ -8,6 +8,7 @@ import { appError, conflictSkillId, describeError, logError, toAppError } from "
 import { inspectSkillDirectories, loadSkillDescriptions, loadSkillDetail as readSkillDetail } from "../lib/library";
 import { LIBRARY_WRITE_KEY, skillSourceLockKey } from "../lib/write-locks";
 import { installFromSource } from "../lib/install";
+import { retainMarketInstall } from "../lib/market";
 import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "../lib/source";
 import { homeDirectory } from "../lib/paths";
 import {
@@ -39,6 +40,7 @@ import type {
   Settings,
   SettingsPatch,
   SkillSource,
+  SkillPreview,
   SkillDetail,
 } from "../lib/types";
 import { createDownloads, type Downloads } from "./downloads";
@@ -119,7 +121,7 @@ export interface AppStore {
     input: StartOperationInput<T> & { kind: "preset_sync" },
     membership?: PresetSyncState["membership"],
   ): string | null;
-  startInstall(source: SkillSource, label: OperationLabel): void;
+  startInstall(source: SkillSource, label: OperationLabel, preview?: SkillPreview): void;
   /** 释放市场安装失败项，再按其来源重试。 */
   retryOperation(id: string): void;
   cancelOperation(id: string): void;
@@ -725,7 +727,7 @@ export function createAppStore(): AppStore {
     }
   }
 
-  function startInstall(source: SkillSource, label: OperationLabel): void {
+  function startInstall(source: SkillSource, label: OperationLabel, preview?: SkillPreview): void {
     const keys = sourceIdentityKeys(source);
     for (const operation of Object.values(queue.operations())) {
       if (operation.state !== "failed" || operation.installSource === undefined ||
@@ -733,12 +735,16 @@ export function createAppStore(): AppStore {
       downloads.dismiss(operation.id);
     }
     if (installStatus(source) !== "available") return;
+    const retained = retainMarketInstall(source, preview);
     startOperation({
       kind: "install",
       installSource: source,
       label,
-      run: (task) => installFromSource(source, task),
-      onTerminal: settleInstall,
+      run: (task) => installFromSource(retained.source, task, retained.lease),
+      onTerminal: (snapshot) => {
+        retained.lease?.release();
+        settleInstall(snapshot);
+      },
     });
   }
 

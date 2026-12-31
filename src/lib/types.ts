@@ -135,6 +135,7 @@ export type OperationTerminal<T = unknown> =
 /** 任务身份、取消状态和事件入口。 */
 export interface OperationTaskContext {
   id: string;
+  signal?: AbortSignal;
   onEvent: (event: OperationEvent) => void;
   isCancelRequested(): boolean;
 }
@@ -239,6 +240,7 @@ export interface SkillPreview {
   description: string;
   skill_md: string;
   revision: string | null;
+  reference?: string | null;
   digest: string | null;
 }
 

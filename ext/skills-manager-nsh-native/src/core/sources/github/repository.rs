@@ -29,6 +29,7 @@ pub(crate) struct PreviewDocument {
 }
 
 /// Reads only the selected SKILL.md, without materializing the skill tree.
+#[cfg(test)]
 pub(crate) fn preview(
     source: &SkillSource,
     network: &NetworkSettings,
@@ -40,7 +41,7 @@ pub(crate) fn preview(
     preview_snapshot(&snapshot, &root, &network.proxy, observer)
 }
 
-fn preview_snapshot(
+pub(crate) fn preview_snapshot(
     snapshot: &super::snapshot::RepositorySnapshot,
     root: &str,
     proxy: &ProxySettings,
@@ -144,7 +145,7 @@ pub fn download(
     Ok(downloaded)
 }
 
-fn fetch_source_snapshot(
+pub(crate) fn fetch_source_snapshot(
     source: &SkillSource,
     network: &NetworkSettings,
     staging_dir: &Path,
@@ -1396,5 +1397,91 @@ mod tests {
                 .unwrap()
                 .tree
         );
+    }
+
+    #[test]
+    fn shared_snapshot_previews_and_stages_keep_revision_and_isolate_files() {
+        let repository = TempDir::new();
+        let staging = TempDir::new();
+        init_repository(repository.path());
+        git(
+            repository.path(),
+            &["config", "uploadpack.allowFilter", "true"],
+        );
+        write_skill(repository.path(), "skills/one", "one");
+        write_skill(repository.path(), "skills/two", "two");
+        fs::write(repository.path().join("skills/one/asset.txt"), "old asset").unwrap();
+        commit(repository.path());
+        let network = NetworkSettings::default();
+        let snapshot = super::super::snapshot::RepositorySnapshot::fetch(
+            staging.path(),
+            &repository_url(repository.path()),
+            "HEAD",
+            &network,
+            &SilentObserver,
+        )
+        .unwrap();
+        let first =
+            preview_snapshot(&snapshot, "skills/one", &network.proxy, &SilentObserver).unwrap();
+        let second =
+            preview_snapshot(&snapshot, "skills/two", &network.proxy, &SilentObserver).unwrap();
+        assert_eq!(first.revision, second.revision);
+        assert_eq!(first.metadata.name, "one");
+        assert_eq!(second.metadata.name, "two");
+
+        let cancelled = download_into_staging(
+            &snapshot,
+            "skills/one",
+            staging.path(),
+            &network.proxy,
+            &crate::core::operations::test_context(true),
+        )
+        .unwrap_err();
+        assert_eq!(cancelled.code, ErrorCode::Cancelled);
+        let missing = download_into_staging(
+            &snapshot,
+            "skills/missing",
+            staging.path(),
+            &network.proxy,
+            &SilentObserver,
+        )
+        .unwrap_err();
+        assert_eq!(missing.code, ErrorCode::NotFound);
+        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 1);
+
+        fs::write(repository.path().join("skills/one/asset.txt"), "new asset").unwrap();
+        commit(repository.path());
+        let staged = download_into_staging(
+            &snapshot,
+            "skills/one",
+            staging.path(),
+            &network.proxy,
+            &SilentObserver,
+        )
+        .unwrap();
+        let again = download_into_staging(
+            &snapshot,
+            "skills/one",
+            staging.path(),
+            &network.proxy,
+            &SilentObserver,
+        )
+        .unwrap();
+        assert_eq!(staged.revision.as_deref(), Some(first.revision.as_str()));
+        assert_eq!(
+            fs::read_to_string(staged.skill_root.join("asset.txt")).unwrap(),
+            "old asset"
+        );
+        assert_ne!(staged.skill_root, again.skill_root);
+        assert!(!staged.skill_root.join("../two").exists());
+
+        let checkout = snapshot.checkout.clone();
+        drop(staged);
+        assert!(checkout.exists());
+        drop(snapshot);
+        assert!(!checkout.exists());
+        assert!(again.skill_root.exists());
+        drop(again);
+        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
     }
 }
