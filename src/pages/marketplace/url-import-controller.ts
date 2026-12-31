@@ -72,20 +72,14 @@ export function createUrlImportController(store: AppStore) {
     selectedIds.set(new Set(checked ? candidates().map((candidate) => candidate.id) : []));
   }
 
-  async function settle(snapshot: OperationTerminal<LocalImportReport>): Promise<void> {
+  function settle(snapshot: OperationTerminal<LocalImportReport>): void {
     const { report: result, tone } = settledImport(snapshot, submitted);
     report.set(result);
     selectedIds.set(new Set<string>());
     store.notify(tone, summarizeImport(result, store.text));
-    try {
-      discovery.set(urlImportSession.snapshot());
-      await store.refreshSkills();
-    } catch (failure) {
-      store.notify("error", store.errorText(toAppError(failure)));
-    } finally {
-      submitted = [];
-      pendingId.set(null);
-    }
+    discovery.set(urlImportSession.snapshot());
+    submitted = [];
+    pendingId.set(null);
   }
 
   function importSelected(): void {
@@ -98,7 +92,7 @@ export function createUrlImportController(store: AppStore) {
       store.startOperation({
         kind: "import_url",
         run: (task) => urlImportSession.importSelected(session.session_id, ids, task),
-        onTerminal: (snapshot) => void settle(snapshot),
+        onTerminal: settle,
       }),
     );
   }

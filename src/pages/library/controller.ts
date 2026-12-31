@@ -434,9 +434,6 @@ export function createLibraryController(store: AppStore) {
     const result = snapshot.result;
     const deleted = result.deleted.length;
     const failures = result.failed;
-    if (failures.some((failure) => failure.error.code === "LOCAL_MODIFIED")) {
-      void store.refreshSkills();
-    }
     clearSelection();
     selecting.set(false);
     if (!result.cancelled && deleted === 0 && failures.length === 1) {

@@ -164,7 +164,7 @@ export function createUpdateCheckScheduler(
       const handle = options.runBackground(
         (context) => options.runCheck(ids, context),
         (event) => {
-          if (event.type === "library-changed") {
+          if (event.type === "library-metadata-changed") {
             refresh.promise = options.refreshSkills();
           }
         },

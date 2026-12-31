@@ -7,7 +7,7 @@ import type {
   Language,
   LocalReimportConfirmation,
   LocalState,
-  OperationEvent,
+  OperationEvent as NativeOperationEvent,
   OperationProgress,
   ProxyMode,
   SkillMetadata,
@@ -47,7 +47,6 @@ export type {
   Language,
   LocalReimportConfirmation,
   LocalState,
-  OperationEvent,
   OperationProgress,
   PathInfo,
   PendingInspection,
@@ -84,6 +83,8 @@ export type {
 
 export type LeaderboardKind = "all_time" | "trending" | "hot";
 export type InstallStatus = "available" | "queued" | "installing" | "installed";
+export type OperationEvent = NativeOperationEvent | { type: "library-metadata-changed" };
+export type OperationChange = Exclude<OperationEvent, { type: "progress" }>;
 
 export type OperationState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 export type OperationKind =

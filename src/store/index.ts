@@ -4,7 +4,7 @@ import { computeAgentSummaries, loadAgentAdapters } from "../lib/agents";
 import * as api from "../lib/api";
 import { busyDeploymentAgents, loadDeploymentSummary } from "../lib/deploy";
 import { appError, conflictSkillId, describeError, logError, toAppError } from "../lib/errors";
-import { loadSkillDescriptions, loadSkills } from "../lib/library";
+import { inspectSkillDirectories, loadSkillDescriptions } from "../lib/library";
 import { installFromSource } from "../lib/install";
 import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "../lib/source";
 import { homeDirectory } from "../lib/paths";
@@ -30,6 +30,7 @@ import type {
   InstallResult,
   InstallStatus,
   OperationLabel,
+  OperationChange,
   OperationTerminal,
   Preset,
   ReleaseFailure,
@@ -51,6 +52,9 @@ export interface AppStore {
   readonly skillsError: Signal<AppError | null>;
   /** The SKILL.md description of each Skill, by Skill id; unreadable ones are left out. */
   readonly descriptions: Signal<Readonly<Record<string, string>>>;
+  readonly libraryRefreshing: Signal<boolean>;
+  readonly libraryRevision: Signal<number>;
+  readonly deploymentRevision: Signal<number>;
   /** Every built-in and custom Agent, in navigation order. */
   readonly agents: Signal<AgentSummary[]>;
   /** Stored custom Agent records, including their unconfigured project paths. */
@@ -78,7 +82,7 @@ export interface AppStore {
   start(): void;
   refreshSettings(): Promise<void>;
   refreshSkills(): Promise<void>;
-  refreshDescriptions(): Promise<void>;
+  refreshLibrary(): Promise<void>;
   refreshAgents(): Promise<void>;
   refreshPresets(): Promise<void>;
   createPreset(name: string): Promise<Preset>;
@@ -119,6 +123,9 @@ export function createAppStore(): AppStore {
   const skills = signal<InstalledSkill[]>([]);
   const skillsError = signal<AppError | null>(null);
   const descriptions = signal<Readonly<Record<string, string>>>({});
+  const libraryRefreshing = signal(false);
+  const libraryRevision = signal(0);
+  const deploymentRevision = signal(0);
   const agents = signal<AgentSummary[]>([]);
   const agentRecords = signal<AgentRecord[]>([]);
   const agentsError = signal<AppError | null>(null);
@@ -135,15 +142,6 @@ export function createAppStore(): AppStore {
     cancelTask: (id) => api.cancelTask(id),
     registerTask: (id) => api.registerTask(id),
     unregisterTask: (id) => api.unregisterTask(id),
-    onLibraryChanged: () => {
-      void refreshSkills();
-      void refreshDescriptions();
-      void refreshDeployments();
-      void refreshPresets();
-    },
-    onDeploymentChanged: () => {
-      void refreshAgents().then(refreshDeployments);
-    },
     onProgress: (snapshot) => downloads.sample(snapshot),
     onTerminal: (snapshot) => {
       if (snapshot.state === "failed") {
@@ -186,6 +184,10 @@ export function createAppStore(): AppStore {
 
   let started = false;
   let skillsRequest = 0;
+  let libraryRequest = 0;
+  let libraryRefresh: Promise<void> = Promise.resolve();
+  let directoryWrites: Promise<void> = Promise.resolve();
+  let deploymentsRequest = 0;
   let skillsRefreshing: Promise<void> = Promise.resolve();
   let presetsRequest = 0;
   let agentsRequest = 0;
@@ -204,43 +206,63 @@ export function createAppStore(): AppStore {
     toasts.push("error", errorText(toAppError(error)));
   }
 
-  function refreshSkills(): Promise<void> {
+  /** 元数据刷新等待在途本地刷新，避免覆盖新发现的缺失状态。 */
+  function refreshSkills(inspectLocal = false): Promise<void> {
     const request = ++skillsRequest;
+    const localRequest = inspectLocal ? ++libraryRequest : libraryRequest;
+    const preceding = inspectLocal ? directoryWrites : libraryRefresh;
+    if (inspectLocal) libraryRefreshing.set(true);
     const task = (async () => {
       try {
-        const list = await loadSkills();
-        if (request !== skillsRequest) {
+        await preceding;
+        const records = await api.storeSkills();
+        if (!inspectLocal) {
+          if (request !== skillsRequest) return;
+          skills.set(records);
+          skillsError.set(null);
+          autoUpdates?.skillsChanged();
           return;
         }
-        skills.set(list);
+        const plan = await inspectSkillDirectories(records);
+        if (localRequest !== libraryRequest) return;
+        if (plan.updates.length > 0) {
+          const writes = queue.runWithWriteLock(async () => {
+            const now = Date.now();
+            for (const update of plan.updates) {
+              if (localRequest !== libraryRequest) return;
+              await api.updateSkillLocalState(update.id, update.currentHash, update.state, now);
+            }
+          });
+          directoryWrites = writes.then(() => undefined, () => undefined);
+          await writes;
+        }
+        if (localRequest !== libraryRequest) return;
+        skills.set(plan.skills);
         skillsError.set(null);
+        libraryRevision.set(libraryRevision() + 1);
         autoUpdates?.skillsChanged();
-      } catch (error) {
-        if (request !== skillsRequest) {
-          return;
+        const summaries = await loadSkillDescriptions(plan.skills);
+        if (localRequest !== libraryRequest) return;
+        const bySkill: Record<string, string> = {};
+        for (const item of summaries) {
+          if (item.description !== null) bySkill[item.skill_id] = item.description;
         }
-        skillsError.set(toAppError(error));
+        descriptions.set(bySkill);
+      } catch (error) {
+        if (inspectLocal ? localRequest === libraryRequest : request === skillsRequest) {
+          skillsError.set(toAppError(error));
+        }
+      } finally {
+        if (inspectLocal && localRequest === libraryRequest) libraryRefreshing.set(false);
       }
     })();
+    if (inspectLocal) libraryRefresh = task;
     skillsRefreshing = Promise.all([skillsRefreshing, task]).then(() => undefined);
     return task;
   }
 
-  /** Reads every Skill's SKILL.md description; a failure leaves the last ones in place. */
-  async function refreshDescriptions(): Promise<void> {
-    try {
-      const list = await loadSkillDescriptions();
-      const bySkill: Record<string, string> = {};
-      for (const item of list) {
-        if (item.description !== null) {
-          bySkill[item.skill_id] = item.description;
-        }
-      }
-      descriptions.set(bySkill);
-    } catch (error) {
-      logError(toAppError(error), "descriptions");
-      // The library still reads without descriptions; the next change retries.
-    }
+  function refreshLibrary(): Promise<void> {
+    return refreshSkills(true);
   }
 
   async function refreshPresets(): Promise<void> {
@@ -287,8 +309,10 @@ export function createAppStore(): AppStore {
   }
 
   async function refreshDeployments(): Promise<void> {
+    const request = ++deploymentsRequest;
     try {
       const list = await loadDeploymentSummary();
+      if (request !== deploymentsRequest) return;
       const bySkill: Record<string, DeploymentAgent[]> = {};
       for (const summary of list) {
         bySkill[summary.skill_id] = summary.agents;
@@ -492,8 +516,7 @@ export function createAppStore(): AppStore {
     downloads.start();
     const settingsLoaded = loadSettings();
     settingsReady = settingsLoaded;
-    const skillsLoaded = refreshSkills();
-    void refreshDescriptions();
+    const skillsLoaded = refreshLibrary();
     void refreshAgents();
     void refreshDeployments();
     void refreshPresets();
@@ -538,7 +561,47 @@ export function createAppStore(): AppStore {
   }
 
   function startOperation<T>(input: StartOperationInput<T>): string {
-    return queue.start(input);
+    const changes = new Set<OperationChange["type"]>();
+    let finished = false;
+    let targetInvalidated = false;
+    function invalidateTarget(): void {
+      if (targetInvalidated) return;
+      targetInvalidated = true;
+      if (!changes.has("library-changed")) deploymentRevision.set(deploymentRevision() + 1);
+    }
+    function refreshChange(type: OperationChange["type"]): void {
+      if (type === "library-changed") {
+        void refreshLibrary();
+        if (input.kind === "delete") void refreshPresets();
+      } else if (type === "library-metadata-changed") {
+        if (!changes.has("library-changed")) void refreshSkills();
+      } else {
+        invalidateTarget();
+        void refreshAgents();
+        void refreshDeployments();
+      }
+    }
+    return queue.start({
+      ...input,
+      onTerminal: (snapshot) => {
+        finished = true;
+        if (input.kind === "deploy" || input.kind === "undeploy" ||
+          input.kind === "clear_dangling_link" || input.kind === "preset_sync") invalidateTarget();
+        for (const type of changes) refreshChange(type);
+        input.onTerminal?.(snapshot);
+      },
+    }, (event) => {
+      if (changes.has(event.type) || (event.type === "library-metadata-changed" && changes.has("library-changed"))) {
+        return;
+      }
+      changes.add(event.type);
+      if (event.type === "deployment-changed") ++deploymentsRequest;
+      else {
+        ++skillsRequest;
+        if (event.type === "library-changed") ++libraryRequest;
+      }
+      if (finished) refreshChange(event.type);
+    });
   }
 
   function retryOperation(id: string): void {
@@ -571,8 +634,6 @@ export function createAppStore(): AppStore {
     const result = snapshot.result;
     const name = result.displayName;
     skills.set([...skills().filter((skill) => skill.id !== result.id), result]);
-    void refreshSkills();
-    void refreshDescriptions();
     toasts.push("success", text("install.succeeded", { name }));
     if (result.unmanaged_copy) {
       toasts.push(
@@ -593,7 +654,7 @@ export function createAppStore(): AppStore {
       downloads.dismiss(operation.id);
     }
     if (installStatus(source) !== "available") return;
-    queue.start({
+    startOperation({
       kind: "install",
       installSource: source,
       label,
@@ -612,6 +673,9 @@ export function createAppStore(): AppStore {
     skills,
     skillsError,
     descriptions,
+    libraryRefreshing,
+    libraryRevision,
+    deploymentRevision,
     agents,
     agentRecords,
     agentsError,
@@ -630,7 +694,7 @@ export function createAppStore(): AppStore {
     start,
     refreshSettings: loadSettings,
     refreshSkills,
-    refreshDescriptions,
+    refreshLibrary,
     refreshAgents,
     refreshPresets,
     createPreset,

@@ -27,6 +27,7 @@ export function skillRootPath(dataDir: string, rootRelpath: string): string {
 export interface MissingSkillUpdate {
   id: string;
   currentHash: string | null;
+  state: "missing" | "unknown";
 }
 
 export interface MissingPlan {
@@ -34,7 +35,7 @@ export interface MissingPlan {
   updates: MissingSkillUpdate[];
 }
 
-/** Marks Skills whose library directory is gone as missing. */
+/** 标记已登记目录的缺失及恢复，恢复后留待显式内容校验。 */
 export function planMissingSkills(
   skills: readonly InstalledSkill[],
   infos: readonly ({ exists: boolean; error: string | null } | undefined)[],
@@ -44,8 +45,12 @@ export function planMissingSkills(
     const info = infos[index];
     const missing = info !== undefined && !info.exists && info.error === null;
     if (missing && skill.localState !== "missing") {
-      updates.push({ id: skill.id, currentHash: skill.currentHash });
+      updates.push({ id: skill.id, currentHash: skill.currentHash, state: "missing" });
       return { ...skill, localState: "missing" as LocalState };
+    }
+    if (info?.exists && skill.localState === "missing") {
+      updates.push({ id: skill.id, currentHash: null, state: "unknown" });
+      return { ...skill, currentHash: null, localState: "unknown" as LocalState };
     }
     return skill;
   });
@@ -63,19 +68,18 @@ export function localStateFromBaseline(
   return baselineHash === currentHash ? "clean" : "modified";
 }
 
-/** Lists the library, marking Skills whose files disappeared as missing. */
-export async function loadSkills(): Promise<InstalledSkill[]> {
+/** 检查已登记目录，只返回计划；调用方确认刷新代次后再持久化。 */
+export async function inspectSkillDirectories(records: readonly InstalledSkill[]): Promise<MissingPlan> {
   const dataDir = appDataDirectory();
-  const records = await api.storeSkills();
   if (records.length === 0) {
-    return [];
+    return { skills: [], updates: [] };
   }
   const roots = records.map((skill) => skillRootPath(dataDir, skill.rootRelpath));
   const infos = await Promise.all(
     roots.map(async (root) => {
       try {
-        await lstat(root);
-        return { exists: true, error: null };
+        const stats = await lstat(root);
+        return { exists: stats.isDirectory() && !stats.isSymbolicLink(), error: null };
       } catch (error) {
         if (isEnoent(error)) {
           return { exists: false, error: null };
@@ -84,18 +88,12 @@ export async function loadSkills(): Promise<InstalledSkill[]> {
       }
     }),
   );
-  const plan = planMissingSkills(records, infos);
-  const now = Date.now();
-  for (const update of plan.updates) {
-    await api.updateSkillLocalState(update.id, update.currentHash, "missing", now);
-  }
-  return plan.skills;
+  return planMissingSkills(records, infos);
 }
 
 /** Reads every Skill's SKILL.md description; unreadable manifests come back null. */
-export async function loadSkillDescriptions(): Promise<SkillDescription[]> {
+export async function loadSkillDescriptions(records: readonly InstalledSkill[]): Promise<SkillDescription[]> {
   const dataDir = appDataDirectory();
-  const records = await api.storeSkills();
   const descriptions: SkillDescription[] = [];
   for (const skill of records) {
     descriptions.push({
@@ -264,6 +262,7 @@ export async function deleteSkills(
         report.cancelled = true;
         break;
       }
+      if (failure.code === "LOCAL_MODIFIED") context.onEvent({ type: "library-metadata-changed" });
       report.failed.push({ id: skill.id, error: failure });
     }
   }

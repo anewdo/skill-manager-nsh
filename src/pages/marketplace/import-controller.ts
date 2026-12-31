@@ -167,7 +167,7 @@ export function createImportController(store: AppStore) {
 
   let submitted: ImportCandidate[] = [];
 
-  async function settleLocal(snapshot: OperationTerminal<LocalImportReport>): Promise<void> {
+  function settleLocal(snapshot: OperationTerminal<LocalImportReport>): void {
     const { report, tone } = settledImport(snapshot, submitted);
     localReport.set(report);
     localSelectedIds.set(new Set<string>());
@@ -191,15 +191,9 @@ export function createImportController(store: AppStore) {
         );
       }
     }
-    try {
-      localDiscovery.set(localImportSession.snapshot());
-      await store.refreshSkills();
-    } catch (error) {
-      store.notify("error", store.errorText(toAppError(error)));
-    } finally {
-      submitted = [];
-      localPendingId.set(null);
-    }
+    localDiscovery.set(localImportSession.snapshot());
+    submitted = [];
+    localPendingId.set(null);
   }
 
   function cancelLocal(): void {
@@ -223,7 +217,7 @@ export function createImportController(store: AppStore) {
             projectRoot: null,
           }))),
         run: (task) => localImportSession.importSelected(ids, task, inspection.changes),
-        onTerminal: (snapshot) => void settleLocal(snapshot),
+        onTerminal: settleLocal,
       }),
     );
   }

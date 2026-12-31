@@ -208,8 +208,6 @@ test("released tasks forward late change events while ignoring progress", async 
   const done = deferred<void>();
   const queue = createOperationQueue({
     cancelTask: () => {},
-    onLibraryChanged: () => changed.push("library"),
-    onDeploymentChanged: () => changed.push("deployment"),
     onProgress: () => changed.push("progress"),
   });
   queue.start({ kind: "install", run: async (context) => { forward = context.onEvent; return "done"; },
@@ -217,7 +215,7 @@ test("released tasks forward late change events while ignoring progress", async 
       expect(queue.operation(snapshot.id)?.result).toBe("done");
       done.resolve();
     },
-  });
+  }, (event) => changed.push(event.type === "library-changed" ? "library" : "deployment"));
   await done.promise;
   expect(queue.operations()).toEqual({});
   forward({ type: "library-changed" });

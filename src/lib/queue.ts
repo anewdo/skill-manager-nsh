@@ -15,6 +15,7 @@ import type {
   OperationContext,
   OperationTaskContext,
   OperationEvent,
+  OperationChange,
   SkillSource,
 } from "./types";
 
@@ -25,8 +26,6 @@ export interface OperationQueueOptions {
   registerTask?(id: string): Promise<void> | void;
   /** Unregisters the operation task's cancellation token after the operation finishes. */
   unregisterTask?(id: string): Promise<void> | void;
-  onLibraryChanged?(): void;
-  onDeploymentChanged?(): void;
   onProgress?(snapshot: OperationSnapshot): void;
   onTerminal?(snapshot: OperationTerminal): void;
   onCancelFailed?(error: AppError): void;
@@ -72,7 +71,7 @@ export interface BackgroundRun<T> {
 
 export interface OperationQueue {
   readonly operations: Signal<Record<string, OperationSnapshot>>;
-  start<T>(input: StartOperationInput<T>): string;
+  start<T>(input: StartOperationInput<T>, onChange?: (event: OperationChange) => void): string;
   cancel(id: string): void;
   dismissFailed(id: string): void;
   operation(id: string): OperationSnapshot | null;
@@ -160,7 +159,9 @@ function createTaskControl(id: string, options: TaskControlOptions): TaskControl
 /** 前台网络 FIFO 与按资源互斥的本地任务共用执行和终态流程。 */
 export function createOperationQueue(options: OperationQueueOptions): OperationQueue {
   const operations = signal<Record<string, OperationSnapshot>>({});
-  const pendingRuns = new Map<string, StartOperationInput<unknown>>();
+  const pendingRuns = new Map<string, StartOperationInput<unknown> & {
+    onChange?: (event: OperationChange) => void;
+  }>();
   const terminalHandlers = new Map<string, (snapshot: OperationTerminal) => void>();
   const networkQueue: string[] = [];
   let draining = false;
@@ -236,13 +237,9 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     if (operations()[id]?.state === "failed") release(id);
   }
 
-  function handleEvent(id: string, event: OperationEvent): void {
-    if (event.type === "library-changed") {
-      options.onLibraryChanged?.();
-      return;
-    }
-    if (event.type === "deployment-changed") {
-      options.onDeploymentChanged?.();
+  function handleEvent(id: string, event: OperationEvent, onChange?: (event: OperationChange) => void): void {
+    if (event.type !== "progress") {
+      onChange?.(event);
       return;
     }
     const current = operations()[id];
@@ -282,7 +279,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       }
       const context: OperationTaskContext = {
         id,
-        onEvent: (event) => handleEvent(id, event),
+        onEvent: (event) => handleEvent(id, event, input.onChange),
         isCancelRequested: () => operations()[id]?.cancel_requested ?? false,
       };
       const result = input.locks !== undefined
@@ -326,7 +323,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     }
   }
 
-  function start<T>(input: StartOperationInput<T>): string {
+  function start<T>(input: StartOperationInput<T>, onChange?: (event: OperationChange) => void): string {
     const id = nextId();
     const now = Date.now();
     const snapshot: OperationSnapshot = {
@@ -346,7 +343,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       created_at: now,
       updated_at: now,
     };
-    pendingRuns.set(id, input);
+    pendingRuns.set(id, { ...input, ...(onChange !== undefined ? { onChange } : {}) });
     const onTerminal = input.onTerminal;
     if (onTerminal !== undefined) {
       // 异构任务按 id 存储；此回调只接收同一个 run 的终态。

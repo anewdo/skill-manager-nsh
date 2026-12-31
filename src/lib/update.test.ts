@@ -67,7 +67,7 @@ test("update checks preserve completed checks and original failures across cance
     expect(recordCancelled.checked).toEqual([]);
     expect(recordCancelled.failed.map((item) => [item.id, item.error.code])).toEqual([["one", "NETWORK"]]);
     expect(recordCancelled.cancelled).toBe(true);
-    expect(events.filter((event) => event.type === "library-changed").length).toBe(3);
+    expect(events.filter((event) => event.type === "library-metadata-changed").length).toBe(3);
   } finally {
     StoreNative.skill = original.skill;
     SourcesNative.canonicalize = original.canonicalize;

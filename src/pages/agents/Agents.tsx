@@ -1,4 +1,4 @@
-import { computed, List, Scroll, View, windowSize } from "nsh";
+import { computed, effect, List, reduceMotion, Scroll, signal, untracked, View, windowSize } from "nsh";
 import { AgentBrand } from "../../components/agent-brand";
 import { Icon, type IconName } from "../../components/icon";
 import {
@@ -19,6 +19,7 @@ import {
   SkeletonCards,
   Switch,
   TextField,
+  Tooltip,
 } from "../../components/ui";
 import type { MessageKey } from "../../i18n";
 import { deployReasonKey } from "../../lib/deploy";
@@ -84,12 +85,13 @@ function EntryCard(props: {
   onClear: (entry: AgentDirectoryEntry) => void;
   cleanupBusy: boolean;
   cleanupDisabled: boolean;
+  leaving: boolean;
 }) {
   return (
     <Card
       class="min-h-[110px] flex-1 gap-1 px-4 py-2.5"
-      interactive
-      onPress={props.entry.previewable ? () => props.onOpen(props.entry) : undefined}
+      interactive={!props.leaving}
+      onPress={!props.leaving && props.entry.previewable ? () => props.onOpen(props.entry) : undefined}
       testID={`agent-entry-${props.entry.name}`}
     >
       <Label lines={1}>{props.entry.display_name ?? props.entry.name}</Label>
@@ -130,6 +132,44 @@ function EntryCard(props: {
         />
       </View>
     </Card>
+  );
+}
+
+function SummaryNumber(props: { value: number | null | undefined; align: "start" | "end" }) {
+  const displayed = signal<number | null>(props.value ?? null);
+  const visible = signal(true);
+  effect(() => {
+    const value = props.value;
+    const reduced = reduceMotion();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    untracked(() => {
+      if (reduced) {
+        displayed.set(value ?? null);
+        visible.set(true);
+      } else if (value !== undefined) {
+        if (value === displayed()) {
+          visible.set(true);
+        } else if (displayed() === null) {
+          displayed.set(value);
+          visible.set(true);
+        } else {
+          visible.set(false);
+          timer = setTimeout(() => {
+            displayed.set(value);
+            visible.set(true);
+          }, 80);
+        }
+      }
+    });
+    return () => clearTimeout(timer);
+  });
+  return (
+    <View
+      class={`w-10 items-${props.align} motion-safe:transition-opacity ${visible() ? "duration-140" : "duration-80"}`}
+      style={{ opacity: visible() ? 1 : 0 }}
+    >
+      <Label variant="caption" tone="muted" lines={1}>{displayed() ?? "—"}</Label>
+    </View>
   );
 }
 
@@ -288,24 +328,32 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
     }
     return "—";
   };
+  const summaryValue = (key: "managed" | "total") => {
+    const value = c.summary();
+    return value == null ? value : value[key];
+  };
 
   return (
     <Page>
       <PageHeader title={text("workspace.title")} />
-      <View class="flex-col items-start gap-1 px-6 pb-3">
-        <Label variant="caption" tone="muted" selectable testID="workspace-path">
-          {`${text("workspace.path")}: ${pathText()}`}
-        </Label>
-        <If when={c.snapshot()}>
-          {() => (
-            <Label variant="caption" tone="muted" testID="agents-skill-summary">
-              {text("agents.skillSummary", {
-                managed: c.skillSummary().managed,
-                total: c.skillSummary().total,
-              })}
-            </Label>
-          )}
-        </If>
+      <View class="h-12 min-w-0 flex-col items-start gap-1 px-6 pb-3">
+        <View class="h-4 w-full min-w-0" tooltip={
+          <Tooltip align="start" class="max-w-[480px]">
+            <Label variant="caption" selectable>{pathText()}</Label>
+          </Tooltip>
+        }>
+          <Label class="w-full min-w-0" variant="caption" tone="muted" lines={1} selectable testID="workspace-path">
+            {`${text("workspace.path")}: ${pathText()}`}
+          </Label>
+        </View>
+        <View class="h-4 flex-row items-center gap-2" testID="agents-skill-summary">
+          <Label variant="caption" tone="muted">{text("agents.skillSummary")}</Label>
+          <View class="flex-row items-center gap-1">
+            <SummaryNumber value={summaryValue("managed")} align="end" />
+            <Label variant="caption" tone="muted">/</Label>
+            <SummaryNumber value={summaryValue("total")} align="start" />
+          </View>
+        </View>
       </View>
 
       <View class="flex-row items-center pb-3">
@@ -379,7 +427,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                   <If
                     when={viewState() === "unavailable"}
                     else={
-                        <If when={c.agent()}>
+                        <If when={c.agent() !== null}>
                           {() => (
                             <View class="min-h-0 flex-1">
                               <If when={c.pendingInspection().notes.length > 0}>
@@ -436,7 +484,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                   )}
                                 </If>
 
-                                  <If when={c.snapshot()?.error ?? null}>
+                                  <If when={c.scanError() ?? c.snapshot()?.error ?? null}>
                                     {(error) => (
                                       <View class="pb-3">
                                         <Notices>
@@ -481,55 +529,64 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                     )}
                                   </If>
 
-                                  <If when={c.snapshot() === null}>
-                                    {() => <SkeletonCards columns={columns()} />}
-                                  </If>
-
-                                  <If when={c.snapshot()?.exists === false}>
-                                    {() => (
-                                      <EmptyState
-                                        icon="folder"
-                                        title={text("agents.empty")}
-                                      />
-                                    )}
-                                  </If>
-
-                                  <If when={c.snapshot()?.exists === true && c.entries().length === 0}>
-                                    {() => (
-                                      <EmptyState
-                                        icon="folder"
-                                        title={text("agents.noEntries")}
-                                      />
-                                    )}
-                                  </If>
-
-                                  <If when={c.entries().length > 0 && c.filtered().length === 0}>
-                                    {() => <EmptyState icon="searchX" title={text("common.noMatches")} />}
-                                  </If>
-
-                                  <If when={c.filtered().length > 0}>
-                                    {() => (
-                                      <List<AgentDirectoryEntry>
-                                        each={c.filtered()}
-                                        numColumns={columns()}
-                                        estimatedItemSize={110}
-                                        class="flex-1"
-                                        contentClass="gap-3 px-6 pt-2 pb-6"
-                                        testID="agents-list"
-                                      >
-                                        {(entry) => (
-                                          <EntryCard
-                                            text={text}
-                                            entry={entry()}
-                                            onOpen={(value) => void c.openPreview(value)}
-                                            onClear={c.clearDanglingLink}
-                                            cleanupBusy={c.cleanupBusy(entry())}
-                                            cleanupDisabled={c.cleanupDisabled(entry())}
+                                  <View class="relative min-h-0 flex-1">
+                                    <If when={c.showLoading() && !c.cardsLeaving()}>
+                                      {() => (
+                                        <View class="absolute inset-0">
+                                          <SkeletonCards columns={columns()} />
+                                        </View>
+                                      )}
+                                    </If>
+                                    <View
+                                      class={`min-h-0 flex-1 motion-safe:transition-opacity ${c.cardsLeaving() ? "duration-80" : "duration-140"}`}
+                                      style={{ opacity: c.cardsVisible() ? 1 : 0, pointerEvents: c.cardsLeaving() ? "none" : "auto" }}
+                                    >
+                                      <If when={c.cardSnapshot()?.exists === false}>
+                                        {() => (
+                                          <EmptyState
+                                            icon="folder"
+                                            title={text("agents.empty")}
                                           />
                                         )}
-                                      </List>
-                                    )}
-                                  </If>
+                                      </If>
+
+                                      <If when={c.cardSnapshot()?.exists === true && c.cardEntries().length === 0}>
+                                        {() => (
+                                          <EmptyState
+                                            icon="folder"
+                                            title={text("agents.noEntries")}
+                                          />
+                                        )}
+                                      </If>
+
+                                      <If when={c.cardEntries().length > 0 && c.cardFiltered().length === 0}>
+                                        {() => <EmptyState icon="searchX" title={text("common.noMatches")} />}
+                                      </If>
+
+                                      <View class="min-h-0 flex-1" style={{ display: c.cardFiltered().length > 0 ? "flex" : "none" }}>
+                                        <List<AgentDirectoryEntry>
+                                          each={c.cardFiltered()}
+                                          numColumns={columns()}
+                                          estimatedItemSize={110}
+                                          class="flex-1"
+                                          contentClass="gap-3 px-6 pt-2 pb-6"
+                                          testID="agents-list"
+                                        >
+                                          {(entry) => (
+                                            <EntryCard
+                                              text={text}
+                                              entry={entry()}
+                                              onOpen={(value) => void c.openPreview(value)}
+                                              onClear={c.clearDanglingLink}
+                                              cleanupBusy={c.cleanupBusy(entry())}
+                                              cleanupDisabled={c.cleanupDisabled(entry())}
+                                              leaving={c.cardsLeaving()}
+                                            />
+                                          )}
+                                        </List>
+                                      </View>
+                                    </View>
+                                  </View>
                                 </View>
                               )}
                             </If>
@@ -594,7 +651,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
       <Drawer
         open={c.drawerOpen()}
         title={text("agents.deploy.title", { name: c.targetName() })}
-        subtitle={c.drawer()?.root_path}
+        subtitle={c.targetRoot() ?? undefined}
         closeLabel={text("common.close")}
         onClose={c.closeDrawer}
         footer={
@@ -628,8 +685,11 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
             testID="deploy-search"
           />
 
-          <If when={c.drawer() === null}>
+          <If when={c.drawer() === null && c.drawerError() === null}>
             {() => <LoadingState label={text("common.loading")} />}
+          </If>
+          <If when={c.drawerError()}>
+            {(error) => <Banner tone="danger" message={props.store.errorText(error())} />}
           </If>
 
           <If when={c.pendingInspection().notes.length > 0}>
@@ -666,8 +726,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
             {() => <EmptyState icon="searchX" title={text("common.noMatches")} />}
           </If>
 
-          <If when={c.deployRows().length > 0}>
-            {() => (
+          <View class="min-h-0 flex-1" style={{ display: c.deployRows().length > 0 ? "flex" : "none" }}>
               <List<DeploymentRowView>
                 each={c.deployRows()}
                 estimatedItemSize={54}
@@ -684,8 +743,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                   />
                 )}
               </List>
-            )}
-          </If>
+          </View>
 
           <If when={c.drawerOpen()}>
             {() => <Toasts store={props.store} placement="topCenter" />}

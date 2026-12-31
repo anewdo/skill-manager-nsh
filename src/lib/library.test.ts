@@ -62,11 +62,16 @@ test("plans missing Skills and derives local state from the baseline", () => {
     pathInfo({ exists: true, isDir: true }),
   ]);
   expect(plan.skills.map((item) => item.localState)).toEqual(["missing", "missing", "clean"]);
-  expect(plan.updates).toEqual([{ id: "gone", currentHash: "hash" }]);
+  expect(plan.updates).toEqual([{ id: "gone", currentHash: "hash", state: "missing" }]);
 
   const unreadable = planMissingSkills([skill("one", "clean")], [pathInfo({ error: "denied" })]);
   expect(unreadable.skills[0].localState).toBe("clean");
   expect(unreadable.updates).toEqual([]);
+
+  const restored = planMissingSkills([skill("restored", "missing")], [pathInfo({ exists: true, isDir: true })]);
+  expect(restored.skills[0].localState).toBe("unknown");
+  expect(restored.skills[0].currentHash).toBeNull();
+  expect(restored.updates).toEqual([{ id: "restored", currentHash: null, state: "unknown" }]);
 
   expect(localStateFromBaseline(null, "hash")).toBe("unknown");
   expect(localStateFromBaseline("hash", "hash")).toBe("clean");

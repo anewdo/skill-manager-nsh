@@ -1,9 +1,9 @@
-import { cleanup, computed, effect, linkedSignal, resource, signal, type Signal, untracked } from "nsh";
+import { computed, effect, linkedSignal, reduceMotion, resource, signal, type Signal, untracked } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import * as api from "../../lib/api";
 import { previewAgentSkill, scanAgentDirectory } from "../../lib/agents";
 import { agentKeysForTargets, deployFailureText, loadDeploymentDrawer } from "../../lib/deploy";
-import { appError, toAppError } from "../../lib/errors";
+import { toAppError } from "../../lib/errors";
 import { appDataDirectory, directChildName, displayPath, pathBaseName, pathKey } from "../../lib/paths";
 import {
   isPresetEnabledForTarget,
@@ -37,7 +37,6 @@ import type {
 } from "../../lib/types";
 import type { AppStore } from "../../store";
 import {
-  agentByKey,
   countSkills,
   filterEntries,
   workspaceGroups,
@@ -47,14 +46,11 @@ import {
 import {
   applyOutcome,
   candidateKey,
-  clearOptimistic,
-  clearTargetOptimistic,
   effectiveMode,
   filterCandidates,
   rowsFor,
-  setModeOverride,
-  setOptimistic,
   switchState,
+  type DeploymentChoice,
 } from "./deployment";
 
 export type AgentsController = ReturnType<typeof createAgentsController>;
@@ -68,10 +64,9 @@ interface WorkspaceTarget {
   deploymentAgentKeys: readonly string[];
 }
 
-interface DeploymentRequest {
+interface DeploymentRequest extends DeploymentChoice {
   targetKey: string;
   skillId: string;
-  next: boolean;
 }
 
 interface PresetToggleRequest {
@@ -115,33 +110,11 @@ export function createAgentsController(store: AppStore) {
     store.settings()?.projectHistory[0] ?? null,
   );
   const query = signal("");
-  const scans = signal<Readonly<Record<string, AgentDirectorySnapshot>>>({});
-  const scanning = signal<ReadonlySet<string>>(new Set());
-  const sequences = new Map<string, number>();
-  const inflightScans = new Map<string, Promise<void>>();
   const cleanupPending = signal<ReadonlySet<string>>(new Set());
-
-  const previewEntry = signal<AgentDirectoryEntry | null>(null);
-  const previewOpen = signal(false);
-  const preview = signal<AgentSkillPreview | null>(null);
-  const previewLoading = signal(false);
-  const previewError = signal<AppError | null>(null);
-  let previewSequence = 0;
-  function resolveDataDir(): string {
-    return appDataDirectory();
-  }
-
-  const drawerKey = signal<string | null>(null);
-  const drawers = signal<Readonly<Record<string, DeploymentDrawer>>>({});
-  const drawerLoading = signal<ReadonlySet<string>>(new Set());
   const drawerQuery = signal("");
-  /** A row's own value while its write is running under the write lock. */
-  const optimistic = signal<Readonly<Record<string, boolean>>>({});
-  /** A row's chosen deployment mode, before or while it is deployed. */
-  const modeOverrides = signal<Readonly<Record<string, DeployMode>>>({});
-  const deployPending = signal<ReadonlySet<string>>(new Set());
+  const pendingDeployments = signal<Readonly<Record<string, DeploymentRequest>>>({});
   const presetPending = signal<ReadonlySet<string>>(new Set());
-  const drawerSequences = new Map<string, number>();
+  const refreshVersion = signal(0);
 
   const groups = computed(() => workspaceGroups(store.agents(), scope(), projectRoot()));
   const group = computed(() => {
@@ -186,21 +159,6 @@ export function createAgentsController(store: AppStore) {
       agent() !== null &&
       targetRoot() === null,
   );
-  const pendingResource = resource(targetRoot, async (root) => ({
-    rootKey: pathKey(root),
-    inspection: await api.inspectPending(root),
-  }));
-  const pendingInspection = computed<PendingInspection>(() => {
-    const value = pendingResource();
-    const root = targetRoot();
-    return root !== null && value?.rootKey === pathKey(root) && !pendingResource.error()
-      ? value.inspection
-      : { paused: true, notes: [] };
-  });
-  const pendingError = computed(() => {
-    const error = pendingResource.error();
-    return error == null ? null : toAppError(error);
-  });
   const currentTarget = computed<WorkspaceTarget | null>(() => {
     const current = agent();
     const root = targetRoot();
@@ -226,23 +184,154 @@ export function createAgentsController(store: AppStore) {
       }]),
     };
   });
-  const snapshot = computed<AgentDirectorySnapshot | null>(() => {
-    return scans()[targetKey()] ?? null;
+  const targetSource = computed(() => {
+    const target = currentTarget();
+    return target === null ? null : { target, agent: agent()! };
+  }, { equals: (left, right) => left?.target.key === right?.target.key &&
+    left?.target.agentKey === right?.target.agentKey });
+  const readSource = computed(() => {
+    const selected = targetSource();
+    return selected === null ? null : {
+      selected,
+      library: store.libraryRevision(), deployment: store.deploymentRevision(),
+      refresh: refreshVersion(),
+    };
   });
+  const manualRefresh = signal<{ source: ReturnType<typeof readSource>; kind: "scan" | "drawer" } | null>(null);
+
+  const directoryResource = resource(readSource, async (source) => ({
+    source,
+    snapshot: await scanAgentDirectory({
+      agent: source.selected.agent, skills: untracked(store.skills),
+      dataDir: appDataDirectory(), root: source.selected.target.root,
+    }),
+  }));
+  const snapshot = computed<AgentDirectorySnapshot | null>(() => {
+    const value = directoryResource();
+    return value?.source.selected === targetSource() ? value.snapshot : null;
+  });
+  const scanError = computed(() => readSource() === null || directoryResource.loading() ||
+    directoryResource.error() == null ? null : toAppError(directoryResource.error()));
   const entries = computed(() => snapshot()?.entries ?? []);
-  const filtered = computed(() => filterEntries(entries(), query()));
-  const skillSummary = computed(() => countSkills(entries()));
-  const busy = computed(() => scanning().has(targetKey()));
+  const busy = () => directoryResource.loading() && manualRefresh()?.kind === "scan" &&
+    manualRefresh()?.source === readSource();
+  const showLoading = signal(false);
+  effect(() => {
+    targetSource();
+    const loading = snapshot() === null && directoryResource.loading();
+    untracked(() => showLoading.set(false));
+    if (!loading) return;
+    const timer = setTimeout(() => showLoading.set(true), 150);
+    return () => clearTimeout(timer);
+  });
+
+  const cardFrame = signal<{ selected: ReturnType<typeof targetSource>; snapshot: AgentDirectorySnapshot | null } | null>(null);
+  const cardsLeaving = computed(() => !reduceMotion() && cardFrame()?.snapshot != null &&
+    cardFrame()?.selected !== targetSource());
+  effect(() => {
+    if (!cardsLeaving()) return;
+    const timer = setTimeout(() => cardFrame.set({ selected: targetSource(), snapshot: snapshot() }), 80);
+    return () => clearTimeout(timer);
+  });
+  effect(() => {
+    const selected = targetSource();
+    const current = snapshot();
+    const reduced = reduceMotion();
+    untracked(() => {
+      if (reduced || cardFrame()?.snapshot == null || cardFrame()?.selected === selected) {
+        cardFrame.set({ selected, snapshot: current });
+      }
+    });
+  });
+  const cardSnapshot = computed(() => reduceMotion() ? snapshot() : cardFrame()?.snapshot ?? null);
+  const cardEntries = computed(() => cardSnapshot()?.entries ?? []);
+  const cardFiltered = computed(() => filterEntries(cardEntries(), query()));
+  const cardsVisible = computed(() => !cardsLeaving() && cardSnapshot() !== null);
+  const summary = computed(() => {
+    const current = snapshot();
+    if (scanError() !== null || current?.error != null) return null;
+    if (current !== null) return countSkills(current.entries);
+    return targetSource() === null || showLoading() ? null : undefined;
+  });
+
+  const inspectionVersion = signal(0);
+  const inspectionSource = computed(() => {
+    const source = readSource();
+    return source === null ? null : { ...source, inspection: inspectionVersion() };
+  });
+  const pendingResource = resource(inspectionSource, async (source) => {
+    try {
+      return { source, inspection: await api.inspectPending(source.selected.target.root), error: null };
+    } catch (error) {
+      return { source, inspection: null, error: toAppError(error) };
+    }
+  });
+  const pendingInspection = computed<PendingInspection>(() => {
+    const value = pendingResource();
+    return value?.source.selected === targetSource() && value.inspection !== null
+      ? value.inspection : { paused: false, notes: [] };
+  });
+  const pendingError = computed(() => {
+    const value = pendingResource();
+    return value?.source.selected === targetSource() ? value.error : null;
+  });
+  const pendingValidation = computed(() => {
+    const source = inspectionSource();
+    if (source === null) return false;
+    const previous = pendingResource()?.source;
+    return previous?.selected !== source.selected || previous.refresh !== source.refresh ||
+      previous.inspection !== source.inspection;
+  });
+  const writesBlocked = () => pendingValidation() || pendingInspection().paused || pendingError() !== null;
+  const modeChoices = linkedSignal<Readonly<Record<string, DeployMode>>>(() => {
+    targetKey();
+    drawerOpen();
+    return {};
+  });
+  const drawerKey = computed(() => drawerOpen() ? currentTarget()?.key ?? null : null);
+  const drawerSource = computed(() => drawerOpen() ? readSource() : null);
+  const drawerResource = resource(drawerSource, async (source): Promise<{
+    source: typeof source; drawer: DeploymentDrawer;
+  } | null> => ({
+    source, drawer: await loadDeploymentDrawer({
+      agent: source.selected.agent, dataDir: appDataDirectory(), root: source.selected.target.root,
+    }),
+  }));
   const drawer = computed<DeploymentDrawer | null>(() => {
-    const key = drawerKey();
-    return key === null ? null : (drawers()[key] ?? null);
+    const value = drawerResource();
+    return drawerOpen() && value?.source.selected === targetSource() ? value.drawer : null;
+  });
+  const drawerError = computed(() => {
+    return !drawerOpen() || drawerResource.loading() || drawerResource.error() == null
+      ? null : toAppError(drawerResource.error());
   });
   const drawerCandidates = computed(() => drawer()?.candidates ?? []);
   const deployFiltered = computed(() => filterCandidates(drawerCandidates(), drawerQuery()));
-  const drawerBusy = computed(() => {
-    const key = drawerKey();
-    return key === null ? false : drawerLoading().has(key);
+  const drawerBusy = () => drawerResource.loading() && manualRefresh()?.kind === "drawer" &&
+    manualRefresh()?.source === readSource();
+
+  const previewEntry = linkedSignal<AgentDirectoryEntry | null>(() => { targetKey(); return null; });
+  const previewOpen = linkedSignal(() => { targetKey(); return false; });
+  const previewRequest = signal<{ target: WorkspaceTarget; agent: NonNullable<ReturnType<typeof agent>>; entry: AgentDirectoryEntry } | null>(null);
+  const previewSource = computed(() => previewOpen() ? previewRequest() : null);
+  const previewResource = resource(previewSource, async (request) => {
+    try {
+      return { request, preview: await previewAgentSkill({
+        agent: request.agent, entryPath: request.entry.path, root: request.target.root,
+      }), error: null };
+    } catch (error) {
+      return { request, preview: null, error: toAppError(error) };
+    }
   });
+  const preview = computed<AgentSkillPreview | null>(() => {
+    const value = previewResource();
+    return value?.request === previewSource() ? value.preview : null;
+  });
+  const previewError = computed(() => {
+    const value = previewResource();
+    return value?.request === previewSource() ? value.error : null;
+  });
+  const previewLoading = () => previewResource.loading();
   const defaultDeployMode = () => store.settings()?.deployMode ?? "link";
   const presetTarget = computed<PresetTargetRef | null>(() => {
     const target = currentTarget();
@@ -285,7 +374,7 @@ export function createAgentsController(store: AppStore) {
         preset,
         enabled: enabledIds.has(preset.id),
         disabled:
-          presetIsEmpty(preset) || pendingInspection().paused || pendingNow ||
+          presetIsEmpty(preset) || writesBlocked() || pendingNow ||
           preset.skillIds.some((id) => store.updatingSkillIds().has(id)),
         pending: pendingNow,
       };
@@ -310,11 +399,12 @@ export function createAgentsController(store: AppStore) {
     return rowsFor(
       deployFiltered(),
       key,
-      optimistic(),
-      modeOverrides(),
-      new Set([...deployPending(), ...Array.from(store.updatingSkillIds(), (id) => candidateKey(key, id))]),
+      modeChoices(),
+      pendingDeployments(),
+      store.updatingSkillIds(),
       pendingInspection().paused,
       defaultDeployMode(),
+      pendingValidation() || pendingError() !== null,
     ).map((row) => {
       const names = coverageBySkill.get(row.candidate.skill_id) ?? [];
       if (names.length === 0) {
@@ -329,71 +419,20 @@ export function createAgentsController(store: AppStore) {
     });
   });
 
-  /** Reuses an in-flight scan of the same target so concurrent triggers share one read. */
-  function scan(target: WorkspaceTarget): Promise<void> {
-    const inflight = inflightScans.get(target.key);
-    if (inflight !== undefined) {
-      return inflight;
-    }
-    const key = target.key;
-    const request = (sequences.get(key) ?? 0) + 1;
-    sequences.set(key, request);
-    setKeyActive(scanning, key, true);
-    const base = (async () => {
-      try {
-        const current = agentByKey(store.agents(), target.agentKey);
-        if (current === null) {
-          throw appError("NOT_FOUND", `unknown agent: ${target.agentKey}`);
-        }
-        const result = await scanAgentDirectory({
-          agent: current,
-          skills: store.skills(),
-          dataDir: resolveDataDir(),
-          root: target.root,
-        });
-        if (sequences.get(key) === request) {
-          for (const issue of result.issues) {
-            console.warn(
-              `[agents] scan issue path=${JSON.stringify(issue.path)} message=${JSON.stringify(issue.message)}`,
-            );
-          }
-          scans.set({ ...scans(), [key]: result });
-        }
-      } catch (error) {
-        if (
-          sequences.get(key) === request &&
-          agentByKey(store.agents(), target.agentKey) !== null
-        ) {
-          store.notify("error", store.errorText(toAppError(error)));
-        }
-      } finally {
-        if (sequences.get(key) === request) {
-          setKeyActive(scanning, key, false);
-        }
-      }
-    })();
-    const task = base.finally(() => {
-      if (inflightScans.get(key) === task) {
-        inflightScans.delete(key);
-      }
-    });
-    inflightScans.set(key, task);
-    return task;
-  }
-
   function cleanupBusy(entry: AgentDirectoryEntry): boolean {
     return cleanupPending().has(candidateKey(targetKey(), entry.name));
   }
 
   function cleanupDisabled(entry: AgentDirectoryEntry): boolean {
-    return pendingInspection().paused ||
+    return cardsLeaving() || writesBlocked() ||
       (entry.skill_id !== undefined && store.updatingSkillIds().has(entry.skill_id));
   }
 
-  function clearDanglingLink(entry: AgentDirectoryEntry): void {
+  function clearDanglingLink(candidate: AgentDirectoryEntry): void {
+    const entry = entries().find((item) => item.path === candidate.path);
     const target = currentTarget();
     if (
-      target === null || entry.kind !== "dangling_link" || cleanupDisabled(entry) ||
+      entry === undefined || target === null || entry.kind !== "dangling_link" || cleanupDisabled(entry) ||
       directChildName(target.root, entry.path) !== entry.name || cleanupBusy(entry)
     ) {
       return;
@@ -410,14 +449,6 @@ export function createAgentsController(store: AppStore) {
       ),
       onTerminal: (snapshot) => {
         setKeyActive(cleanupPending, key, false);
-        // 丢弃清理前的在途扫描，防止复用旧结果让已移除的链接继续显示。
-        sequences.set(target.key, (sequences.get(target.key) ?? 0) + 1);
-        inflightScans.delete(target.key);
-        void scan(target);
-        pendingResource.refetch();
-        if (drawerOpen() && drawerKey() === target.key) {
-          void loadDrawer(target);
-        }
         if (snapshot.state === "failed") {
           store.notify("error", deployFailureText(text, store.errorText, snapshot.error));
         } else if (snapshot.state === "cancelled") {
@@ -435,102 +466,31 @@ export function createAgentsController(store: AppStore) {
     });
   }
 
-  /** Re-reads detection and the shown target's directory. */
   function refresh(): void {
     void store.refreshAgents();
-    pendingResource.refetch();
-    const target = currentTarget();
-    if (target !== null) {
-      void scan(target);
-    }
-  }
-
-  /** Reads the library and this target; never used as write authority. */
-  async function loadDrawer(target: WorkspaceTarget): Promise<void> {
-    const key = target.key;
-    const request = (drawerSequences.get(key) ?? 0) + 1;
-    drawerSequences.set(key, request);
-    setKeyActive(drawerLoading, key, true);
-    try {
-      const current = agentByKey(store.agents(), target.agentKey);
-      if (current === null) {
-        throw appError("NOT_FOUND", `unknown agent: ${target.agentKey}`);
-      }
-      const result = await loadDeploymentDrawer({
-        agent: current,
-        dataDir: resolveDataDir(),
-        root: target.root,
-      });
-      if (drawerSequences.get(key) !== request) {
-        return;
-      }
-      drawers.set({ ...drawers(), [key]: result });
-      optimistic.set(clearTargetOptimistic(optimistic(), key, deployPending()));
-    } catch (error) {
-      if (
-        drawerSequences.get(key) === request &&
-        agentByKey(store.agents(), target.agentKey) !== null
-      ) {
-        store.notify("error", store.errorText(toAppError(error)));
-      }
-    } finally {
-      if (drawerSequences.get(key) === request) {
-        setKeyActive(drawerLoading, key, false);
-      }
-    }
+    refreshVersion.set(refreshVersion() + 1);
+    manualRefresh.set({ source: readSource(), kind: "scan" });
   }
 
   function openDrawer(): void {
-    const target = currentTarget();
-    if (target === null) {
-      return;
-    }
-    drawerKey.set(target.key);
+    if (readSource() === null) return;
+    if (manualRefresh()?.kind === "drawer") manualRefresh.set(null);
+    drawerResource.mutate(null);
     drawerQuery.set("");
     drawerOpen.set(true);
-    pendingResource.refetch();
-    void loadDrawer(target);
+    inspectionVersion.set(inspectionVersion() + 1);
   }
 
   function closeDrawer(): void {
     drawerOpen.set(false);
   }
 
-  /** Re-reads the library and the target after the user tidied the folder. */
   function refreshDrawer(): void {
-    pendingResource.refetch();
-    const key = drawerKey();
-    const target = currentTarget();
-    if (key !== null && target !== null && target.key === key) {
-      void loadDrawer(target);
-    }
+    refreshVersion.set(refreshVersion() + 1);
+    manualRefresh.set({ source: readSource(), kind: "drawer" });
   }
 
-  function applyDrawerOutcome(key: string, outcome: DeploymentOutcome): void {
-    // A settled write is newer than any drawer read still in flight: bump the
-    // sequence so those reads discard their stale snapshot instead of rolling
-    // this row's switch back to its pre-write value.
-    drawerSequences.set(key, (drawerSequences.get(key) ?? 0) + 1);
-    setKeyActive(drawerLoading, key, false);
-    const current = drawers()[key];
-    if (current === undefined) {
-      return;
-    }
-    drawers.set({
-      ...drawers(),
-      [key]: { ...current, candidates: applyOutcome(current.candidates, outcome) },
-    });
-  }
-
-  /** Re-reads everything a refused deployment may have left stale. */
-  function refreshFailedDeployment(target: WorkspaceTarget): void {
-    pendingResource.refetch();
-    void store.refreshAgents();
-    void scan(target);
-    void loadDrawer(target);
-  }
-
-  function reportDeploymentFailure(target: WorkspaceTarget, failure: AppError): void {
+  function reportDeploymentFailure(failure: AppError): void {
     const reason =
       failure.details !== null && typeof failure.details === "object"
         ? (failure.details as { reason?: unknown }).reason
@@ -538,40 +498,39 @@ export function createAgentsController(store: AppStore) {
     if (reason === "link_failed") {
       store.notify("error", text("agents.deploy.linkFailed"));
     } else if (failure.code === "NOT_FOUND") {
-      // The row named a Skill the library no longer has. The drawer is read
-      // again below, so it redraws with what the library actually holds.
+      // 库记录已变化，同步列表以移除失效候选。
       void store.refreshSkills();
     } else {
       store.notify("error", deployFailureText(text, store.errorText, failure));
     }
-    refreshFailedDeployment(target);
   }
 
   /** Settles the captured request even if the user opened another target. */
   function settleDeployment(
     request: DeploymentRequest,
-    target: WorkspaceTarget,
     snapshot: OperationTerminal<DeploymentOutcome>,
   ): void {
     const rowKey = candidateKey(request.targetKey, request.skillId);
-    setKeyActive(deployPending, rowKey, false);
-    optimistic.set(clearOptimistic(optimistic(), rowKey));
+    const pending = { ...pendingDeployments() };
+    delete pending[rowKey];
+    pendingDeployments.set(pending);
 
     if (snapshot.state === "cancelled") {
       store.notify("info", text("common.cancelled"));
-      void loadDrawer(target);
       return;
     }
     if (snapshot.state === "failed") {
-      reportDeploymentFailure(target, snapshot.error);
+      reportDeploymentFailure(snapshot.error);
       return;
     }
 
     const outcome = snapshot.result;
-    applyDrawerOutcome(request.targetKey, outcome);
-    if (outcome.mode != null) {
-      // Retracting keeps the mode it was deployed with as the row's choice.
-      modeOverrides.set(setModeOverride(modeOverrides(), rowKey, outcome.mode));
+    const current = drawerResource();
+    if (drawerOpen() && current?.source.selected === targetSource() &&
+      request.targetKey === current.source.selected.target.key) {
+      drawerResource.mutate({ ...current, drawer: {
+        ...current.drawer, candidates: applyOutcome(current.drawer.candidates, outcome),
+      } });
     }
     if (outcome.warning !== undefined) {
       if (outcome.warning === "backup_cleanup_failed") {
@@ -583,21 +542,12 @@ export function createAgentsController(store: AppStore) {
         console.warn(`[deploy] unknown warning=${JSON.stringify(outcome.warning)}`);
       }
     }
-    // A committed change broadcasts deployment-changed, which refreshes the
-    // page, the drawer and the library summary. One that changed nothing has
-    // no event, so its row is reconciled here.
-    if (!outcome.changed) {
-      void loadDrawer(target);
-    }
   }
 
   /** Reads the row's current candidate from the drawer rather than a row closure. */
-  function currentCandidate(targetKey: string, skillId: string): DeploymentCandidate | null {
-    const current = drawers()[targetKey];
-    if (current === undefined) {
-      return null;
-    }
-    return current.candidates.find((candidate) => candidate.skill_id === skillId) ?? null;
+  function currentCandidate(skillId: string): DeploymentCandidate | null {
+    if (!store.skills().some((skill) => skill.id === skillId)) return null;
+    return drawerCandidates().find((candidate) => candidate.skill_id === skillId) ?? null;
   }
 
   /** Flips one switch and lets the shared operation indicator track the write. */
@@ -607,30 +557,30 @@ export function createAgentsController(store: AppStore) {
     if (key === null || target === null || target.key !== key) {
       return;
     }
-    const fresh = currentCandidate(key, candidate.skill_id) ?? candidate;
-    if (store.updatingSkillIds().has(fresh.skill_id)) return;
+    const fresh = currentCandidate(candidate.skill_id);
+    if (fresh === null || writesBlocked() || store.updatingSkillIds().has(fresh.skill_id)) return;
     const rowKey = candidateKey(key, fresh.skill_id);
-    if (deployPending().has(rowKey)) {
+    if (pendingDeployments()[rowKey] !== undefined) {
       return;
     }
     const state = switchState(
       fresh,
-      optimistic()[rowKey],
+      undefined,
       false,
       pendingInspection().paused,
     );
-    if (state.disabled) {
+    if (state.disabled || state.checked === next) {
       return;
     }
 
-    const mode = effectiveMode(fresh, modeOverrides()[rowKey], defaultDeployMode());
-    optimistic.set(setOptimistic(optimistic(), rowKey, next));
-    setKeyActive(deployPending, rowKey, true);
+    const mode = effectiveMode(fresh, modeChoices()[rowKey], defaultDeployMode());
     const request: DeploymentRequest = {
       targetKey: target.key,
       skillId: fresh.skill_id,
       next,
+      mode,
     };
+    pendingDeployments.set({ ...pendingDeployments(), [rowKey]: request });
     store.startOperation({
       kind: next ? "deploy" : "undeploy",
       deploymentAgentKeys: target.deploymentAgentKeys,
@@ -649,7 +599,7 @@ export function createAgentsController(store: AppStore) {
           task.id,
           task.onEvent,
         ),
-      onTerminal: (snapshot) => settleDeployment(request, target, snapshot),
+      onTerminal: (snapshot) => settleDeployment(request, snapshot),
     });
   }
 
@@ -659,27 +609,27 @@ export function createAgentsController(store: AppStore) {
     if (key === null) {
       return;
     }
-    const fresh = currentCandidate(key, candidate.skill_id);
-    if (fresh === null || store.updatingSkillIds().has(fresh.skill_id)) {
+    const fresh = currentCandidate(candidate.skill_id);
+    if (fresh === null || writesBlocked() || store.updatingSkillIds().has(fresh.skill_id)) {
       return;
     }
     const rowKey = candidateKey(key, fresh.skill_id);
-    if (deployPending().has(rowKey) || fresh.state === "deployed") {
+    if (pendingDeployments()[rowKey] !== undefined || fresh.state === "deployed") {
       return;
     }
-    if (effectiveMode(fresh, modeOverrides()[rowKey], defaultDeployMode()) === mode) {
+    if (effectiveMode(fresh, modeChoices()[rowKey], defaultDeployMode()) === mode) {
       return;
     }
     const state = switchState(
       fresh,
-      optimistic()[rowKey],
+      undefined,
       false,
       pendingInspection().paused,
     );
     if (state.disabled) {
       return;
     }
-    modeOverrides.set(setModeOverride(modeOverrides(), rowKey, mode));
+    modeChoices.set({ ...modeChoices(), [rowKey]: mode });
   }
 
   /** Persists the chosen project history through the store's serialized settings queue. */
@@ -733,7 +683,6 @@ export function createAgentsController(store: AppStore) {
     snapshot: OperationTerminal<PresetDeploymentOutcome>,
   ): void {
     setKeyActive(presetPending, presetPendingKey(request.targetKey, request.presetId), false);
-    pendingResource.refetch();
     void store.refreshPresets();
 
     if (snapshot.state === "cancelled") {
@@ -780,7 +729,7 @@ export function createAgentsController(store: AppStore) {
     if (
       presetPending().has(pendingKey) ||
       presetIsEmpty(preset) ||
-      pendingInspection().paused
+      writesBlocked()
     ) {
       return;
     }
@@ -810,155 +759,30 @@ export function createAgentsController(store: AppStore) {
     });
   }
 
-  /** Reads one entry's SKILL.md only after the user opens its preview. */
-  async function openPreview(entry: AgentDirectoryEntry): Promise<void> {
+  function openPreview(entry: AgentDirectoryEntry): void {
     const target = currentTarget();
-    if (target === null || !entry.previewable) {
-      return;
-    }
-    const request = ++previewSequence;
-    previewEntry.set(entry);
+    const current = agent();
+    const fresh = entries().find((item) => item.path === entry.path);
+    if (cardsLeaving() || target === null || current === null || fresh?.previewable !== true) return;
+    previewEntry.set(fresh);
+    previewRequest.set({ target, agent: current, entry: fresh });
     previewOpen.set(true);
-    preview.set(null);
-    previewError.set(null);
-    previewLoading.set(true);
-    try {
-      const current = agentByKey(store.agents(), target.agentKey);
-      if (current === null) {
-        throw appError("NOT_FOUND", `unknown agent: ${target.agentKey}`);
-      }
-      const result = await previewAgentSkill({
-        agent: current,
-        entryPath: entry.path,
-        root: target.root,
-      });
-      if (request === previewSequence) {
-        preview.set(result);
-      }
-    } catch (error) {
-      if (request === previewSequence) {
-        previewError.set(toAppError(error));
-      }
-    } finally {
-      if (request === previewSequence) {
-        previewLoading.set(false);
-      }
-    }
   }
 
   function closePreview(): void {
-    previewSequence += 1;
-    previewLoading.set(false);
     previewOpen.set(false);
   }
 
-  /** Drops what the preview showed, once the dialog has finished closing. */
   function previewClosed(): void {
     if (!previewOpen()) {
       previewEntry.set(null);
-      preview.set(null);
-      previewError.set(null);
-      previewLoading.set(false);
+      previewRequest.set(null);
     }
   }
 
   function retryPreview(): void {
-    const entry = previewEntry();
-    if (entry !== null) {
-      void openPreview(entry);
-    }
+    previewResource.refetch();
   }
-
-  // The chosen target is scanned the first time it is shown and again after
-  // every switch, so changes made outside the app show up. Its earlier
-  // snapshot stays on screen until the new scan arrives.
-  let shownTargetKey: string | null = null;
-  effect(() => {
-    const target = currentTarget();
-    if (target === null) {
-      shownTargetKey = null;
-      untracked(() => {
-        closePreview();
-        drawerKey.set(null);
-      });
-      return;
-    }
-    if (shownTargetKey === target.key) {
-      return;
-    }
-    shownTargetKey = target.key;
-    untracked(() => {
-      closePreview();
-      void scan(target);
-    });
-  });
-
-  // A deployment change anywhere refreshes the open drawer and the page snapshot.
-  // What the effect starts reads and writes drawer state, so it runs untracked:
-  // those writes must not schedule the effect that started them.
-  let seenDeployments = false;
-  effect(() => {
-    store.deployments();
-    if (!seenDeployments) {
-      seenDeployments = true;
-      return;
-    }
-    untracked(() => {
-      pendingResource.refetch();
-      const target = currentTarget();
-      if (target === null) {
-        return;
-      }
-      if (drawerOpen() && drawerKey() === target.key) {
-        void loadDrawer(target);
-      }
-      void scan(target);
-    });
-  });
-
-  // Any library revision invalidates every cached drawer and the directory
-  // snapshots of the targets that are not on screen: a deleted or renamed Skill
-  // may no longer be where they showed it. Their in-flight scans are dropped
-  // with them, and each directory is read again when its target is shown. The
-  // shown target keeps its entries until the fresh scan arrives.
-  let seenSkills = false;
-  effect(() => {
-    store.skills();
-    if (!seenSkills) {
-      seenSkills = true;
-      return;
-    }
-    untracked(() => {
-      drawers.set({});
-      const target = currentTarget();
-      const key = target?.key ?? "";
-      const cached = scans();
-      const kept: Record<string, AgentDirectorySnapshot> = {};
-      if (cached[key] !== undefined) {
-        kept[key] = cached[key];
-      }
-      for (const other of Object.keys(cached)) {
-        if (other === key) {
-          continue;
-        }
-        sequences.set(other, (sequences.get(other) ?? 0) + 1);
-        inflightScans.delete(other);
-        setKeyActive(scanning, other, false);
-      }
-      scans.set(kept);
-      if (target === null) {
-        return;
-      }
-      if (drawerOpen() && drawerKey() === target.key) {
-        void loadDrawer(target);
-      }
-      void scan(target);
-    });
-  });
-
-  cleanup(() => {
-    previewSequence += 1;
-  });
 
   return {
     scope,
@@ -978,10 +802,16 @@ export function createAgentsController(store: AppStore) {
     pendingInspection,
     pendingError,
     snapshot,
+    scanError,
     entries,
-    filtered,
-    skillSummary,
+    summary,
+    cardSnapshot,
+    cardEntries,
+    cardFiltered,
+    cardsLeaving,
+    cardsVisible,
     busy,
+    showLoading,
     cleanupBusy,
     cleanupDisabled,
     clearDanglingLink,
@@ -1001,6 +831,7 @@ export function createAgentsController(store: AppStore) {
     deployFiltered,
     deployRows,
     drawerBusy,
+    drawerError,
     openDrawer,
     closeDrawer,
     refreshDrawer,

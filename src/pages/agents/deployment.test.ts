@@ -1,13 +1,9 @@
 import { expect, test } from "nsh/test";
 import type { DeploymentCandidate } from "../../lib/types";
 import {
-  applyOutcome,
   candidateKey,
-  clearOptimistic,
-  clearTargetOptimistic,
   filterCandidates,
   rowsFor,
-  setOptimistic,
   switchState,
 } from "./deployment";
 
@@ -68,62 +64,38 @@ test("search matches a name, an id and a detail", () => {
   expect(filterCandidates(entries, "missing")).toEqual([]);
 });
 
-test("a failed write drops only its own optimistic value", () => {
-  const key = candidateKey("claude", "one");
-  const other = candidateKey("codex", "one");
-  const values = setOptimistic(setOptimistic({}, key, true), other, true);
-
-  const reverted = clearOptimistic(values, key);
-  expect(reverted[key]).toBeUndefined();
-  expect(reverted[other]).toBe(true);
-});
-
-test("a fresh snapshot clears settled values but keeps a row still writing", () => {
-  const targetKey = "claude";
-  const settled = candidateKey(targetKey, "one");
-  const writing = candidateKey(targetKey, "two");
-  const elsewhere = candidateKey("codex", "one");
-  const values = {
-    [settled]: true,
-    [writing]: false,
-    [elsewhere]: true,
-  };
-
-  const cleared = clearTargetOptimistic(values, targetKey, new Set([writing]));
-  expect(cleared[settled]).toBeUndefined();
-  expect(cleared[writing]).toBe(false);
-  expect(cleared[elsewhere]).toBe(true);
-});
-
 test("rows read the optimistic value of the row they belong to", () => {
   const rows = rowsFor(
     [candidate("one"), candidate("two", { state: "deployed" })],
     "claude",
-    { "claude::one": true },
     {},
-    new Set(["claude::two"]),
+    { "claude::one": { next: true, mode: "copy" }, "claude::two": { next: false, mode: "link" } },
+    new Set(),
     false,
     "link",
+    false,
   );
   expect(rows[0].switch.checked).toBe(true);
-  expect(rows[0].switch.disabled).toBe(false);
-  expect(rows[1].switch.checked).toBe(true);
+  expect(rows[0].switch.disabled).toBe(true);
+  expect(rows[1].switch.checked).toBe(false);
   expect(rows[1].switch.disabled).toBe(true);
 });
 
-test("a committed outcome updates only the Skill it names", () => {
-  const changed = applyOutcome(
-    [candidate("one"), candidate("two", { state: "deployed", mode: "link" })],
-    {
-      agentKey: "claude",
-      skillId: "one",
-      enabled: true,
-      mode: "copy",
-      changed: true,
-    },
-  );
-  expect(changed[0].state).toBe("deployed");
-  expect(changed[0].mode).toBe("copy");
-  expect(changed[1].state).toBe("deployed");
-  expect(changed[1].mode).toBe("link");
+
+test("pending modes survive new snapshots while deployed modes override unsubmitted choices", () => {
+  const rows = rowsFor([
+    candidate("one"),
+    candidate("two", { state: "deployed", mode: "link" }),
+    candidate("three"),
+  ], "project", { "project::two": "copy" },
+  { "project::one": { next: true, mode: "copy" } }, new Set(), false, "link", false);
+  expect(rows.map((row) => [row.key, row.mode, row.modeDisabled])).toEqual([
+    ["project::one", "copy", true], ["project::two", "link", true], ["project::three", "link", false],
+  ]);
+});
+
+test("required validation blocks a row without adding a paused reason", () => {
+  const [row] = rowsFor([candidate("one")], "agent", {}, {}, new Set(), false, "link", true);
+  expect(row.switch).toEqual({ checked: false, disabled: true, reason: null });
+  expect(row.modeDisabled).toBe(true);
 });

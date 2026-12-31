@@ -395,7 +395,7 @@ export async function checkUpdates(
     }
   }
   if (changed) {
-    context.onEvent({ type: "library-changed" });
+    context.onEvent({ type: "library-metadata-changed" });
   }
   return report;
 }

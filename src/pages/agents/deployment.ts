@@ -71,6 +71,11 @@ export function effectiveMode(
   return candidate.mode ?? override ?? defaultMode;
 }
 
+export interface DeploymentChoice {
+  next: boolean;
+  mode: DeployMode;
+}
+
 /** What one drawer row shows, kept in the list's data rather than row state. */
 export interface DeploymentRowView {
   key: string;
@@ -85,21 +90,26 @@ export interface DeploymentRowView {
 export function rowsFor(
   candidates: readonly DeploymentCandidate[],
   targetKey: string,
-  optimistic: Readonly<Record<string, boolean>>,
-  modeOverrides: Readonly<Record<string, DeployMode>>,
-  pending: ReadonlySet<string>,
+  modeChoices: Readonly<Record<string, DeployMode>>,
+  pending: Readonly<Record<string, DeploymentChoice>>,
+  updatingSkills: ReadonlySet<string>,
   paused: boolean,
   defaultMode: DeployMode,
+  validating: boolean,
 ): DeploymentRowView[] {
   return candidates.map((candidate) => {
     const key = candidateKey(targetKey, candidate.skill_id);
+    const choice = pending[key];
+    const writing = choice !== undefined || updatingSkills.has(candidate.skill_id);
+    const state = switchState(candidate, choice?.next, writing, paused);
     return {
       key,
       candidate,
-      switch: switchState(candidate, optimistic[key], pending.has(key), paused),
-      mode: effectiveMode(candidate, modeOverrides[key], defaultMode),
+      switch: { ...state, disabled: state.disabled || validating },
+      mode: choice?.mode ?? effectiveMode(candidate, modeChoices[key], defaultMode),
       modeDisabled:
-        pending.has(key) ||
+        writing ||
+        validating ||
         paused ||
         candidate.state === "blocked" ||
         candidate.state === "deployed",
@@ -107,63 +117,13 @@ export function rowsFor(
   });
 }
 
-/** Keeps the row's own value until a fresh snapshot replaces it. */
-export function setOptimistic(
-  values: Readonly<Record<string, boolean>>,
-  key: string,
-  value: boolean,
-): Record<string, boolean> {
-  return { ...values, [key]: value };
-}
-
-/** A failed write drops only its own row back to the snapshot. */
-export function clearOptimistic(
-  values: Readonly<Record<string, boolean>>,
-  key: string,
-): Record<string, boolean> {
-  const next = { ...values };
-  delete next[key];
-  return next;
-}
-
-/** Drops a target's settled values; a row still writing keeps its own. */
-export function clearTargetOptimistic(
-  values: Readonly<Record<string, boolean>>,
-  targetKey: string,
-  pending: ReadonlySet<string>,
-): Record<string, boolean> {
-  const next: Record<string, boolean> = {};
-  for (const [key, value] of Object.entries(values)) {
-    if (!key.startsWith(`${targetKey}::`) || pending.has(key)) {
-      next[key] = value;
-    }
-  }
-  return next;
-}
-
-/** Keeps the row's chosen deployment mode across deploying and retracting. */
-export function setModeOverride(
-  values: Readonly<Record<string, DeployMode>>,
-  key: string,
-  value: DeployMode,
-): Record<string, DeployMode> {
-  return { ...values, [key]: value };
-}
-
-/** Applies a committed outcome to the cached drawer before the next read. */
+/** 只更新已提交的行，其余在途行继续使用自己的请求状态。 */
 export function applyOutcome(
   candidates: readonly DeploymentCandidate[],
   outcome: DeploymentOutcome,
 ): DeploymentCandidate[] {
-  return candidates.map((candidate) =>
-    candidate.skill_id === outcome.skillId
-      ? {
-          ...candidate,
-          state: outcome.enabled ? "deployed" : "available",
-          mode: outcome.enabled ? (outcome.mode ?? undefined) : undefined,
-          reason: undefined,
-          detail: undefined,
-        }
-      : candidate,
-  );
+  return candidates.map((candidate) => candidate.skill_id === outcome.skillId
+    ? { ...candidate, state: outcome.enabled ? "deployed" : "available",
+      mode: outcome.enabled ? outcome.mode ?? undefined : undefined, reason: undefined, detail: undefined }
+    : candidate);
 }

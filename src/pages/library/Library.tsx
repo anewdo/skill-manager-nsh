@@ -73,8 +73,16 @@ export function LibraryPage(props: LibraryPageProps) {
           testID="library-search"
         />
         <Button
-          label={text("library.checkAll")}
+          label={text("library.refreshLocal")}
           icon="refresh"
+          variant="secondary"
+          busy={props.store.libraryRefreshing()}
+          disabled={c.busy() || props.store.libraryRefreshing()}
+          onPress={() => void props.store.refreshLibrary()}
+          testID="library-refresh-local"
+        />
+        <Button
+          label={text("library.checkAll")}
           busy={c.checking()}
           disabled={c.checksBlocked() || c.skills().length === 0}
           onPress={c.checkAll}
@@ -154,7 +162,7 @@ export function LibraryPage(props: LibraryPageProps) {
                   label={text("common.retry")}
                   variant="ghost"
                   size="sm"
-                  onPress={() => void props.store.refreshSkills()}
+                  onPress={() => void props.store.refreshLibrary()}
                 />
               </Banner>
             </Notices>
