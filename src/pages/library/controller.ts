@@ -1,5 +1,5 @@
+import { LibraryNative } from "skills-manager-nsh-native";
 import { computed, resource, signal } from "nsh";
-import * as api from "../../lib/api";
 import { agentKeysForSkills } from "../../lib/deploy";
 import { toAppError } from "../../lib/errors";
 import { deleteSkills, loadSkillDetail } from "../../lib/library";
@@ -251,7 +251,7 @@ export function createLibraryController(store: AppStore) {
     store.startOperation({
       kind: "rename",
       locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey(target.id)] },
-      run: (task) => api.renameSkill(target.id, name, task.id, task.onEvent),
+      run: (task) => LibraryNative.renameSkill(target.id, name, task.id, task.onEvent),
       onTerminal: reportRename,
     });
     closeRename();

@@ -1,6 +1,6 @@
 import { lstat } from "fs/promises";
 import { join } from "path";
-import { parseSkillManifest } from "skills-manager-nsh-native";
+import { LibraryNative, parseSkillManifest, StoreNative } from "skills-manager-nsh-native";
 import * as api from "./api";
 import { appError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
@@ -124,7 +124,7 @@ async function readDescription(dataDir: string, skill: InstalledSkill): Promise<
 
 /** Reads one Skill together with its locally observed state and document. */
 export async function loadSkillDetail(id: string): Promise<SkillDetail> {
-  const skill = await api.storeSkill(id);
+  const skill = await StoreNative.skill(id);
   if (skill === null) {
     throw appError("NOT_FOUND", "skill was not found");
   }
@@ -133,11 +133,11 @@ export async function loadSkillDetail(id: string): Promise<SkillDetail> {
   const now = Date.now();
   const summary = await readSkillContentSummary(root);
   if (summary === null) {
-    const updated = await api.updateSkillLocalState(id, null, "missing", now);
+    const updated = await StoreNative.updateSkillLocalState(id, null, "missing", now);
     return { skill: updated, local: missingLocalInfo(root, now) };
   }
   const state = localStateFromBaseline(skill.protectionHash, summary.hash);
-  const updated = await api.updateSkillLocalState(id, summary.hash, state, now);
+  const updated = await StoreNative.updateSkillLocalState(id, summary.hash, state, now);
   const local = await localSkillInfo(root, state, summary, now);
   return { skill: updated, local };
 }
@@ -246,7 +246,7 @@ export async function deleteSkills(
         total,
         cancellable: true,
       });
-      const item = await api.deleteSkill(
+      const item = await LibraryNative.deleteSkill(
         skill.id,
         skill.localState === "modified",
         context.id,

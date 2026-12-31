@@ -26,8 +26,6 @@ pub struct PathInfo {
     /// `fs::canonicalize` result, when resolved (always for links in `scan_directory`).
     #[prop(nullable)]
     pub canonical: Option<String>,
-    /// `fs::canonicalize` failed with NotFound (a dangling link).
-    pub dangling: bool,
     /// `fs::metadata` (following links) found the target.
     pub target_exists: bool,
     /// `fs::metadata` (following links) reports a directory.
@@ -67,7 +65,7 @@ pub struct DirectoryScan {
 pub(crate) fn scan_directory(root: &Path, max_entries: u64) -> Result<DirectoryScan> {
     // Directory consumers only read `canonical` for links; skip canonicalizing
     // regular directories and files on every scan entry.
-    let root_info = inspect_with(root, false);
+    let root_info = inspect_entry(root);
     if !root_info.target_exists || !root_info.target_is_dir {
         return Ok(DirectoryScan {
             root: root_info,
@@ -92,7 +90,7 @@ pub(crate) fn scan_directory(root: &Path, max_entries: u64) -> Result<DirectoryS
         .into_iter()
         .map(|name| {
             let path = root.join(&name);
-            let info = inspect_with(&path, false);
+            let info = inspect_entry(&path);
             let metadata = read_entry_metadata(&path, &info);
             ScannedDirectoryEntry {
                 name,
@@ -142,6 +140,10 @@ pub(crate) fn inspect(path: &Path) -> PathInfo {
     inspect_with(path, true)
 }
 
+pub(crate) fn inspect_entry(path: &Path) -> PathInfo {
+    inspect_with(path, false)
+}
+
 fn inspect_with(path: &Path, canonicalize_non_links: bool) -> PathInfo {
     let mut info = PathInfo::default();
     match fs::symlink_metadata(path) {
@@ -186,7 +188,7 @@ fn inspect_with(path: &Path, canonicalize_non_links: bool) -> PathInfo {
     if info.is_link || canonicalize_non_links {
         match fs::canonicalize(path) {
             Ok(canonical) => info.canonical = Some(paths::display(&canonical)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => info.dangling = true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => info.canonical_error = Some(error.to_string()),
         }
     }
@@ -251,5 +253,45 @@ mod tests {
         assert!(scan.root.target_exists);
         assert!(!scan.root.target_is_dir);
         assert!(scan.entries.is_empty());
+    }
+
+    #[test]
+    fn scanning_and_authorization_share_link_and_missing_facts() {
+        use crate::core::deploy::authorize::{self, EntryState};
+        use crate::core::deploy::link;
+
+        let temp = TempDir::new();
+        let root = temp.path().join("agent");
+        let source = temp.path().join("source");
+        let other = temp.path().join("other");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let deployed = root.join("linked");
+        link::create(&source, &deployed).unwrap();
+        let scan = scan_directory(&root, 16).unwrap();
+        assert!(scan.entries[0].info.is_link);
+        assert!(scan.entries[0].info.target_is_dir);
+        assert_eq!(
+            authorize::classify(&deployed, Some(&source)),
+            EntryState::LinkToSkill
+        );
+        assert!(matches!(
+            authorize::classify(&deployed, Some(&other)),
+            EntryState::LinkElsewhere { .. }
+        ));
+        assert!(matches!(
+            authorize::classify(&deployed, None),
+            EntryState::LinkElsewhere { .. }
+        ));
+
+        fs::remove_dir(&source).unwrap();
+        let scan = scan_directory(&root, 16).unwrap();
+        assert!(!scan.entries[0].info.target_exists);
+        assert!(matches!(
+            authorize::classify(&deployed, None),
+            EntryState::DanglingLink { .. }
+        ));
+        assert_eq!(authorize::classify(&source, None), EntryState::Missing);
     }
 }

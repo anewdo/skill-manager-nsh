@@ -1,6 +1,6 @@
+import { FsNative } from "skills-manager-nsh-native";
 import { lstat, readFile, stat } from "fs/promises";
 import { join } from "path";
-import * as api from "./api";
 import { appError, missingLibraryError, toAppError } from "./errors";
 import { appDataDirectory, pathKey } from "./paths";
 
@@ -84,7 +84,7 @@ export async function readSkillDocument(skillRoot: string): Promise<string> {
   if (isInsideDataDir(path)) {
     return readDataDirSkillMd(path, "SKILL.md exceeds the 1 MiB preview limit");
   }
-  const content = await api.readLimitedTextFile(path, MAX_SKILL_MD_BYTES);
+  const content = await FsNative.readLimitedTextFile(path, MAX_SKILL_MD_BYTES);
   if (content === null) {
     throw appError("NOT_FOUND", "SKILL.md was not found");
   }
@@ -111,7 +111,7 @@ export async function readManifestPreview(
       throw failure;
     }
   }
-  const content = await api.readLimitedTextFile(manifest, MAX_SKILL_MD_BYTES);
+  const content = await FsNative.readLimitedTextFile(manifest, MAX_SKILL_MD_BYTES);
   if (content === null) {
     throw appError("NOT_FOUND", "SKILL.md was not found in this directory entry");
   }

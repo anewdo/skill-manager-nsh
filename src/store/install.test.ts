@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { AppNative, LibraryNative, SourcesNative, TasksNative } from "skills-manager-nsh-native";
+import { LibraryNative, SourcesNative, TasksNative } from "skills-manager-nsh-native";
 import type { InstalledSkill, SkillSource, StagedSkill } from "../lib/types";
 import { createAppStore } from "./index";
 
@@ -11,14 +11,14 @@ function deferred<T = void>() {
 }
 
 test("restarting a resolved marketplace source releases its old retry and shares one pending status", async () => {
-  const original = { register: TasksNative.register, cancel: AppNative.cancelTask, unregister: TasksNative.unregister,
+  const original = { register: TasksNative.register, cancel: TasksNative.cancel, unregister: TasksNative.unregister,
     validate: LibraryNative.validateInstallSource, download: SourcesNative.download };
   let started = deferred();
   let finished = deferred();
   let download = deferred<StagedSkill>();
   let attempts = 0;
   TasksNative.register = () => {};
-  AppNative.cancelTask = () => {};
+  TasksNative.cancel = () => {};
   TasksNative.unregister = () => finished.resolve();
   LibraryNative.validateInstallSource = async (source) => source;
   SourcesNative.download = async () => { attempts += 1; started.resolve(); return await download.promise; };
@@ -71,7 +71,7 @@ test("restarting a resolved marketplace source releases its old retry and shares
     expect(attempts).toBe(3);
   } finally {
     TasksNative.register = original.register;
-    AppNative.cancelTask = original.cancel;
+    TasksNative.cancel = original.cancel;
     TasksNative.unregister = original.unregister;
     LibraryNative.validateInstallSource = original.validate;
     SourcesNative.download = original.download;

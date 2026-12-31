@@ -58,9 +58,8 @@ impl DeploymentScope {
 
 /// Deploys or retracts one Skill for one Agent.
 ///
-/// Switching the mode of a deployed Skill replaces its deployment. The caller
-/// runs it while holding the write lock. Everything is read again here: the drawer's
-/// snapshot never authorizes a write.
+/// 调用方持有写锁；已部署项保持原样，更换方式需先撤回。
+/// Everything is read again here: the drawer's snapshot never authorizes a write.
 pub fn set(
     store: &Store,
     repo: &CentralRepo,
@@ -209,6 +208,30 @@ fn add(
     context: &OperationContext,
 ) -> Result<DeploymentOutcome> {
     let agent_key = placement.agent_key;
+    if let Some(target) = placement.target
+        && let Some(record) = store.deployment_record(&target.id, &skill.id)?
+    {
+        if record.mode != mode {
+            return Err(refusal(
+                "mode_conflict",
+                Some(&placement.root.join(&record.dir_name)),
+                agent_key,
+                &skill.id,
+                mode,
+                Some(record.mode),
+                "remove the existing deployment before choosing another mode",
+            ));
+        }
+        return Ok(DeploymentOutcome {
+            agent_key: agent_key.to_owned(),
+            skill_id: skill.id.clone(),
+            enabled: true,
+            mode: Some(record.mode),
+            changed: false,
+            warning: None,
+            warning_path: None,
+        });
+    }
     let source = repo.skill_path(&skill.root_relpath)?;
     validate_source(&source)?;
 
@@ -220,65 +243,12 @@ fn add(
         ));
     }
 
-    // Check everything before writing, including the Target row itself.
-    let existing = match placement.target {
-        Some(target) => store.deployment_record(&target.id, &skill.id)?,
-        None => None,
-    };
-    let new_deployment = NewDeployment {
-        store,
-        placement: *placement,
-        skill_id: &skill.id,
-        source: &source,
-        dir_name: &dir_name,
-        context,
-    };
-    if let Some(record) = existing {
-        if record.mode == mode {
-            return Ok(DeploymentOutcome {
-                agent_key: agent_key.to_owned(),
-                skill_id: skill.id.clone(),
-                enabled: true,
-                mode: Some(record.mode),
-                changed: false,
-                warning: None,
-                warning_path: None,
-            });
-        }
-        ensure_removable(&record, agent_key, Some(&source))?;
-        remove_record(store, agent_key, &record, Some(&source), context)?;
-        return match deploy_new(&new_deployment, mode) {
-            Ok(outcome) => Ok(outcome),
-            Err(error) => {
-                // A failed switch leaves the Skill deployed the way it was.
-                let _ = deploy_new(&new_deployment, record.mode);
-                Err(error)
-            }
-        };
-    }
-
-    deploy_new(&new_deployment, mode)
-}
-
-struct NewDeployment<'a> {
-    store: &'a Store,
-    placement: Placement<'a>,
-    skill_id: &'a str,
-    source: &'a Path,
-    dir_name: &'a str,
-    context: &'a OperationContext,
-}
-
-fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOutcome> {
-    let placement = spec.placement;
-    let agent_key = placement.agent_key;
     let root = placement.root;
-    let dir_key = paths::name_key(spec.dir_name);
-    let final_path = root.join(spec.dir_name);
+    let dir_key = paths::name_key(&dir_name);
+    let final_path = root.join(&dir_name);
 
     if let Some(target) = placement.target
-        && let Some(other) = spec
-            .store
+        && let Some(other) = store
             .deployment_records_for_target(&target.id)?
             .into_iter()
             .find(|record| record.dir_key == dir_key)
@@ -287,17 +257,17 @@ fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOu
             "name_taken",
             Some(&final_path),
             agent_key,
-            spec.skill_id,
+            &skill.id,
             mode,
             None,
             format!(
                 "another skill already uses the name {} for this agent: {}",
-                spec.dir_name, other.skill_id
+                dir_name, other.skill_id
             ),
         ));
     }
 
-    match authorize::classify(&final_path, Some(spec.source)) {
+    match authorize::classify(&final_path, Some(&source)) {
         EntryState::Missing => {}
         state => {
             let (reason, detail) = authorize::blocked_reason(&state);
@@ -305,15 +275,15 @@ fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOu
                 reason,
                 Some(&final_path),
                 agent_key,
-                spec.skill_id,
+                &skill.id,
                 mode,
                 None,
                 match detail {
                     Some(detail) => {
-                        format!("the name {} is taken: {detail}", spec.dir_name)
+                        format!("the name {dir_name} is taken: {detail}")
                     }
                     None => {
-                        format!("the name {} is already taken in this agent", spec.dir_name)
+                        format!("the name {dir_name} is already taken in this agent")
                     }
                 },
             ));
@@ -323,20 +293,18 @@ fn deploy_new(spec: &NewDeployment<'_>, mode: DeployMode) -> Result<DeploymentOu
     ensure_root(root)?;
     let target = match placement.target {
         Some(target) => target.clone(),
-        None => spec
-            .store
-            .ensure_target(root, placement.scope, placement.project_root)?,
+        None => store.ensure_target(root, placement.scope, placement.project_root)?,
     };
     let request = AddRequest {
-        store: spec.store,
+        store,
         agent_key,
-        skill_id: spec.skill_id,
-        source: spec.source,
+        skill_id: &skill.id,
+        source: &source,
         root,
         final_path: &final_path,
-        dir_name: spec.dir_name,
+        dir_name: &dir_name,
         target: &target,
-        context: spec.context,
+        context,
     };
     match mode {
         DeployMode::Link => add_link(&request),
@@ -869,27 +837,6 @@ pub fn refresh_copies(
     skill: &InstalledSkill,
     context: &OperationContext,
 ) -> Result<Vec<CopySyncFailure>> {
-    refresh_copies_with(store, repo, skill, context, false)
-}
-
-/// Replaces every deployed copy with the library's current files, including
-/// copies that were changed locally.
-pub fn overwrite_copies(
-    store: &Store,
-    repo: &CentralRepo,
-    skill: &InstalledSkill,
-    context: &OperationContext,
-) -> Result<Vec<CopySyncFailure>> {
-    refresh_copies_with(store, repo, skill, context, true)
-}
-
-fn refresh_copies_with(
-    store: &Store,
-    repo: &CentralRepo,
-    skill: &InstalledSkill,
-    context: &OperationContext,
-    allow_modified: bool,
-) -> Result<Vec<CopySyncFailure>> {
     let records: Vec<_> = store
         .deployment_records_for_skill(&skill.id)?
         .into_iter()
@@ -899,18 +846,11 @@ fn refresh_copies_with(
         return Ok(Vec::new());
     }
     let source = repo.skill_path(&skill.root_relpath)?;
-    let (source_hash, source_version) = baseline::compute_both(&source)?;
+    let source_version = baseline::full(&source)?;
     let mut failures = Vec::new();
     let mut changed = false;
     for record in records {
-        match refresh_copy(
-            store,
-            &source,
-            &source_hash,
-            &source_version,
-            &record,
-            allow_modified,
-        ) {
+        match refresh_copy(store, &source, &source_version, &record) {
             Ok(true) => changed = true,
             Ok(false) => {}
             Err(failure) => failures.push(failure),
@@ -926,10 +866,8 @@ fn refresh_copies_with(
 fn refresh_copy(
     store: &Store,
     source: &Path,
-    source_hash: &str,
     source_version: &str,
     record: &DeploymentRecord,
-    allow_modified: bool,
 ) -> std::result::Result<bool, CopySyncFailure> {
     let final_path = Path::new(&record.target_root).join(&record.dir_name);
     match fs::symlink_metadata(&final_path) {
@@ -944,32 +882,28 @@ fn refresh_copy(
     }
     // 保护摘要允许同大小资源变更；同步必须比较上次成功发布的完整版本。
     // 发布失败不更新版本，下一次刷新仍会重试。
-    if record.deployed_version_hash.as_deref() == Some(source_version)
-        && (!allow_modified || baseline::matches(&final_path, source_hash).unwrap_or(false))
-    {
+    if record.deployed_version_hash.as_deref() == Some(source_version) {
         return Ok(false);
     }
-    if !allow_modified {
-        let Some(expected) = record.deployed_hash.as_deref() else {
+    let Some(expected) = record.deployed_hash.as_deref() else {
+        return Err(sync_failure(
+            &final_path,
+            "the copy has no baseline to check it against".to_owned(),
+        ));
+    };
+    match baseline::matches(&final_path, expected) {
+        Ok(true) => {}
+        Ok(false) => {
             return Err(sync_failure(
                 &final_path,
-                "the copy has no baseline to check it against".to_owned(),
+                "the copy was changed after it was deployed; it is kept".to_owned(),
             ));
-        };
-        match baseline::matches(&final_path, expected) {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(sync_failure(
-                    &final_path,
-                    "the copy was changed after it was deployed; it is kept".to_owned(),
-                ));
-            }
-            Err(error) => {
-                return Err(sync_failure(
-                    &final_path,
-                    format!("checking it failed: {error}"),
-                ));
-            }
+        }
+        Err(error) => {
+            return Err(sync_failure(
+                &final_path,
+                format!("checking it failed: {error}"),
+            ));
         }
     }
 

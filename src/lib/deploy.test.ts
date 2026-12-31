@@ -1,7 +1,7 @@
 import { join } from "path";
 import { expect, test } from "nsh/test";
 import { translate } from "../i18n";
-import { buildDeploymentDrawer, deployFailureText, groupDeploymentSummary } from "./deploy";
+import { buildDeploymentDrawer, deployFailureText, groupDeploymentSummary, planCandidates } from "./deploy";
 import { displayPath } from "./paths";
 import type {
   AgentAdapter,
@@ -21,7 +21,6 @@ function pathInfo(overrides: Partial<PathInfo> = {}): PathInfo {
     isFile: false,
     linkTarget: null,
     canonical: null,
-    dangling: false,
     targetExists: false,
     targetIsDir: false,
     targetError: null,
@@ -37,7 +36,7 @@ function pathOf(...parts: string[]): string {
 }
 
 function sourceInfoAt(path: string): PathInfo {
-  return pathInfo({ exists: true, isDir: true, canonical: path });
+  return pathInfo({ exists: true, isDir: true, targetExists: true, targetIsDir: true, canonical: path });
 }
 
 const ROOT = pathOf("/home/user/.agent/skills");
@@ -51,7 +50,7 @@ function finalPath(name: string): string {
   return pathOf(ROOT, name);
 }
 
-function skill(id: string, displayName: string, rootRelpath = id): InstalledSkill {
+function skill(id: string, displayName = id, rootRelpath = id): InstalledSkill {
   return {
     id,
     displayName: displayName,
@@ -90,223 +89,96 @@ function record(skillId: string, dirName: string, mode: AgentDeploymentRecord["m
   return { skillId: skillId, dirName: dirName, dirKey: dirName, mode };
 }
 
-test("builds drawer candidates from library, records and inspected paths", () => {
-  const elsewhere = pathOf("/somewhere/else");
-  const missingPath = pathOf("/missing/skill");
-  const infos = new Map<string, PathInfo>([
-    [sourcePath("one"), sourceInfoAt(sourcePath("one"))],
-    [sourcePath("two"), sourceInfoAt(sourcePath("two"))],
-    [sourcePath("three"), sourceInfoAt(sourcePath("three"))],
-    [sourcePath("five"), sourceInfoAt(sourcePath("five"))],
-    [sourcePath("six"), sourceInfoAt(sourcePath("six"))],
-    [sourcePath("seven"), pathInfo()],
-    [sourcePath("taken"), sourceInfoAt(sourcePath("taken"))],
-    [sourcePath("nine"), sourceInfoAt(sourcePath("nine"))],
-    [sourcePath("ten"), sourceInfoAt(sourcePath("ten"))],
-    [sourcePath("eleven"), sourceInfoAt(sourcePath("eleven"))],
-    [sourcePath("twelve"), sourceInfoAt(sourcePath("twelve"))],
-    [sourcePath("thirteen"), sourceInfoAt(sourcePath("thirteen"))],
-    [sourcePath("fourteen"), sourceInfoAt(sourcePath("fourteen"))],
-    [sourcePath("fifteen"), sourceInfoAt(sourcePath("fifteen"))],
-    [sourcePath("sixteen"), sourceInfoAt(sourcePath("sixteen"))],
-    [sourcePath("seventeen"), pathInfo({ exists: true, isDir: true })],
-    [sourcePath("scope/nested"), sourceInfoAt(sourcePath("scope/nested"))],
-    [
-      finalPath("one"),
-      pathInfo({
-        exists: true,
-        isLink: true,
-        targetExists: true,
-        canonical: sourcePath("one"),
-      }),
-    ],
-    [finalPath("two"), pathInfo({ exists: true, isDir: true })],
-    [finalPath("three"), pathInfo()],
-    [finalPath("five"), pathInfo({ exists: true, isDir: true })],
-    [finalPath("six"), pathInfo()],
-    [finalPath("taken"), pathInfo()],
-    [finalPath("nine"), pathInfo({ exists: true, isDir: true })],
-    [finalPath("ten"), pathInfo({ exists: true, isFile: true })],
-    [finalPath("eleven"), pathInfo({ exists: true })],
-    [
-      finalPath("twelve"),
-      pathInfo({
-        exists: true,
-        isLink: true,
-        targetExists: true,
-        canonical: elsewhere,
-        linkTarget: elsewhere,
-      }),
-    ],
-    [
-      finalPath("thirteen"),
-      pathInfo({
-        exists: true,
-        isLink: true,
-        targetExists: false,
-        dangling: true,
-        linkTarget: missingPath,
-      }),
-    ],
-    [finalPath("fourteen"), pathInfo({ error: "denied" })],
-    [
-      finalPath("fifteen"),
-      pathInfo({
-        exists: true,
-        isLink: true,
-        targetExists: false,
-        targetError: "denied",
-      }),
-    ],
-    [
-      finalPath("seventeen"),
-      pathInfo({
-        exists: true,
-        isLink: true,
-        targetExists: true,
-        linkTarget: sourcePath("seventeen"),
-      }),
-    ],
-    [finalPath("nested"), pathInfo()],
-  ]);
+function linkInfo(target: string, overrides: Partial<PathInfo> = {}): PathInfo {
+  return pathInfo({ exists: true, isLink: true, targetExists: true, targetIsDir: true,
+    canonical: target, linkTarget: target, ...overrides });
+}
 
-  const drawer = buildDeploymentDrawer({
-    agent: agent(),
-    records: [
-      record("one", "one", "link"),
-      record("two", "two", "copy"),
-      record("three", "three", "copy"),
-      record("four", "four", "link"),
-      record("five", "five", "link"),
-      record("seventeen", "seventeen", "link"),
-      record("other", "taken", "link"),
-    ],
-    skills: [
-      skill("one", "alpha deployed link"),
-      skill("two", "beta deployed copy"),
-      skill("three", "gamma deployment missing"),
-      skill("four", "delta source missing", "../escape"),
-      skill("five", "epsilon deployment differs"),
-      skill("six", "zeta available"),
-      skill("seven", "eta skill missing"),
-      skill("eight", "theta name taken", "taken"),
-      skill("nine", "iota real directory"),
-      skill("ten", "kappa file"),
-      skill("eleven", "lambda special"),
-      skill("twelve", "mu foreign link"),
-      skill("thirteen", "nu dangling link"),
-      skill("fourteen", "xi unreadable"),
-      skill("fifteen", "omicron unreadable target"),
-      skill("sixteen", "pi uninspected"),
-      skill("seventeen", "rho link fallback"),
-      skill("eighteen", "sigma nested dir", "scope/nested"),
-    ],
-    dataDir: DATA,
-    info: (path) => infos.get(path),
-  });
+function drawer(
+  skills: InstalledSkill[],
+  records: AgentDeploymentRecord[],
+  paths: [string, PathInfo | undefined][],
+) {
+  const plans = planCandidates(skills, records, ROOT, DATA);
+  const infos = new Map<string, PathInfo | undefined>();
+  for (const plan of plans) {
+    if (plan.sourcePath !== null) infos.set(plan.sourcePath, sourceInfoAt(plan.sourcePath));
+  }
+  for (const [path, info] of paths) infos.set(path, info);
+  return buildDeploymentDrawer({ agent: agent(), root: ROOT, records, plans,
+    info: (path) => infos.has(path) ? infos.get(path) : pathInfo() });
+}
 
-  expect(drawer.agent_key).toBe("test_agent");
-  expect(drawer.root_path).toBe(ROOT);
-  expect(drawer.candidates).toEqual([
-    { skill_id: "one", display_name: "alpha deployed link", state: "deployed", mode: "link" },
-    { skill_id: "two", display_name: "beta deployed copy", state: "deployed", mode: "copy" },
-    {
-      skill_id: "four",
-      display_name: "delta source missing",
-      state: "deployed",
-      mode: "link",
-      detail: "skill_files_missing",
-    },
-    {
-      skill_id: "five",
-      display_name: "epsilon deployment differs",
-      state: "deployed",
-      mode: "link",
-      detail: "entry_differs",
-    },
-    {
-      skill_id: "seven",
-      display_name: "eta skill missing",
-      state: "blocked",
-      reason: "skill_missing",
-      detail: sourcePath("seven"),
-    },
-    {
-      skill_id: "three",
-      display_name: "gamma deployment missing",
-      state: "deployed",
-      mode: "copy",
-      detail: "deployment_missing",
-    },
-    {
-      skill_id: "nine",
-      display_name: "iota real directory",
-      state: "blocked",
-      reason: "name_conflict",
-      detail: finalPath("nine"),
-    },
-    {
-      skill_id: "ten",
-      display_name: "kappa file",
-      state: "blocked",
-      reason: "file_conflict",
-      detail: finalPath("ten"),
-    },
-    {
-      skill_id: "eleven",
-      display_name: "lambda special",
-      state: "blocked",
-      reason: "special_file",
-      detail: finalPath("eleven"),
-    },
-    {
-      skill_id: "twelve",
-      display_name: "mu foreign link",
-      state: "blocked",
-      reason: "foreign_link",
-      detail: elsewhere,
-    },
-    {
-      skill_id: "thirteen",
-      display_name: "nu dangling link",
-      state: "blocked",
-      reason: "dangling_link",
-      detail: missingPath,
-    },
-    {
-      skill_id: "fifteen",
-      display_name: "omicron unreadable target",
-      state: "blocked",
-      reason: "unreadable",
-      detail: "denied",
-    },
-    {
-      skill_id: "sixteen",
-      display_name: "pi uninspected",
-      state: "blocked",
-      reason: "unreadable",
-      detail: "the entry could not be inspected",
-    },
-    { skill_id: "seventeen", display_name: "rho link fallback", state: "deployed", mode: "link" },
-    { skill_id: "eighteen", display_name: "sigma nested dir", state: "available" },
-    {
-      skill_id: "eight",
-      display_name: "theta name taken",
-      state: "blocked",
-      reason: "name_taken",
-      detail: "other",
-    },
-    {
-      skill_id: "fourteen",
-      display_name: "xi unreadable",
-      state: "blocked",
-      reason: "unreadable",
-      detail: "denied",
-    },
-    { skill_id: "six", display_name: "zeta available", state: "available" },
+test("recorded deployments keep withdrawal entries while missing or changed sites show anomalies", () => {
+  const result = drawer(
+    [skill("linked"), skill("copied"), skill("gone"), skill("changed"), skill("unsafe", "unsafe", "../escape")],
+    [record("linked", "linked", "link"), record("copied", "copied", "copy"),
+      record("gone", "gone", "copy"), record("changed", "changed", "link"), record("unsafe", "unsafe", "link")],
+    [[finalPath("linked"), linkInfo(sourcePath("linked"), { canonical: null })],
+      [finalPath("copied"), sourceInfoAt(finalPath("copied"))],
+      [finalPath("changed"), linkInfo(sourcePath("copied"))]],
+  );
+  expect(result.candidates).toEqual([
+    { skill_id: "changed", display_name: "changed", state: "deployed", mode: "link", anomaly: "entry_differs" },
+    { skill_id: "copied", display_name: "copied", state: "deployed", mode: "copy" },
+    { skill_id: "gone", display_name: "gone", state: "deployed", mode: "copy", anomaly: "deployment_missing" },
+    { skill_id: "linked", display_name: "linked", state: "deployed", mode: "link" },
+    { skill_id: "unsafe", display_name: "unsafe", state: "deployed", mode: "link", anomaly: "skill_files_missing" },
   ]);
 });
 
+test("unrecorded directories, files and links block adding without adopting existing content", () => {
+  const foreign = pathOf("/elsewhere/skill");
+  const broken = pathOf("/missing/skill");
+  const result = drawer(
+    ["directory", "file", "manual", "foreign", "broken", "special"].map((id) => skill(id)), [],
+    [[finalPath("directory"), sourceInfoAt(finalPath("directory"))],
+      [finalPath("file"), pathInfo({ exists: true, isFile: true, targetExists: true })],
+      [finalPath("manual"), linkInfo(sourcePath("manual"))],
+      [finalPath("foreign"), linkInfo(foreign)],
+      [finalPath("broken"), linkInfo(broken, { canonical: null, targetExists: false, targetIsDir: false })],
+      [finalPath("special"), pathInfo({ exists: true, targetExists: true })]],
+  );
+  expect(result.candidates.every((item) => item.state === "blocked")).toBe(true);
+  expect(result.candidates.map(({ skill_id, reason, detail }) => [skill_id, reason, detail])).toEqual([
+    ["broken", "dangling_link", broken], ["directory", "name_conflict", finalPath("directory")],
+    ["file", "file_conflict", finalPath("file")], ["foreign", "foreign_link", foreign],
+    ["manual", "name_conflict", "link"], ["special", "special_file", finalPath("special")],
+  ]);
+});
+
+test("missing sources and failed inspections stay distinct from an available deployment name", () => {
+  const result = drawer(
+    ["missing-source", "unreadable", "denied-link", "uninspected", "available"].map((id) => skill(id)), [],
+    [[sourcePath("missing-source"), pathInfo()], [finalPath("unreadable"), pathInfo({ error: "denied" })],
+      [finalPath("denied-link"), linkInfo(sourcePath("denied-link"), {
+        canonical: null, targetExists: false, targetIsDir: false, targetError: "denied",
+      })], [finalPath("uninspected"), undefined]],
+  );
+  expect(result.candidates).toEqual([
+    { skill_id: "available", display_name: "available", state: "available" },
+    { skill_id: "denied-link", display_name: "denied-link", state: "blocked", reason: "unreadable", detail: "denied" },
+    { skill_id: "missing-source", display_name: "missing-source", state: "blocked", reason: "skill_missing", detail: sourcePath("missing-source") },
+    { skill_id: "uninspected", display_name: "uninspected", state: "blocked", reason: "unreadable", detail: "the entry could not be inspected" },
+    { skill_id: "unreadable", display_name: "unreadable", state: "blocked", reason: "unreadable", detail: "denied" },
+  ]);
+});
+
+test("drawer sorts names and respects recorded names and occupied nested basenames", () => {
+  const result = drawer(
+    [skill("owner", "Beta", "scope/original"), skill("nested", "Zulu", "scope/nested"), skill("competitor", "alpha", "reserved")],
+    [record("owner", "reserved", "link")],
+    [[finalPath("reserved"), linkInfo(sourcePath("scope/original"))],
+      [finalPath("nested"), sourceInfoAt(finalPath("nested"))]],
+  );
+  expect(result.agent_key).toBe("test_agent");
+  expect(result.root_path).toBe(ROOT);
+  expect(result.candidates).toEqual([
+    { skill_id: "competitor", display_name: "alpha", state: "blocked", reason: "name_taken", detail: "owner" },
+    { skill_id: "owner", display_name: "Beta", state: "deployed", mode: "link" },
+    { skill_id: "nested", display_name: "Zulu", state: "blocked", reason: "name_conflict", detail: finalPath("nested") },
+  ]);
+});
 test("groups deployment pairs with Agent display names", () => {
   const adapters: AgentAdapter[] = [
     {

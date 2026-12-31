@@ -1,5 +1,4 @@
 import { cleanup, computed, signal, type ListRef, type ScrollEvent } from "nsh";
-import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import { fetchLeaderboard, loadSkillPreview, searchMarket } from "../../lib/market";
 import { appDataDirectory } from "../../lib/paths";

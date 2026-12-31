@@ -1,8 +1,7 @@
-use std::fs;
-use std::io;
 use std::path::Path;
 
-use crate::core::agents::common::is_link;
+use crate::core::agents::paths;
+use crate::core::directory_scan;
 
 /// What the target name holds, judged without following a link.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,48 +27,60 @@ pub enum EntryState {
 ///
 /// 没有库路径时，有效链接归为外部链接；失效与读取失败仍按磁盘事实区分。
 pub fn classify(path: &Path, skill_root: Option<&Path>) -> EntryState {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return EntryState::Missing,
-        Err(error) => {
-            return EntryState::Unreadable {
-                message: error.to_string(),
-            };
+    let info = directory_scan::inspect_entry(path);
+    if let Some(message) = info.error {
+        return EntryState::Unreadable { message };
+    }
+    if !info.exists {
+        return EntryState::Missing;
+    }
+    if info.is_link {
+        let detail = info
+            .link_target
+            .as_deref()
+            .unwrap_or_else(|| {
+                info.link_error
+                    .as_deref()
+                    .unwrap_or("the link target could not be read")
+            })
+            .to_owned();
+        if let Some(message) = info.target_error {
+            return EntryState::Unreadable { message };
         }
-    };
-
-    if is_link(&metadata) {
-        let detail = super::link::read_target(path)
-            .unwrap_or_else(|| "the link target could not be read".to_owned());
-        return match fs::metadata(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                EntryState::DanglingLink { detail }
+        if !info.target_exists {
+            return EntryState::DanglingLink { detail };
+        }
+        let Some(source) = skill_root.filter(|_| info.target_is_dir) else {
+            return EntryState::LinkElsewhere { detail };
+        };
+        let source_info = directory_scan::inspect(source);
+        let points = match (info.canonical, source_info.canonical) {
+            (Some(target), Some(source)) => {
+                paths::same_path(Path::new(&target), Path::new(&source))
             }
-            Err(error) => EntryState::Unreadable {
-                message: error.to_string(),
-            },
-            Ok(_) => match skill_root
-                .map(|root| super::link::points_to(path, root))
-                .transpose()
-            {
-                Ok(Some(true)) => EntryState::LinkToSkill,
-                Ok(_) => EntryState::LinkElsewhere { detail },
-                Err(error) => EntryState::Unreadable {
-                    message: error.to_string(),
-                },
+            _ => match info.link_target {
+                Some(target) => paths::same_path(Path::new(&target), source),
+                None => {
+                    return EntryState::Unreadable {
+                        message: info.link_error.or(info.canonical_error).unwrap_or(detail),
+                    };
+                }
             },
         };
+        return if points {
+            EntryState::LinkToSkill
+        } else {
+            EntryState::LinkElsewhere { detail }
+        };
     }
-
-    if metadata.is_dir() {
+    if info.is_dir {
         EntryState::RealDirectory
-    } else if metadata.is_file() {
+    } else if info.is_file {
         EntryState::File
     } else {
         EntryState::Special
     }
 }
-
 /// The structured reason a blocked entry shows, with the path worth naming.
 pub fn blocked_reason(state: &EntryState) -> (&'static str, Option<String>) {
     match state {

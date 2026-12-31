@@ -18,10 +18,10 @@ test("cleanup replaces a slow same-target scan and late deployment events do not
     deployments: StoreNative.deploymentsForRoot, pairs: StoreNative.deploymentPairs, records: StoreNative.agentRecords,
     adapters: AgentsNative.adapters, register: TasksNative.register, unregister: TasksNative.unregister };
   const info: PathInfo = { exists: true, isLink: false, isDir: true, isFile: false,
-    linkTarget: null, canonical: null, dangling: false, targetExists: true, targetIsDir: true,
+    linkTarget: null, canonical: null, targetExists: true, targetIsDir: true,
     targetError: null, error: null, linkError: null, canonicalError: null };
   const entry = { name: "broken", path: "D:/isolated/agent/broken", metadata: null,
-    info: { ...info, isLink: true, isDir: false, dangling: true, targetExists: false,
+    info: { ...info, isLink: true, isDir: false, targetExists: false,
       targetIsDir: false, linkTarget: "D:/isolated/missing" } };
   const slow = deferred<DirectoryScan>();
   let scans = 0;

@@ -1,3 +1,4 @@
+import { GitNative, LibraryNative, SourcesNative, StoreNative } from "skills-manager-nsh-native";
 import * as api from "./api";
 import { appError, logError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
@@ -93,7 +94,7 @@ async function cachedTarget(
   const key = cacheKey(url, source.gitRef ?? null);
   let pending = session.targets.get(key);
   if (pending === undefined) {
-    pending = api.resolveGitTarget(url, source.gitRef ?? null, session.context.id, forward);
+    pending = GitNative.resolveTarget(url, source.gitRef ?? null, session.context.id, forward);
     session.targets.set(key, pending);
   }
   const resolved = await pending;
@@ -115,7 +116,7 @@ async function cachedSnapshot(
   const key = cacheKey(target.url, target.reference);
   let pending = session.snapshots.get(key);
   if (pending === undefined) {
-    pending = api.fetchGitSnapshot(
+    pending = GitNative.fetchSnapshot(
       target.url,
       target.reference,
       target.revision,
@@ -147,7 +148,7 @@ async function canonicalVerification(
   try {
     return {
       ...previous,
-      source: await api.canonicalizeSource(previous.source),
+      source: await SourcesNative.canonicalize(previous.source),
     };
   } catch {
     return null;
@@ -163,9 +164,9 @@ async function checkRemote(
   if (skill.source === null) {
     throw appError("UNSUPPORTED", "skill has no remote source");
   }
-  const source = await api.canonicalizeSource(skill.source);
+  const source = await SourcesNative.canonicalize(skill.source);
   if (source.sourceType !== "github") {
-    const downloaded = await api.downloadSource(source, context.id, forward);
+    const downloaded = await SourcesNative.download(source, context.id, forward);
     try {
       reportCheckStep(forward, "verifying file contents");
       const summary = await api.contentSummary(downloaded.root, "version");
@@ -183,7 +184,7 @@ async function checkRemote(
   }
 
   const target = await cachedTarget(session, source, forward);
-  const previous = await canonicalVerification(await api.gitVerification(skill.id));
+  const previous = await canonicalVerification(await StoreNative.gitVerification(skill.id));
   const applicable = reusableVerification(previous, skill, source, target.reference);
   const byRevision = reusedByRevision(applicable, target.revision);
   if (byRevision !== null) {
@@ -191,12 +192,12 @@ async function checkRemote(
   }
   const snapshot = await cachedSnapshot(session, target, forward);
   reportCheckStep(forward, "comparing skill trees");
-  const inspected = await api.inspectSnapshotSkill(
+  const inspected = await GitNative.inspectSnapshotSkill(
     snapshot,
     source,
+    applicable?.identity.root ?? null,
     context.id,
     forward,
-    applicable?.identity.root ?? null,
   );
   const byTree = reusedByTree(applicable, inspected.root, inspected.identity);
   if (byTree !== null) {
@@ -211,7 +212,7 @@ async function checkRemote(
   // Only unverified Skills (no reusable tree baseline) still stage to compute
   // the newline-normalized content hash once; the result stores a verification.
   reportCheckStep(forward, "preparing files");
-  const staged = await api.stageSnapshotSkill(
+  const staged = await GitNative.stageSnapshotSkill(
     snapshot,
     inspected.root,
     context.id,
@@ -318,7 +319,7 @@ export async function checkUpdates(
   try {
     for (let index = 0; index < ids.length; index += 1) {
       const id = ids[index];
-      const skill = await api.storeSkill(id);
+      const skill = await StoreNative.skill(id);
       emitProgress(context, {
         phase: "checking",
         current: index,
@@ -406,9 +407,9 @@ export async function applyUpdate(
   policy: UpdateConflictPolicy,
   context: OperationContext,
 ): Promise<UpdateOutcome> {
-  const validated = await api.validateUpdate(id, policy, context.id, context.onEvent);
+  const validated = await LibraryNative.validateUpdate(id, policy, context.id, context.onEvent);
   emitProgress(context, { phase: "downloading", cancellable: true });
-  const downloaded = await api.downloadSource(
+  const downloaded = await SourcesNative.download(
     validated.source,
     context.id,
     context.onEvent,
@@ -416,7 +417,7 @@ export async function applyUpdate(
   try {
     emitProgress(context, { phase: "validating", cancellable: true });
     return await context.runWithWriteLock(() =>
-      api.commitUpdate(
+      LibraryNative.commitUpdate(
         downloaded,
         validated.skill.id,
         validated.skill.rootRelpath,

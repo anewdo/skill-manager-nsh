@@ -6,9 +6,10 @@ use crate::api::native::{app_state, js_error, run_short_blocking, run_task};
 use crate::api::store::AgentRecordView;
 use crate::core::agents::{config, paths, registry};
 use crate::core::deploy;
-use crate::core::deploy::common::PendingInspection;
+use crate::core::deploy::common::{DeploymentOutcome, PendingInspection};
 use crate::core::deploy::service::DeploymentScope;
 use crate::core::deploy::service::ReleaseFailure;
+use crate::core::model::DeployMode;
 use crate::core::operations::OperationEvent;
 
 /// Agent adapter metadata, inspection and configuration primitives.
@@ -46,6 +47,36 @@ pub struct AgentDeleteResult {
 
 #[module]
 impl AgentsNative {
+    /// Sets or retracts one Skill deployment for a TSX-orchestrated operation task.
+    pub async fn set_skill_deployment(
+        agent_key: String,
+        skill_id: String,
+        enabled: bool,
+        mode: DeployMode,
+        scope: DeploymentScope,
+        task_id: String,
+        on_event: Callback<OperationEvent>,
+    ) -> std::result::Result<DeploymentOutcome, JsError> {
+        let state = app_state().map_err(js_error)?;
+        run_task(task_id, on_event, move |context| {
+            let home = paths::home_directory()?;
+            deploy::service::set(
+                &state.store,
+                &state.repo,
+                &home,
+                deploy::service::DeploymentRequest {
+                    agent_key: &agent_key,
+                    skill_id: &skill_id,
+                    enabled,
+                    mode: Some(mode),
+                    scope,
+                },
+                &context,
+            )
+        })
+        .await
+    }
+
     /// Clears one dangling direct-child link in the Agent's current Skills directory.
     pub async fn clear_dangling_link(
         agent_key: String,

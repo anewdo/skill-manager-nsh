@@ -1,3 +1,4 @@
+import { AgentsNative, PresetsNative, StoreNative, TasksNative } from "skills-manager-nsh-native";
 import { computed, setColorScheme, signal, type Signal } from "nsh";
 import type { ToastMessage, ToastTone } from "../components/ui";
 import { computeAgentSummaries, loadAgentAdapters } from "../lib/agents";
@@ -139,9 +140,9 @@ export function createAppStore(): AppStore {
   let downloads: Downloads;
   let autoUpdates: UpdateCheckScheduler | null = null;
   const queue = createOperationQueue({
-    cancelTask: (id) => api.cancelTask(id),
-    registerTask: (id) => api.registerTask(id),
-    unregisterTask: (id) => api.unregisterTask(id),
+    cancelTask: (id) => TasksNative.cancel(id),
+    registerTask: (id) => TasksNative.register(id),
+    unregisterTask: (id) => TasksNative.unregister(id),
     onProgress: (snapshot) => downloads.sample(snapshot),
     onTerminal: (snapshot) => {
       if (snapshot.state === "failed") {
@@ -215,7 +216,7 @@ export function createAppStore(): AppStore {
     const task = (async () => {
       try {
         await preceding;
-        const records = await api.storeSkills();
+        const records = await StoreNative.skills();
         if (!inspectLocal) {
           if (request !== skillsRequest) return;
           skills.set(records);
@@ -230,7 +231,7 @@ export function createAppStore(): AppStore {
             const now = Date.now();
             for (const update of plan.updates) {
               if (localRequest !== libraryRequest) return;
-              await api.updateSkillLocalState(update.id, update.currentHash, update.state, now);
+              await StoreNative.updateSkillLocalState(update.id, update.currentHash, update.state, now);
             }
           });
           directoryWrites = writes.then(() => undefined, () => undefined);
@@ -268,7 +269,7 @@ export function createAppStore(): AppStore {
   async function refreshPresets(): Promise<void> {
     const request = ++presetsRequest;
     try {
-      const list = await api.listPresets();
+      const list = await PresetsNative.list();
       if (request !== presetsRequest) {
         return;
       }
@@ -281,20 +282,20 @@ export function createAppStore(): AppStore {
   }
 
   async function createPreset(name: string): Promise<Preset> {
-    const created = await queue.runWithWriteLock(() => api.createPreset(name));
+    const created = await queue.runWithWriteLock(() => PresetsNative.create(name));
     await refreshPresets();
     selectedPresetId.set(created.id);
     return created;
   }
 
   async function renamePreset(id: string, name: string): Promise<Preset> {
-    const updated = await queue.runWithWriteLock(() => api.renamePreset(id, name));
+    const updated = await queue.runWithWriteLock(() => PresetsNative.rename(id, name));
     await refreshPresets();
     return updated;
   }
 
   async function deletePreset(id: string): Promise<void> {
-    await queue.runWithWriteLock(() => api.deletePreset(id));
+    await queue.runWithWriteLock(() => PresetsNative.delete(id));
     await refreshPresets();
   }
 
@@ -335,7 +336,7 @@ export function createAppStore(): AppStore {
         throw settingsError() ?? appError("INTERNAL", "settings are unavailable");
       }
       const adapters = await loadAgentAdapters();
-      const records = await api.agentRecords();
+      const records = await StoreNative.agentRecords();
       const list = await computeAgentSummaries({
         adapters,
         records,
@@ -429,7 +430,7 @@ export function createAppStore(): AppStore {
   }
 
   async function createAgent(draft: AgentDraft): Promise<void> {
-    await queue.runWithWriteLock(() => api.createAgent(draft));
+    await queue.runWithWriteLock(() => AgentsNative.create(draft));
     await refreshAgents();
     await refreshDeployments();
     await refreshPresets();
@@ -449,7 +450,7 @@ export function createAppStore(): AppStore {
   async function deleteAgent(key: string): Promise<void> {
     const result = await queue.runWithWriteLock(() => {
       ensureAgentIdle(key);
-      return api.deleteAgent(key);
+      return AgentsNative.delete(key);
     });
     await refreshAgents();
     await refreshDeployments();
@@ -490,7 +491,7 @@ export function createAppStore(): AppStore {
 
   async function loadSettings(): Promise<void> {
     try {
-      const loaded = await api.getSettings();
+      const loaded = await StoreNative.getSettings();
       const interval = normalizeUpdateCheckInterval(loaded.updateCheckIntervalHours);
       const value =
         interval === loaded.updateCheckIntervalHours
@@ -536,7 +537,7 @@ export function createAppStore(): AppStore {
         throw appError("INTERNAL", "settings are unavailable");
       }
       const normalized = normalizeSettingsPatch(current, patch);
-      const value = await api.saveSettings(normalized);
+      const value = await StoreNative.saveSettings(normalized);
       settings.set(value);
       settingsError.set(null);
       setColorScheme(value.theme);

@@ -19,7 +19,7 @@ nsh.json                   # mixed 工程配置，dependencies 指向 ext/ 下�
 assets/                    # 被 TSX 导入的图片资源
 src/store/                 # index.ts（应用状态与操作跟踪）、downloads.ts（下载队列）、toasts.ts
 src/shell/                 # 侧边栏导航与全局任务指示
-src/lib/                   # api.ts（原生 API 封装）、types.ts（前端 DTO）、errors.ts、format.ts、operation-text.ts
+src/lib/                   # api.ts（参数转换、摘要用途和临时任务）、types.ts（前端 DTO）、errors.ts、format.ts、operation-text.ts
 src/i18n/                  # zh_CN.ts / en.ts 文案表与 index.ts（translate、MessageKey）
 src/components/ui/         # shadcn 式通用 UI 层：包装 nsh/base 无样式原语，提供带主题令牌、variant/size/slot 的通用控件
 src/components/            # 跨页面业务组件：组合 ui 组件与领域类型/store（如 agent-brand.tsx、skill-detail-modal.tsx）
@@ -28,7 +28,7 @@ src/pages/<page>/          # 技能库、市场、设置等：<Page>.tsx（视�
 ext/skills-manager-nsh-native/              # 应用自己的 Rust nshm crate
 ext/skills-manager-nsh-native/Cargo.toml    # Rust crate 配置
 ext/skills-manager-nsh-native/src/lib.rs    # native_module 注册；无 src/main.rs
-ext/skills-manager-nsh-native/src/api/      # native.rs：AppNative、JsError、blocking、Callback
+ext/skills-manager-nsh-native/src/api/      # native.rs 共享运行环境与错误处理，tasks.rs 管理任务，agents.rs 负责 Agent 配置和单项部署
 ext/skills-manager-nsh-native/src/core/     # 模型、Store、路径、取消令牌（tasks.rs）；library/、local_import/ 按职责拆分
 ext/skills-manager-nsh-native/src/core/sources/ # common.rs：来源共用类型与下载入口；GitHub、well-known、skills.sh、预览
 .nsh/types/                # nsh 自动生成的声明

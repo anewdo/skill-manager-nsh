@@ -72,11 +72,6 @@ pub fn points_to(link: &Path, skill_root: &Path) -> Result<bool> {
     Ok(paths::same_path(&resolved, skill_root))
 }
 
-/// Where the link says it goes, for showing the entry's detail.
-pub fn read_target(link: &Path) -> Option<String> {
-    target_of(link).ok().map(|target| paths::display(&target))
-}
-
 pub(crate) fn target_of(link: &Path) -> Result<std::path::PathBuf> {
     #[cfg(windows)]
     {

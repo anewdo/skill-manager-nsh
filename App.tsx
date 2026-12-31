@@ -1,7 +1,7 @@
 import { mount, signal, View, type JSX } from "nsh";
 import { Scrollbar } from "nsh/base";
 import { Application, displays, Window } from "nsh/desktop";
-import { shutdownTasks } from "./src/lib/api";
+import { TasksNative } from "skills-manager-nsh-native";
 import { Banner, Button, Notices } from "./src/components/ui";
 import { primaryWorkArea, startingWindowBounds } from "./src/lib/window";
 import { AgentManagementPage } from "./src/pages/agent-management/AgentManagement";
@@ -67,7 +67,7 @@ function useAppScrollbars(): void {
 function App() {
   const store = createAppStore();
   store.start();
-  Application.on("quit", () => shutdownTasks());
+  Application.on("quit", () => TasksNative.shutdown());
   placeWindow();
   useAppScrollbars();
 

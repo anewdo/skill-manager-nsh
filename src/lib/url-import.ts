@@ -1,5 +1,5 @@
+import { GitNative, LibraryNative, StoreNative, TasksNative } from "skills-manager-nsh-native";
 import { randomUUID } from "crypto";
-import * as api from "./api";
 import { appError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
 import { skillRootPath } from "./library";
@@ -42,7 +42,7 @@ function expiredError(): AppError {
 
 async function installedBySource(): Promise<Map<string, InstalledSkill>> {
   const bySource = new Map<string, InstalledSkill>();
-  for (const skill of await api.storeSkills()) {
+  for (const skill of await StoreNative.skills()) {
     if (skill.source !== null) {
       bySource.set(skill.source.sourceKey, skill);
     }
@@ -104,7 +104,7 @@ export function createUrlImportSession(): UrlImportSession {
     const entry: InflightDiscovery = {
       taskId,
       cancel: () => {
-        api.cancelTask(taskId);
+        TasksNative.cancel(taskId);
       },
     };
     inflight = entry;
@@ -112,13 +112,13 @@ export function createUrlImportSession(): UrlImportSession {
     let pendingSnapshot: RepositorySnapshot | null = null;
     let handedOff = false;
     try {
-      api.registerTask(taskId);
+      TasksNative.register(taskId);
       registered = true;
       if (requestGeneration !== generation) {
-        api.cancelTask(taskId);
+        TasksNative.cancel(taskId);
         throw cancelledOperationError();
       }
-      const snapshot = await api.discoverUrlSnapshot(input, taskId);
+      const snapshot = await GitNative.discover(input, taskId, () => {});
       pendingSnapshot = snapshot;
       if (requestGeneration !== generation) {
         throw cancelledOperationError();
@@ -187,7 +187,7 @@ export function createUrlImportSession(): UrlImportSession {
       }
       if (registered) {
         try {
-          api.unregisterTask(taskId);
+          TasksNative.unregister(taskId);
         } catch {
           // Unregistering the discovery task's cancellation token never changes the discovery result.
         }
@@ -258,7 +258,7 @@ export function createUrlImportSession(): UrlImportSession {
       const stagedByRoot = new Map<string, StagedSkill>();
       if (roots.length > 0) {
         try {
-          const prepared = await api.prepareUrlRoots(
+          const prepared = await GitNative.prepareRoots(
             snapshot,
             roots,
             context.id,
@@ -337,8 +337,9 @@ export function createUrlImportSession(): UrlImportSession {
             try {
               outcome = await context.runWithWriteLock(
                 () =>
-                  api.commitPrepared(
+                  LibraryNative.commitPrepared(
                     staged,
+                    null,
                     context.id,
                     context.onEvent,
                   ),

@@ -4,12 +4,9 @@ use std::time::{Duration, Instant};
 
 use nsh_core::prelude::*;
 
-use crate::core::agents::paths;
 use crate::core::central_repo::{CentralRepo, capture_app_dirs};
-use crate::core::deploy::common::DeploymentOutcome;
-use crate::core::deploy::service::{self as deploy_service, DeploymentScope};
 use crate::core::error::{AppError, Result};
-use crate::core::model::{DeployMode, OperationProgress};
+use crate::core::model::OperationProgress;
 use crate::core::operations::{OperationContext, OperationEvent, OperationEventSink};
 use crate::core::store::Store;
 use crate::core::tasks;
@@ -20,48 +17,6 @@ pub(crate) struct AppState {
 }
 
 static APP_STATE: OnceLock<Result<Arc<AppState>>> = OnceLock::new();
-
-/// Native application services.
-#[module]
-pub struct AppNative;
-
-#[module]
-impl AppNative {
-    /// Requests cancellation of a queued or running operation task.
-    pub fn cancel_task(id: String) -> std::result::Result<(), JsError> {
-        tasks::cancel(&id).map_err(js_error)
-    }
-
-    /// Sets or retracts one Skill deployment for a TSX-orchestrated operation task.
-    pub async fn set_skill_deployment(
-        agent_key: String,
-        skill_id: String,
-        enabled: bool,
-        mode: DeployMode,
-        scope: DeploymentScope,
-        task_id: String,
-        on_event: Callback<OperationEvent>,
-    ) -> std::result::Result<DeploymentOutcome, JsError> {
-        let state = app_state().map_err(js_error)?;
-        run_task(task_id, on_event, move |context| {
-            let home = paths::home_directory()?;
-            deploy_service::set(
-                &state.store,
-                &state.repo,
-                &home,
-                deploy_service::DeploymentRequest {
-                    agent_key: &agent_key,
-                    skill_id: &skill_id,
-                    enabled,
-                    mode: Some(mode),
-                    scope,
-                },
-                &context,
-            )
-        })
-        .await
-    }
-}
 
 pub(crate) fn app_state() -> Result<Arc<AppState>> {
     APP_STATE

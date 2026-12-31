@@ -1,7 +1,8 @@
+import { FsNative, StoreNative } from "skills-manager-nsh-native";
 import { join } from "path";
 import type { MessageKey, Translate } from "../i18n";
-import * as api from "./api";
 import { loadAgentAdapters, projectSkillsRoot } from "./agents";
+import { blockedReason, classifyEntry, deploymentAnomaly } from "./deployment-path";
 import { skillRootPath } from "./library";
 import { displayPath, nameKey, pathBaseName, pathKey } from "./paths";
 import type {
@@ -11,6 +12,7 @@ import type {
   AgentSummary,
   AppError,
   DeploymentAgent,
+  DeploymentAnomaly,
   DeploymentCandidate,
   DeploymentDrawer,
   DeploymentReason,
@@ -54,74 +56,6 @@ export function busyDeploymentAgents(
   ]);
 }
 
-/** What a deployment name holds, judged without following a link. */
-export type EntryState =
-  | { kind: "missing" }
-  | { kind: "link_to_skill" }
-  | { kind: "link_elsewhere"; detail: string }
-  | { kind: "dangling_link"; detail: string }
-  | { kind: "real_directory" }
-  | { kind: "file" }
-  | { kind: "special" }
-  | { kind: "unreadable"; message: string };
-
-/** Classifies one deployment name under an Agent's Skills root. */
-export function classifyEntry(
-  info: PathInfo | undefined,
-  source?: { path: string; info: PathInfo | undefined },
-): EntryState {
-  if (info === undefined) {
-    return { kind: "unreadable", message: "the entry could not be inspected" };
-  }
-  if (info.error !== null) {
-    return { kind: "unreadable", message: info.error };
-  }
-  if (!info.exists) {
-    return { kind: "missing" };
-  }
-  if (info.isLink) {
-    const detail = info.linkTarget ?? info.linkError ?? "the link target could not be read";
-    if (source === undefined) {
-      return { kind: "link_elsewhere", detail };
-    }
-    if (!info.targetExists) {
-      if (info.targetError !== null) {
-        return { kind: "unreadable", message: info.targetError };
-      }
-      return { kind: "dangling_link", detail };
-    }
-    const points = pointsToSkill(info, source);
-    if (points === true) {
-      return { kind: "link_to_skill" };
-    }
-    if (points === false) {
-      return { kind: "link_elsewhere", detail };
-    }
-    return { kind: "unreadable", message: points.error };
-  }
-  if (info.isDir) {
-    return { kind: "real_directory" };
-  }
-  if (info.isFile) {
-    return { kind: "file" };
-  }
-  return { kind: "special" };
-}
-
-function pointsToSkill(
-  info: PathInfo,
-  source: { path: string; info: PathInfo | undefined },
-): true | false | { error: string } {
-  const sourceCanonical = source.info?.canonical ?? null;
-  if (info.canonical !== null && sourceCanonical !== null) {
-    return pathKey(info.canonical) === pathKey(sourceCanonical);
-  }
-  if (info.linkTarget !== null) {
-    return pathKey(info.linkTarget) === pathKey(source.path);
-  }
-  return { error: info.linkError ?? "the link target could not be read" };
-}
-
 const deployReasonKeys: Record<DeploymentReason, MessageKey> = {
   name_conflict: "agents.deploy.reason.nameConflict",
   name_taken: "agents.deploy.reason.nameTaken",
@@ -136,6 +70,17 @@ const deployReasonKeys: Record<DeploymentReason, MessageKey> = {
 
 export function deployReasonKey(reason: DeploymentReason): MessageKey {
   return deployReasonKeys[reason];
+}
+
+const anomalyKeys: Record<DeploymentAnomaly, MessageKey> = {
+  deployment_missing: "agents.deploy.anomalyMissing",
+  entry_differs: "agents.deploy.anomaly",
+  skill_files_missing: "agents.deploy.skillMissing",
+  unreadable: "agents.deploy.reason.unreadable",
+};
+
+export function deploymentAnomalyKey(anomaly: DeploymentAnomaly): MessageKey {
+  return anomalyKeys[anomaly];
 }
 
 /** A deployment refusal as one sentence in the language of the settings. */
@@ -204,30 +149,6 @@ function failurePaths(error: AppError): string[] {
   return [];
 }
 
-/** The structured reason a blocked entry shows, with the detail worth naming. */
-export function blockedReason(
-  state: EntryState,
-): { reason: DeploymentReason | ""; detail: string | null } {
-  switch (state.kind) {
-    case "missing":
-      return { reason: "", detail: null };
-    case "link_to_skill":
-      return { reason: "name_conflict", detail: "link" };
-    case "link_elsewhere":
-      return { reason: "foreign_link", detail: state.detail };
-    case "dangling_link":
-      return { reason: "dangling_link", detail: state.detail };
-    case "real_directory":
-      return { reason: "name_conflict", detail: null };
-    case "file":
-      return { reason: "file_conflict", detail: null };
-    case "special":
-      return { reason: "special_file", detail: null };
-    case "unreadable":
-      return { reason: "unreadable", detail: state.message };
-  }
-}
-
 interface CandidatePlan {
   skill: InstalledSkill;
   record: AgentDeploymentRecord | undefined;
@@ -236,21 +157,15 @@ interface CandidatePlan {
   sourcePath: string | null;
 }
 
-interface CandidateInput {
-  skill: InstalledSkill;
-  record: AgentDeploymentRecord | undefined;
+interface CandidateInput extends CandidatePlan {
   occupied: ReadonlyMap<string, string>;
-  root: string;
-  sourcePath: string | null;
   sourceInfo: PathInfo | undefined;
   finalInfo: PathInfo | undefined;
 }
 
 /** One library Skill as the deployment drawer shows it. */
-export function candidateFor(input: CandidateInput): DeploymentCandidate {
-  const { skill, record, occupied, root, sourcePath, sourceInfo, finalInfo } = input;
-  const dirName = record?.dirName ?? pathBaseName(skill.rootRelpath);
-  const finalPath = displayPath(join(root, dirName));
+function candidateFor(input: CandidateInput): DeploymentCandidate {
+  const { skill, record, occupied, dirName, finalPath, sourcePath, sourceInfo, finalInfo } = input;
   const source =
     sourcePath === null ? undefined : { path: sourcePath, info: sourceInfo };
   const sourceOk =
@@ -261,28 +176,13 @@ export function candidateFor(input: CandidateInput): DeploymentCandidate {
     !sourceInfo.isLink;
 
   if (record !== undefined) {
-    let detail: string | undefined;
-    if (source === undefined) {
-      detail = "skill_files_missing";
-    } else {
-      const state = classifyEntry(finalInfo, source);
-      if (
-        (record.mode === "link" && state.kind === "link_to_skill") ||
-        (record.mode === "copy" && state.kind === "real_directory")
-      ) {
-        detail = undefined;
-      } else if (state.kind === "missing") {
-        detail = "deployment_missing";
-      } else {
-        detail = blockedReason(state).detail ?? "entry_differs";
-      }
-    }
+    const anomaly = deploymentAnomaly(record.mode, classifyEntry(finalInfo, source), source);
     return {
       skill_id: skill.id,
       display_name: skill.displayName,
       state: "deployed",
       mode: record.mode,
-      ...(detail !== undefined ? { detail } : {}),
+      ...(anomaly !== undefined ? { anomaly } : {}),
     };
   }
   if (!sourceOk) {
@@ -317,7 +217,7 @@ export function candidateFor(input: CandidateInput): DeploymentCandidate {
     skill_id: skill.id,
     display_name: skill.displayName,
     state: "blocked",
-    reason: blocked.reason === "" ? "name_conflict" : blocked.reason,
+    reason: blocked.reason,
     detail: blocked.detail ?? displayPath(finalPath),
   };
 }
@@ -325,25 +225,19 @@ export function candidateFor(input: CandidateInput): DeploymentCandidate {
 export interface DrawerSources {
   agent: AgentSummary;
   records: readonly AgentDeploymentRecord[];
-  skills: readonly InstalledSkill[];
-  dataDir: string;
-  /** The Skills directory to deploy into; the Agent's global directory by default. */
-  root?: string;
+  plans: readonly CandidatePlan[];
+  root: string;
   info(path: string): PathInfo | undefined;
 }
 
 /** Builds the drawer view from records and already observed paths. */
 export function buildDeploymentDrawer(input: DrawerSources): DeploymentDrawer {
-  const { agent, records, skills, dataDir, info } = input;
-  const root = input.root ?? agent.skills_path;
+  const { agent, records, plans, root, info } = input;
   const occupied = new Map(records.map((record) => [record.dirKey, record.skillId]));
-  const candidates = planCandidates(skills, records, root, dataDir).map((plan) =>
+  const candidates = plans.map((plan) =>
     candidateFor({
-      skill: plan.skill,
-      record: plan.record,
+      ...plan,
       occupied,
-      root,
-      sourcePath: plan.sourcePath,
       sourceInfo: plan.sourcePath === null ? undefined : info(plan.sourcePath),
       finalInfo: info(plan.finalPath),
     }),
@@ -365,11 +259,12 @@ export async function loadDeploymentDrawer(input: {
   const { agent, dataDir } = input;
   const root = input.root ?? agent.skills_path;
   const [records, skills] = await Promise.all([
-    api.deploymentsForRoot(root),
-    api.storeSkills(),
+    StoreNative.deploymentsForRoot(root),
+    StoreNative.skills(),
   ]);
-  const paths = uniqueCandidatePaths(planCandidates(skills, records, root, dataDir));
-  const infos = paths.length === 0 ? [] : await api.inspectPaths(paths);
+  const plans = planCandidates(skills, records, root, dataDir);
+  const paths = uniqueCandidatePaths(plans);
+  const infos = paths.length === 0 ? [] : await FsNative.inspectPaths(paths);
   const byPath = new Map<string, PathInfo>();
   paths.forEach((path, index) => {
     const info = infos[index];
@@ -384,14 +279,13 @@ export async function loadDeploymentDrawer(input: {
   return buildDeploymentDrawer({
     agent,
     records,
-    skills,
-    dataDir,
+    plans,
     root,
     info: (path) => byPath.get(path),
   });
 }
 
-function planCandidates(
+export function planCandidates(
   skills: readonly InstalledSkill[],
   records: readonly AgentDeploymentRecord[],
   root: string,
@@ -467,9 +361,9 @@ export function groupDeploymentSummary(
 /** Loads which Agents each Skill is recorded as deployed to. */
 export async function loadDeploymentSummary(): Promise<SkillDeploymentSummary[]> {
   const [pairs, adapters, records] = await Promise.all([
-    api.deploymentPairs(),
+    StoreNative.deploymentPairs(),
     loadAgentAdapters(),
-    api.agentRecords(),
+    StoreNative.agentRecords(),
   ]);
   return groupDeploymentSummary(pairs, adapters, records);
 }

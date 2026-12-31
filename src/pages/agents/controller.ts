@@ -1,6 +1,6 @@
+import { AgentsNative, PresetsNative } from "skills-manager-nsh-native";
 import { computed, effect, linkedSignal, reduceMotion, resource, signal, type Signal, untracked } from "nsh";
 import { FileDialog } from "nsh/desktop";
-import * as api from "../../lib/api";
 import { previewAgentSkill, scanAgentDirectory } from "../../lib/agents";
 import { agentKeysForTargets, deployFailureText, loadDeploymentDrawer } from "../../lib/deploy";
 import { toAppError } from "../../lib/errors";
@@ -261,7 +261,7 @@ export function createAgentsController(store: AppStore) {
   });
   const pendingResource = resource(inspectionSource, async (source) => {
     try {
-      return { source, inspection: await api.inspectPending(source.selected.target.root), error: null };
+      return { source, inspection: await AgentsNative.inspectPending(source.selected.target.root), error: null };
     } catch (error) {
       return { source, inspection: null, error: toAppError(error) };
     }
@@ -444,7 +444,7 @@ export function createAgentsController(store: AppStore) {
       deploymentAgentKeys: target.deploymentAgentKeys,
       label: { name: entry.display_name ?? entry.name, source: targetName() },
       locks: { exclusive: [LIBRARY_WRITE_KEY, targetRootLockKey(target.root)] },
-      run: (task) => api.clearDanglingLink(
+      run: (task) => AgentsNative.clearDanglingLink(
         target.agentKey, target.scope, target.root, entry.name, task.id, task.onEvent,
       ),
       onTerminal: (snapshot) => {
@@ -590,7 +590,7 @@ export function createAgentsController(store: AppStore) {
       },
       locks: deploymentLocks(target.root, fresh.skill_id),
       run: (task: OperationTaskContext) =>
-        api.setSkillDeployment(
+        AgentsNative.setSkillDeployment(
           target.agentKey,
           fresh.skill_id,
           next,
@@ -747,7 +747,7 @@ export function createAgentsController(store: AppStore) {
       label: { name: preset.name, source: "preset" },
       locks: presetTargetLocks(target.root, preset.id, preset.skillIds),
       run: (task) =>
-        api.setPresetDeployment(
+        PresetsNative.setPresetDeployment(
           target.agentKey,
           preset.id,
           next,

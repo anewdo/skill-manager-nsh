@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { DeploymentCandidate } from "../../lib/types";
 import {
+  applyOutcome,
   candidateKey,
   filterCandidates,
   rowsFor,
@@ -37,6 +38,14 @@ test("a switch shows deployed, available and blocked entries differently", () =>
     disabled: true,
     reason: "name_conflict",
   });
+});
+
+test("an anomalous record keeps its withdrawal entry and clears its warning after commit", () => {
+  const entry = candidate("one", { state: "deployed", mode: "link", anomaly: "entry_differs" });
+  expect(switchState(entry, undefined, false, false)).toEqual({ checked: true, disabled: false, reason: null });
+  const [settled] = applyOutcome([entry], { agentKey: "agent", skillId: "one", enabled: false, changed: true });
+  expect(settled.state).toBe("available");
+  expect(settled.anomaly).toBeUndefined();
 });
 
 test("a pending row locks at the value the user just chose", () => {

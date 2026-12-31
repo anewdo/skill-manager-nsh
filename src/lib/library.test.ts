@@ -33,7 +33,6 @@ function pathInfo(overrides: Partial<PathInfo> = {}): PathInfo {
     isFile: false,
     linkTarget: null,
     canonical: null,
-    dangling: false,
     targetExists: false,
     targetIsDir: false,
     targetError: null,

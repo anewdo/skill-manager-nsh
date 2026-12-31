@@ -222,6 +222,48 @@ fn preset_toggles_skip_members_already_in_the_requested_state() {
 }
 
 #[test]
+fn enabling_a_preset_keeps_an_existing_copy_despite_the_link_default() {
+    let env = env();
+    add_skill(&env, "one", "one");
+    let preset = service::create_preset(&env.store, "Daily").unwrap();
+    set_member(&env, &preset.id, "one", true);
+    deploy_service::set(
+        &env.store,
+        &env.repo,
+        &env.home,
+        DeploymentRequest {
+            agent_key: &env.agent,
+            skill_id: "one",
+            enabled: true,
+            mode: Some(DeployMode::Copy),
+            scope: DeploymentScope::Global,
+        },
+        &operations::test_context(false),
+    )
+    .unwrap();
+    fs::write(env.root.join("one/keep.txt"), b"mine").unwrap();
+
+    let outcome = enable(&env, &preset.id, true);
+    assert_eq!(outcome.changed, 0);
+    assert_eq!(outcome.skipped, 1);
+    assert!(outcome.failures.is_empty());
+    assert_eq!(fs::read(env.root.join("one/keep.txt")).unwrap(), b"mine");
+    let target = env
+        .store
+        .global_target_for_agent(&env.agent)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        env.store
+            .deployment_record(&target.id, "one")
+            .unwrap()
+            .unwrap()
+            .mode,
+        DeployMode::Copy
+    );
+}
+
+#[test]
 fn membership_changes_sync_enabled_targets_and_keep_partial_results() {
     let env = env();
     add_skill(&env, "one", "one");

@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { createOperationQueue, pendingOperations, updatingSkillIds } from "./queue";
 import { agentKeysForTargets, busyDeploymentAgents } from "./deploy";
 import { deploymentLocks, LIBRARY_WRITE_KEY, skillSourceLockKey, targetRootLockKey } from "./write-locks";
-import type { AgentSummary, AppError, DeploymentAgent, OperationSnapshot, OperationContext, OperationTaskContext } from "./types";
+import type { AgentSummary, AppError, DeploymentAgent, OperationSnapshot, OperationContext, OperationTaskContext, OperationTerminal } from "./types";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -205,23 +205,27 @@ test("queue tracks progress, result and terminal callbacks", async () => {
 test("released tasks forward late change events while ignoring progress", async () => {
   let forward!: OperationContext["onEvent"];
   const changed: string[] = [];
-  const done = deferred<void>();
+  const done = deferred<OperationTerminal<string>>();
+  let terminalCount = 0;
   const queue = createOperationQueue({
     cancelTask: () => {},
     onProgress: () => changed.push("progress"),
   });
   queue.start({ kind: "install", run: async (context) => { forward = context.onEvent; return "done"; },
     onTerminal: (snapshot) => {
-      expect(queue.operation(snapshot.id)?.result).toBe("done");
-      done.resolve();
+      terminalCount += 1;
+      done.resolve(snapshot);
     },
   }, (event) => changed.push(event.type === "library-changed" ? "library" : "deployment"));
-  await done.promise;
+  const result = await done.promise;
+  expect(result.state).toBe("succeeded");
+  expect(result.result).toBe("done");
   expect(queue.operations()).toEqual({});
   forward({ type: "library-changed" });
   forward({ type: "deployment-changed" });
   forward({ type: "progress", progress: progress("downloading") });
   expect(changed).toEqual(["library", "deployment"]);
+  expect(terminalCount).toBe(1);
   expect(queue.operations()).toEqual({});
 });
 
@@ -277,21 +281,6 @@ test("cancelling a deletion waiting for a deployed Skill releases unrelated libr
   expect(queue.operation(deployment)?.state).toBe("running");
   deploymentGate.resolve();
   await flush(20);
-});
-
-test("queue calls each operation's terminal handler once", async () => {
-  const calls: string[] = [];
-  const queue = createOperationQueue({ cancelTask: () => {} });
-
-  const id = queue.start({
-    kind: "rename",
-    locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey("one")] },
-    run: () => Promise.resolve("done"),
-    onTerminal: (snapshot) => calls.push(`${snapshot.id}:${snapshot.state}`),
-  });
-  await flush();
-
-  expect(calls).toEqual([`${id}:succeeded`]);
 });
 
 test("terminal callbacks distinguish successful null cleanup results from backup warning paths", async () => {

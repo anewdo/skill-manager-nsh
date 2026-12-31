@@ -1,6 +1,5 @@
 import { computed, signal } from "nsh";
 import { FileDialog } from "nsh/desktop";
-import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import { homeDirectory } from "../../lib/paths";
 import type { AgentDraft, AgentPatch, AgentSummary } from "../../lib/types";

@@ -1,7 +1,7 @@
 import { computed, signal } from "nsh";
 import { expect, test } from "nsh/test";
 import { translate } from "../../i18n";
-import { createOperationQueue, pendingOperations, updatingSkillIds, type StartOperationInput } from "../../lib/queue";
+import { createOperationQueue, pendingOperations, updatingSkillIds, type OperationQueue, type StartOperationInput } from "../../lib/queue";
 import type { InstalledSkill } from "../../lib/types";
 import type { AppStore } from "../../store";
 import { createLibraryController } from "./controller";
@@ -16,6 +16,8 @@ function skill(id: string): InstalledSkill {
 }
 
 function setup(run: () => Promise<unknown> = () => new Promise(() => {})) {
+  let start!: () => void;
+  const started = new Promise<void>((resolve) => { start = resolve; });
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => { finish = resolve; });
   const queue = createOperationQueue({ cancelTask: () => {}, onTerminal: () => finish() });
@@ -29,59 +31,62 @@ function setup(run: () => Promise<unknown> = () => new Promise(() => {})) {
     errorText: () => "error", refreshSkills: async () => {},
     startOperation: <T>(input: StartOperationInput<T>) => {
       // 只替换文件与原生执行，保留真实控制器、入队状态、锁和终态回调。
-      return queue.start({ ...input, run: async () => await run() as T });
+      return queue.start({ ...input, run: async () => { start(); return await run() as T; } });
     },
   } as unknown as AppStore;
-  return { queue, store, notices, finished, controller: createLibraryController(store) };
+  return { queue, store, notices, started, finished, controller: createLibraryController(store) };
 }
 
-
-test("updating A blocks a selected batch containing A while B can be renamed and cancellation restores A", () => {
-  const { queue, store, controller: c } = setup();
+function cancelPending(queue: OperationQueue): void {
+  for (const operation of pendingOperations(Object.values(queue.operations()))) queue.cancel(operation.id);
+}
+test("cancelling a running update restores deletion while other Skills remain editable", async () => {
+  let reject!: (error: unknown) => void;
+  const pending = new Promise<never>((_resolve, fail) => { reject = fail; });
+  const { queue, store, started, finished, controller: c } = setup(() => pending);
   const [one, two] = store.skills();
   c.requestUpdate(one);
+  c.requestUpdate(one);
+  expect(pendingOperations(Object.values(queue.operations())).length).toBe(1);
+  await started;
   c.toggleSelecting();
   c.toggleAll(true);
-  expect(c.selectedBusy()).toBe(true);
   c.requestDelete(c.selected().map((item) => item.id));
   expect(c.deleteOpen()).toBe(false);
-  expect(Object.values(queue.operations()).map((item) => item.kind)).toEqual(["apply_update"]);
   c.toggleSelecting();
-  expect(c.skillBusy(two.id)).toBe(false);
   c.openRename(two);
-  c.editRename("two-renamed");
-  c.submitRename();
-  expect(Object.values(queue.operations()).map((item) => item.kind)).toEqual(["apply_update", "rename"]);
-  for (const item of Object.values(queue.operations())) queue.cancel(item.id);
-  expect(c.skillBusy(one.id)).toBe(false);
+  expect(c.renameTarget()?.id).toBe(two.id);
+  c.closeRename();
+
+  cancelPending(queue);
+  reject({ code: "CANCELLED", message: "cancelled", retryable: false });
+  await finished;
   c.requestDelete([one.id]);
   expect(c.deleteOpen()).toBe(true);
   c.confirmDelete();
-  const deletion = Object.values(queue.operations()).find((item) => item.kind === "delete");
-  expect(deletion?.state).toBe("queued");
-  if (deletion !== undefined) queue.cancel(deletion.id);
+  expect(c.busy()).toBe(true);
+  cancelPending(queue);
+  expect(c.busy()).toBe(false);
 });
 
-test("actual updates mark their Skill immediately and update checks do not lock the library", () => {
-  const { queue, store, controller: c } = setup();
-  const [one, two] = store.skills();
+test("a failed update leaves its Skill editable and allows another update attempt", async () => {
+  const { queue, store, finished, controller: c } = setup(async () => {
+    throw { code: "IO", message: "locked", retryable: false };
+  });
+  const one = store.skills()[0];
   c.requestUpdate(one);
-  const update = Object.values(queue.operations())[0];
-  expect(update.updatingSkillIds).toEqual([one.id]);
-  expect(update.deploymentAgentKeys).toBeUndefined();
-  expect(c.skillBusy(one.id)).toBe(true);
-  expect(c.skillBusy(two.id)).toBe(false);
-  c.requestUpdate(one);
-  expect(Object.values(queue.operations()).length).toBe(1);
-  for (const item of Object.values(queue.operations())) queue.cancel(item.id);
-  const check = queue.start({ kind: "check_updates", run: async () => {} });
-  expect(c.busy()).toBe(false);
-  expect(c.skillBusy(one.id)).toBe(false);
+  await finished;
+  c.openRename(one);
+  expect(c.renameTarget()?.id).toBe(one.id);
+  c.closeRename();
   c.requestDelete([one.id]);
   expect(c.deleteOpen()).toBe(true);
-  queue.cancel(check);
+  c.closeDelete();
+  c.requestUpdate(one);
+  expect(c.skillBusy(one.id)).toBe(true);
+  cancelPending(queue);
+  expect(c.skillBusy(one.id)).toBe(false);
 });
-
 test("partial check cancellation reports progress and deletion preserves failures and cleanup warnings", async () => {
   const error = { code: "IO", message: "locked", retryable: false };
   const checking = setup(async () => ({ checked: [{ id: "one", update_state: "up_to_date" }],
@@ -90,6 +95,9 @@ test("partial check cancellation reports progress and deletion preserves failure
   await checking.finished;
   expect(checking.notices).toEqual([{ tone: "warning", message: "已检查 1 个，0 个有更新，1 个失败 · 已取消" }]);
   expect(checking.controller.checking()).toBe(false);
+  checking.controller.checkAll();
+  expect(checking.controller.checking()).toBe(true);
+  cancelPending(checking.queue);
 
   const deleting = setup(async () => ({ deleted: [{ id: "one", cleanupWarning: "/library/.backup" }],
     failed: [{ id: "two", error }], cancelled: true }));
@@ -100,12 +108,18 @@ test("partial check cancellation reports progress and deletion preserves failure
     { tone: "warning", message: "已删除 1 个，1 个失败 · 已取消" },
     { tone: "warning", message: "部分残留文件未能清理：/library/.backup" },
   ]);
+  deleting.controller.openRename(deleting.store.skills()[1]);
+  expect(deleting.controller.renameTarget()?.id).toBe("two");
+  deleting.controller.closeRename();
 });
 
 test("checks cancelled before starting have no success feedback while completed checks do", async () => {
   const cancelled = setup();
   cancelled.controller.checkAll();
-  for (const operation of Object.values(cancelled.queue.operations())) cancelled.queue.cancel(operation.id);
+  cancelled.controller.requestDelete(["one"]);
+  expect(cancelled.controller.deleteOpen()).toBe(true);
+  cancelled.controller.closeDelete();
+  cancelPending(cancelled.queue);
   await cancelled.finished;
   expect(cancelled.notices).toEqual([{ tone: "info", message: "已取消" }]);
   const complete = setup(async () => ({ checked: [{ id: "one", update_state: "up_to_date" }], failed: [], cancelled: false }));

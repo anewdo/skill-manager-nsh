@@ -1,5 +1,5 @@
 import { join } from "path";
-import { parseSkillManifest, SourcesNative } from "skills-manager-nsh-native";
+import { HttpNative, parseSkillManifest, SourcesNative } from "skills-manager-nsh-native";
 import * as api from "./api";
 import { appError } from "./errors";
 import { readSkillDocument, requireLibraryDirectory } from "./skill-file";
@@ -49,7 +49,7 @@ export async function fetchLeaderboard(
 ): Promise<MarketplaceSkill[]> {
   const key = `leaderboard:${kind}`;
   return loadCached(key, forceRefresh, async () => {
-    const body = await api.httpRequest(
+    const body = await HttpNative.request(
       leaderboardUrl(kind),
       REQUEST_TIMEOUT_MS,
       MAX_RESPONSE_BYTES,
@@ -76,7 +76,7 @@ export async function searchMarket(
     const url = new URL("https://skills.sh/api/search");
     url.searchParams.set("q", trimmed);
     url.searchParams.set("limit", String(limit));
-    const body = await api.httpRequest(url.toString(), REQUEST_TIMEOUT_MS, MAX_RESPONSE_BYTES);
+    const body = await HttpNative.request(url.toString(), REQUEST_TIMEOUT_MS, MAX_RESPONSE_BYTES);
     return parseSearchResponse(body);
   });
 }

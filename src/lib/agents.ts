@@ -1,7 +1,7 @@
-import { join } from "path";
-import { parseSkillManifest } from "skills-manager-nsh-native";
-import * as api from "./api";
+import { AgentsNative, FsNative, parseSkillManifest, StoreNative } from "skills-manager-nsh-native";
+import { classifyEntry, deploymentAnomaly } from "./deployment-path";
 import { appError, toAppError } from "./errors";
+import { skillRootPath } from "./library";
 import {
   directChildName,
   displayPath,
@@ -13,6 +13,7 @@ import {
 import { readManifestPreview } from "./skill-file";
 import type {
   AgentAdapter,
+  AgentDeploymentRecord,
   AgentDirectoryEntry,
   AgentDirectorySnapshot,
   AgentRecord,
@@ -21,13 +22,19 @@ import type {
   AppError,
   InstalledSkill,
   PathInfo,
+  ScannedDirectoryEntry,
   Settings,
-  SkillMetadata,
 } from "./types";
 
 const MAX_ENTRIES = 4096;
 const BACKUP_PREFIX = ".skills-manager-backup-";
 const STAGING_PREFIX = ".skills-manager-staging-";
+
+interface LibrarySource {
+  skill: InstalledSkill;
+  path: string | null;
+  info: PathInfo | undefined;
+}
 
 let adaptersPromise: Promise<AgentAdapter[]> | null = null;
 
@@ -35,7 +42,7 @@ let adaptersPromise: Promise<AgentAdapter[]> | null = null;
 export function loadAgentAdapters(): Promise<AgentAdapter[]> {
   if (adaptersPromise === null) {
     adaptersPromise = Promise.resolve()
-      .then(() => api.agentAdapters())
+      .then(() => AgentsNative.adapters())
       .catch((error) => {
         adaptersPromise = null;
         throw error;
@@ -128,7 +135,7 @@ export async function computeAgentSummaries(input: {
   for (const agent of agents) {
     paths.push(agent.main_path, agent.skills_path);
   }
-  const infos = await api.inspectPaths(paths);
+  const infos = await FsNative.inspectPaths(paths);
   agents.forEach((agent, index) => {
     if (!agent.is_custom) {
       agent.detected = infos[index * 2]?.targetExists === true;
@@ -176,15 +183,16 @@ export async function scanAgentDirectory(input: {
 
   let scan;
   try {
-    scan = await api.scanSkillDirectory(root, MAX_ENTRIES);
+    scan = await FsNative.scanSkillDirectory(root, MAX_ENTRIES);
   } catch (error) {
     snapshot.error = appError("IO", errorMessage(error));
     return snapshot;
   }
   const rootInfo = scan.root;
   if (!rootInfo.targetExists) {
-    if (rootInfo.error !== null) {
-      snapshot.error = appError("IO", rootInfo.error);
+    const error = rootInfo.error ?? rootInfo.targetError;
+    if (error !== null) {
+      snapshot.error = appError("IO", error);
     }
     return snapshot;
   }
@@ -194,34 +202,35 @@ export async function scanAgentDirectory(input: {
     return snapshot;
   }
 
-  const skillNames = new Map<string, string>();
-  const managedSources = new Map<string, "skills_sh" | "import">();
+  const sources = new Map<string, LibrarySource>();
   const libraryRoots: string[] = [];
   for (const skill of input.skills) {
-    skillNames.set(skill.id, skill.displayName);
-    const fromMarketplace =
-      skill.source !== null &&
-      (skill.source.marketplaceSkillId !== undefined ||
-        skill.source.sourceType === "well_known");
-    managedSources.set(skill.id, fromMarketplace ? "skills_sh" : "import");
-    libraryRoots.push(join(input.dataDir, "skills", ...skill.rootRelpath.split("/")));
+    let path: string | null;
+    try {
+      path = skillRootPath(input.dataDir, skill.rootRelpath);
+    } catch {
+      path = null;
+    }
+    sources.set(skill.id, { skill, path, info: undefined });
+    if (path !== null) libraryRoots.push(path);
   }
 
   const libraryInfos = libraryRoots.length > 0
-    ? await api.inspectPaths(libraryRoots)
+    ? await FsNative.inspectPaths(libraryRoots)
     : [];
-  const libraryPaths = new Map<string, { skillId: string; displayName: string }>();
-  input.skills.forEach((skill, index) => {
-    const info = libraryInfos[index];
-    const resolved = info?.canonical ?? normalizePath(libraryRoots[index]);
-    libraryPaths.set(pathKey(resolved), {
-      skillId: skill.id,
-      displayName: skill.displayName,
-    });
-  });
+  const libraryPaths = new Map<string, string>();
+  let inspected = 0;
+  for (const source of sources.values()) {
+    if (source.path === null) continue;
+    const info = libraryInfos[inspected++];
+    source.info = info;
+    if (info?.targetIsDir === true) {
+      libraryPaths.set(pathKey(info.canonical ?? source.path), source.skill.displayName);
+    }
+  }
 
-  const deployments = new Map<string, { skillId: string }>();
-  for (const deployment of await api.deploymentsForRoot(root)) {
+  const deployments = new Map<string, AgentDeploymentRecord>();
+  for (const deployment of await StoreNative.deploymentsForRoot(root)) {
     deployments.set(deployment.dirKey, deployment);
   }
 
@@ -236,26 +245,10 @@ export async function scanAgentDirectory(input: {
     ) {
       continue;
     }
-    const found = classifyEntry(
-      scanned.name,
-      scanned.path,
-      scanned.info,
-      scanned.metadata,
-      libraryPaths,
-      skillNames,
-      managedSources,
-      deployments,
-    );
-    const remaining = MAX_ENTRIES - snapshot.entries.length;
-    if (found.length > remaining) {
-      snapshot.entries.push(...found.slice(0, remaining));
-      snapshot.truncated = true;
-    } else {
-      snapshot.entries.push(...found);
-    }
-    if (snapshot.truncated) {
-      break;
-    }
+    const record = deployments.get(nameKey(scanned.name));
+    const found = directoryEntry(scanned, libraryPaths, record,
+      record === undefined ? undefined : sources.get(record.skillId));
+    if (found !== null) snapshot.entries.push(found);
   }
   if (scan.truncated) {
     snapshot.truncated = true;
@@ -285,7 +278,7 @@ export async function previewAgentSkill(input: {
     throw appError("UNSAFE_PATH", "entry path is outside the Agent's Skills directory");
   }
   const candidate = normalizePath(input.entryPath);
-  const [info] = await api.inspectPaths([candidate]);
+  const [info] = await FsNative.inspectPaths([candidate]);
   if (info === undefined || !info.exists) {
     throw appError("IO", info?.error ?? "entry path does not exist");
   }
@@ -312,74 +305,65 @@ export async function previewAgentSkill(input: {
   };
 }
 
-function classifyEntry(
-  name: string,
-  entryPath: string,
-  info: PathInfo,
-  metadata: SkillMetadata | null,
-  libraryPaths: Map<string, { skillId: string; displayName: string }>,
-  skillNames: Map<string, string>,
-  managedSources: Map<string, "skills_sh" | "import">,
-  deployments: Map<string, { skillId: string }>,
-): AgentDirectoryEntry[] {
-  let entries: AgentDirectoryEntry[];
-  if (info.error !== null) {
-    entries = [errorEntry(name, entryPath, info.error)];
-  } else if (!info.exists) {
-    entries = [errorEntry(name, entryPath, "entry was not found")];
-  } else if (info.isLink) {
-    const entry = baseEntry(name, entryPath);
-    entry.detail = info.linkTarget ?? info.linkError ?? undefined;
-    if (info.canonical !== null) {
-      const match = libraryPaths.get(pathKey(info.canonical));
-      if (match !== undefined) {
-        entry.kind = "library_link";
-        entry.skill_id = match.skillId;
-        entry.display_name = match.displayName;
-      } else {
-        entry.kind = "external_link";
-      }
-    } else if (info.dangling) {
+function directoryEntry(
+  scanned: ScannedDirectoryEntry,
+  libraryPaths: ReadonlyMap<string, string>,
+  record: AgentDeploymentRecord | undefined,
+  registered: LibrarySource | undefined,
+): AgentDirectoryEntry | null {
+  const { name, path, info, metadata } = scanned;
+  const source = registered?.path == null ? undefined : { path: registered.path, info: registered.info };
+  const state = classifyEntry(info, source);
+  if (state.kind === "real_directory" && metadata === null && record === undefined) return null;
+  const entry = baseEntry(name, path);
+  switch (state.kind) {
+    case "missing":
+      entry.detail = "entry was not found";
+      break;
+    case "unreadable":
+      entry.detail = state.message;
+      break;
+    case "dangling_link":
       entry.kind = "dangling_link";
-    } else if (info.canonicalError !== null) {
-      entry.detail = info.canonicalError;
+      entry.detail = state.detail;
+      break;
+    case "link_to_skill":
+    case "link_elsewhere": {
+      const match = libraryPaths.get(pathKey(info.canonical ?? info.linkTarget ?? ""));
+      entry.kind = !info.targetIsDir ? "file" : match === undefined ? "external_link" : "library_link";
+      entry.detail = info.linkTarget ?? undefined;
+      entry.previewable = info.targetIsDir;
+      entry.display_name = match;
+      break;
     }
-    entry.previewable = entry.kind === "library_link" || entry.kind === "external_link";
-    if (entry.previewable) {
-      entry.description = metadata?.description ?? undefined;
-    }
-    entries = [entry];
-  } else if (info.isDir) {
-    if (metadata === null) {
-      entries = [];
-    } else {
-      const entry = baseEntry(name, entryPath);
+    case "real_directory":
       entry.kind = "skill";
       entry.previewable = true;
-      entry.description = metadata.description;
-      entries = [entry];
-    }
-  } else if (info.isFile) {
-    const entry = baseEntry(name, entryPath);
-    entry.kind = "file";
-    entries = [entry];
-  } else {
-    entries = [errorEntry(name, entryPath, "unsupported file type")];
+      break;
+    case "file":
+      entry.kind = "file";
+      break;
+    case "special":
+      entry.detail = "unsupported file type";
+      break;
   }
-
-  for (const entry of entries) {
-    const deployment = deployments.get(nameKey(entry.name));
-    if (deployment !== undefined) {
+  if (entry.previewable) entry.description = metadata?.description;
+  if (record !== undefined) {
+    entry.skill_id = record.skillId;
+    entry.anomaly = deploymentAnomaly(record.mode, state, source);
+    if (entry.anomaly === undefined) {
       entry.managed = true;
-      entry.managed_source = managedSources.get(deployment.skillId) ?? "import";
-      entry.skill_id = deployment.skillId;
-      const displayName = skillNames.get(deployment.skillId);
-      if (displayName !== undefined) {
-        entry.display_name = displayName;
-      }
+      const skill = registered?.skill;
+      entry.display_name = skill?.displayName;
+      entry.managed_source = skill?.source != null &&
+        (skill.source.marketplaceSkillId !== undefined || skill.source.sourceType === "well_known")
+        ? "skills_sh" : "import";
+    } else if (state.kind === "real_directory" && metadata === null) {
+      entry.kind = "error";
+      entry.previewable = false;
     }
   }
-  return entries;
+  return entry;
 }
 
 function baseEntry(name: string, path: string): AgentDirectoryEntry {
@@ -390,12 +374,6 @@ function baseEntry(name: string, path: string): AgentDirectoryEntry {
     managed: false,
     previewable: false,
   };
-}
-
-function errorEntry(name: string, path: string, detail: string): AgentDirectoryEntry {
-  const entry = baseEntry(name, path);
-  entry.detail = detail;
-  return entry;
 }
 
 function errorMessage(error: unknown): string {

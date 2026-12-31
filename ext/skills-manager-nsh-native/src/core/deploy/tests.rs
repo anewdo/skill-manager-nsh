@@ -934,43 +934,36 @@ fn a_skill_can_override_the_default_deployment_mode() {
 }
 
 #[test]
-fn switching_a_deployed_skills_mode_replaces_its_deployment() {
-    let env = env(DeployMode::Copy);
-    add_skill(&env, "one", "demo");
-    deploy(&env, "one", true).unwrap();
+fn a_mode_conflict_keeps_files_records_and_pending_state_untouched() {
+    for (initial, requested) in [
+        (DeployMode::Copy, DeployMode::Link),
+        (DeployMode::Link, DeployMode::Copy),
+    ] {
+        let env = env(initial);
+        add_skill(&env, "one", "demo");
+        deploy(&env, "one", true).unwrap();
+        fs::write(env.root.join("demo/keep.txt"), b"mine").unwrap();
+        let before = deployment_record(&env, "one").unwrap();
+        env.store.execute_batch_for_test(
+            "CREATE TRIGGER reject_add BEFORE INSERT ON deployments BEGIN SELECT RAISE(ABORT, 'no add'); END;
+             CREATE TRIGGER reject_remove BEFORE DELETE ON deployments BEGIN SELECT RAISE(ABORT, 'no remove'); END;"
+        ).unwrap();
 
-    let outcome = deploy_with_mode(&env, "one", true, Some(DeployMode::Link)).unwrap();
-    assert!(outcome.changed);
-    assert_eq!(outcome.mode, Some(DeployMode::Link));
-    assert_eq!(
-        deployment_record(&env, "one").unwrap().mode,
-        DeployMode::Link
-    );
-    assert!(is_link(
-        &fs::symlink_metadata(env.root.join("demo")).unwrap()
-    ));
-
-    // A virtualized volume can hide the junction target from the process; the
-    // delegation itself is still a real reparse point.
-    let source = env.repo.skill_path("demo").unwrap();
-    if super::authorize::classify(&env.root.join("demo"), Some(&source)) != EntryState::LinkToSkill
-    {
-        return;
+        let error = deploy_with_mode(&env, "one", true, Some(requested)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(error.details.unwrap()["reason"], "mode_conflict");
+        assert_eq!(fs::read(env.root.join("demo/keep.txt")).unwrap(), b"mine");
+        assert_eq!(deployment_record(&env, "one").unwrap(), before);
+        assert!(env.store.pending_deployments().unwrap().is_empty());
+        assert_eq!(
+            is_link(&fs::symlink_metadata(env.root.join("demo")).unwrap()),
+            initial == DeployMode::Link
+        );
+        let same = deploy_with_mode(&env, "one", true, Some(initial)).unwrap();
+        assert!(!same.changed);
+        assert_eq!(deployment_record(&env, "one").unwrap(), before);
     }
-
-    let outcome = deploy_with_mode(&env, "one", true, Some(DeployMode::Copy)).unwrap();
-    assert!(outcome.changed);
-    assert_eq!(outcome.mode, Some(DeployMode::Copy));
-    assert_eq!(
-        deployment_record(&env, "one").unwrap().mode,
-        DeployMode::Copy
-    );
-    assert!(!is_link(
-        &fs::symlink_metadata(env.root.join("demo")).unwrap()
-    ));
-    assert!(env.root.join("demo/SKILL.md").is_file());
 }
-
 #[test]
 fn an_unmanaged_name_blocks_the_switch_without_taking_it_over() {
     let env = env(DeployMode::Link);

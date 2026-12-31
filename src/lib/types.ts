@@ -345,11 +345,14 @@ export type AgentEntryKind =
 /** Where a managed Skill came from: the skills.sh marketplace or an import. */
 export type AgentManagedSource = "skills_sh" | "import";
 
+export type DeploymentAnomaly = "deployment_missing" | "entry_differs" | "skill_files_missing" | "unreadable";
+
 export interface AgentDirectoryEntry {
   name: string;
   path: string;
   kind: AgentEntryKind;
   managed: boolean;
+  anomaly?: DeploymentAnomaly;
   /** A SKILL.md can be read when the user explicitly previews this entry. */
   previewable: boolean;
   managed_source?: AgentManagedSource;
@@ -407,6 +410,7 @@ export interface DeploymentCandidate {
   /** How the Skill is deployed now; absent while it is not deployed. */
   mode?: DeployMode;
   reason?: DeploymentReason;
+  anomaly?: DeploymentAnomaly;
   /** The path or link target behind a blocked entry. */
   detail?: string;
 }

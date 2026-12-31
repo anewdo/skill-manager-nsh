@@ -1,3 +1,4 @@
+import { FsNative, LibraryNative, StoreNative } from "skills-manager-nsh-native";
 import { FileDialog } from "nsh/desktop";
 import * as api from "./api";
 import { loadAgentAdapters, resolveAgents, type ResolvedAgentView } from "./agents";
@@ -75,8 +76,8 @@ function failedSource(
 async function resolvedAgents(): Promise<AgentScanTarget[]> {
   const [adapters, records, settings] = await Promise.all([
     loadAgentAdapters(),
-    api.agentRecords(),
-    api.getSettings(),
+    StoreNative.agentRecords(),
+    StoreNative.getSettings(),
   ]);
   return resolveAgents({ adapters, records, settings, home: homeDirectory() });
 }
@@ -126,7 +127,7 @@ export function createLocalImportSession(): LocalImportSession {
     const id = localSourceId(path);
     let scan;
     try {
-      scan = await api.scanSkillCandidates(path);
+      scan = await FsNative.scanSkillCandidates(path);
     } catch (error) {
       return failedSource(id, path, "folder", path, toAppError(error));
     }
@@ -182,7 +183,7 @@ export function createLocalImportSession(): LocalImportSession {
     const digest = extracted.digest;
     let scan;
     try {
-      scan = await api.scanSkillCandidates(root);
+      scan = await FsNative.scanSkillCandidates(root);
     } catch (error) {
       extracted.dispose();
       return failedSource(id, path, "zip", path, toAppError(error));
@@ -233,7 +234,7 @@ export function createLocalImportSession(): LocalImportSession {
     const id = agentSourceId(agent.key, root);
     let scan;
     try {
-      scan = await api.scanSkillDirectory(root, MAX_ENTRIES);
+      scan = await FsNative.scanSkillDirectory(root, MAX_ENTRIES);
     } catch (error) {
       return failedSource(id, root, "agent", root, toAppError(error));
     }
@@ -267,7 +268,7 @@ export function createLocalImportSession(): LocalImportSession {
         appError("INVALID_INPUT", `source contains more than ${MAX_ENTRIES} entries`),
       );
     }
-    const deployments = await api.deploymentsForRoot(root);
+    const deployments = await StoreNative.deploymentsForRoot(root);
     const deployedKeys = new Set(deployments.map((record) => record.dirKey));
     const home = homeDirectory();
     const candidates: LocalCandidateRecord[] = [];
@@ -343,7 +344,7 @@ export function createLocalImportSession(): LocalImportSession {
     for (const input of paths) {
       let resolved;
       try {
-        resolved = await api.resolveLocalPath(input);
+        resolved = await FsNative.resolveLocalPath(input);
       } catch (error) {
         state.issues.push({ path: input, error: toAppError(error) });
         continue;
@@ -467,7 +468,7 @@ export function createLocalImportSession(): LocalImportSession {
       takeoverRoots: records.flatMap((record) => record.takeover === null ? [] : [record.takeover.agentRoot]),
     };
     if (selected.length === 0) return result;
-    const installed = await api.storeSkills();
+    const installed = await StoreNative.skills();
     const dataDir = appDataDirectory();
     for (const record of selected) {
       const skill = localSourceSkill(record.recordSource, installed);
@@ -531,7 +532,7 @@ export function createLocalImportSession(): LocalImportSession {
             detail: candidate.name,
             cancellable: true,
           });
-          const staged = await api.stageLocalSkill(
+          const staged = await FsNative.stageSkill(
             record.root,
             record.metadata,
             record.recordSource,
@@ -549,21 +550,21 @@ export function createLocalImportSession(): LocalImportSession {
             // Look up any existing library Skill before taking the locks so a
             // local re-import serializes with concurrent deploys of that Skill.
             const installed =
-              record.recordSource !== null ? await api.storeSkills() : [];
+              record.recordSource !== null ? await StoreNative.skills() : [];
             const outcome = await context.runWithWriteLock(
               () =>
                 record.takeover !== null && record.recordSource === null
-                  ? api.commitTakeover(
+                  ? LibraryNative.commitTakeover(
                       staged,
                       record.takeover,
                       context.id,
                       context.onEvent,
                     )
-                  : api.commitPrepared(
+                  : LibraryNative.commitPrepared(
                       staged,
+                      confirmations.get(candidate.id) ?? null,
                       context.id,
                       context.onEvent,
-                      confirmations.get(candidate.id) ?? null,
                     ),
               { exclusive: localCommitLockKeys(record.recordSource, installed) },
             );

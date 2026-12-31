@@ -1,5 +1,5 @@
+import { HttpNative } from "skills-manager-nsh-native";
 import { linkedSignal, signal } from "nsh";
-import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import { appDataDirectory } from "../../lib/paths";
 import { tryNormalizeProxyUrl } from "../../lib/settings";
@@ -127,7 +127,7 @@ export function createSettingsController(store: AppStore) {
     testBusy.set(true);
     clearTest();
     try {
-      const checks = await api.testConnectivity();
+      const checks = await HttpNative.testConnectivity();
       for (const check of checks) {
         if (!check.ok && check.error !== null) {
           console.warn(

@@ -9,6 +9,11 @@ pub struct TasksNative;
 
 #[module]
 impl TasksNative {
+    /// Requests cancellation of a queued or running operation task.
+    pub fn cancel(id: String) -> std::result::Result<(), JsError> {
+        tasks::cancel(&id).map_err(js_error)
+    }
+
     /// Registers the cancellation token that an operation task's native primitives share.
     pub fn register(id: String) -> std::result::Result<(), JsError> {
         tasks::register(&id).map_err(js_error)

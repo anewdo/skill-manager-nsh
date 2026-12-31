@@ -22,7 +22,7 @@ import {
   Tooltip,
 } from "../../components/ui";
 import type { MessageKey } from "../../i18n";
-import { deployReasonKey } from "../../lib/deploy";
+import { deploymentAnomalyKey, deployReasonKey } from "../../lib/deploy";
 import type {
   AgentDirectoryEntry,
   AgentEntryKind,
@@ -97,7 +97,9 @@ function EntryCard(props: {
       <Label lines={1}>{props.entry.display_name ?? props.entry.name}</Label>
       {/* The description takes two lines and is cut with an ellipsis past them. */}
       <Label variant="caption" tone="muted" lines={2}>
-        {props.entry.description ?? "\u00A0"}
+        {props.entry.anomaly === undefined
+          ? (props.entry.kind === "error" ? props.entry.detail : props.entry.description) ?? "\u00A0"
+          : props.text(deploymentAnomalyKey(props.entry.anomaly))}
       </Label>
       <View class="flex-1" />
       {/* What the entry is, and whether the app deployed it, at the lower corner. */}
@@ -123,11 +125,13 @@ function EntryCard(props: {
         />
         <Badge
           label={
-            props.entry.managed
+            props.entry.anomaly !== undefined
+              ? props.text("agents.badge.anomaly")
+              : props.entry.managed
               ? props.text(managedSourceKeys[props.entry.managed_source ?? "import"])
               : props.text("agents.local")
           }
-          tone={props.entry.managed ? "success" : "neutral"}
+          tone={props.entry.anomaly !== undefined ? "warning" : props.entry.managed ? "success" : "neutral"}
           dot
         />
       </View>
@@ -188,18 +192,7 @@ function DeploymentRow(props: {
     if (currentReason !== null) {
       return props.text(deployReasonKey(currentReason));
     }
-    if (current.state === "deployed" && current.detail !== undefined) {
-      switch (current.detail) {
-        case "deployment_missing":
-          return props.text("agents.deploy.anomalyMissing");
-        case "entry_differs":
-          return props.text("agents.deploy.anomaly");
-        case "skill_files_missing":
-          return props.text("agents.deploy.skillMissing");
-        default:
-          return props.text("agents.deploy.anomaly");
-      }
-    }
+    if (current.anomaly !== undefined) return props.text(deploymentAnomalyKey(current.anomaly));
     return null;
   };
 
@@ -211,7 +204,7 @@ function DeploymentRow(props: {
           {(noteText) => (
             <Label
               variant="caption"
-              tone={reason() !== null ? "warning" : "muted"}
+              tone={reason() !== null || candidate().anomaly !== undefined ? "warning" : "muted"}
               lines={1}
             >
               {noteText()}

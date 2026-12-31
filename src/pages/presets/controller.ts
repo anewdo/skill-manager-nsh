@@ -1,5 +1,5 @@
+import { PresetsNative } from "skills-manager-nsh-native";
 import { computed, effect, resource, signal, untracked, type Signal } from "nsh";
-import * as api from "../../lib/api";
 import { deployFailureText } from "../../lib/deploy";
 import { toAppError } from "../../lib/errors";
 import { loadSkillDetail } from "../../lib/library";
@@ -173,7 +173,7 @@ export function createPresetsController(store: AppStore) {
         skill.id,
       ),
       run: (task) =>
-        api.setPresetSkill(current.id, skill.id, next, task.id, task.onEvent),
+        PresetsNative.setPresetSkill(current.id, skill.id, next, task.id, task.onEvent),
       onTerminal: (snapshot) => settleMembership(request, snapshot),
     });
   }

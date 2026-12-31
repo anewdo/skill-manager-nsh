@@ -1,4 +1,4 @@
-import * as api from "./api";
+import { LibraryNative, SourcesNative } from "skills-manager-nsh-native";
 import { emitProgress } from "./operation";
 import { LIBRARY_WRITE_KEY } from "./write-locks";
 import type { InstallResult, OperationContext, SkillSource } from "./types";
@@ -9,7 +9,7 @@ export async function installFromSource(
   context: OperationContext,
 ): Promise<InstallResult> {
   // 来源冲突在持有写锁的提交阶段再次检查。
-  const validatedSource = await api.validateInstallSource(
+  const validatedSource = await LibraryNative.validateInstallSource(
     source,
     context.id,
     context.onEvent,
@@ -18,15 +18,16 @@ export async function installFromSource(
     phase: "downloading",
     cancellable: true,
   });
-  const downloaded = await api.downloadSource(validatedSource, context.id, context.onEvent);
+  const downloaded = await SourcesNative.download(validatedSource, context.id, context.onEvent);
   try {
     emitProgress(context, {
       phase: "validating",
       cancellable: true,
     });
     const outcome = await context.runWithWriteLock(() =>
-      api.commitPrepared(
+      LibraryNative.commitPrepared(
         downloaded,
+        null,
         context.id,
         context.onEvent,
       ),
