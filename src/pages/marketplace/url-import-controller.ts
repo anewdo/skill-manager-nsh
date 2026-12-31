@@ -1,9 +1,9 @@
 import { computed, signal } from "nsh";
 import { toAppError } from "../../lib/errors";
 import { urlImportSession } from "../../lib/url-import";
-import type { AppError, LocalImportReport, OperationSnapshot, UrlCandidate, UrlDiscovery } from "../../lib/types";
+import type { AppError, LocalImportReport, OperationTerminal, UrlCandidate, UrlDiscovery } from "../../lib/types";
 import type { AppStore } from "../../store";
-import { summarizeImport } from "./import-model";
+import { settledImport, summarizeImport } from "./import-model";
 
 export type UrlImportController = ReturnType<typeof createUrlImportController>;
 
@@ -72,15 +72,11 @@ export function createUrlImportController(store: AppStore) {
     selectedIds.set(new Set(checked ? candidates().map((candidate) => candidate.id) : []));
   }
 
-  async function settle(snapshot: OperationSnapshot): Promise<void> {
-    const result: LocalImportReport = snapshot.result as LocalImportReport | null ?? {
-      items: submitted.map((candidate) => ({ candidate_id: candidate.id, name: candidate.name, path: candidate.path,
-        status: snapshot.state === "cancelled" ? "cancelled" : "failed", skill: null, error: snapshot.error })),
-    };
+  async function settle(snapshot: OperationTerminal<LocalImportReport>): Promise<void> {
+    const { report: result, tone } = settledImport(snapshot, submitted);
     report.set(result);
     selectedIds.set(new Set<string>());
-    store.notify(result.items.some((item) => item.status === "failed") ? "warning"
-      : result.items.some((item) => item.status === "cancelled") ? "info" : "success", summarizeImport(result, store.text));
+    store.notify(tone, summarizeImport(result, store.text));
     try {
       discovery.set(urlImportSession.snapshot());
       await store.refreshSkills();

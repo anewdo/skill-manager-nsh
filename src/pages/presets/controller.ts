@@ -8,7 +8,7 @@ import { presetMembershipLocks } from "../../lib/write-locks";
 import type {
   AppError,
   InstalledSkill,
-  OperationSnapshot,
+  OperationTerminal,
   Preset,
   PresetSkillFailure,
   PresetSyncOutcome,
@@ -132,7 +132,7 @@ export function createPresetsController(store: AppStore) {
 
   function settleMembership(
     request: MembershipRequest,
-    snapshot: OperationSnapshot,
+    snapshot: OperationTerminal<PresetSyncOutcome>,
   ): void {
     setKeyActive(pending, request.skillId, false);
     optimistic.set(clearOptimistic(optimistic(), request.skillId));
@@ -145,17 +145,11 @@ export function createPresetsController(store: AppStore) {
     if (snapshot.state === "failed") {
       store.notify(
         "error",
-        snapshot.error === null
-          ? text("operation.failed")
-          : store.errorText(snapshot.error),
+        store.errorText(snapshot.error),
       );
       return;
     }
-    const outcome = snapshot.result as PresetSyncOutcome | null;
-    if (outcome === null) {
-      store.notify("error", text("operation.failed"));
-      return;
-    }
+    const outcome = snapshot.result;
     if (outcome.failures.length > 0) {
       store.notify("warning", failureSuffix(outcome.failures));
     }

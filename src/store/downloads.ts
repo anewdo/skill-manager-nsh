@@ -3,8 +3,6 @@ import type { OperationSnapshot } from "../lib/types";
 
 /** How far back the displayed transfer rate looks. */
 const SPEED_WINDOW_MS = 1000;
-/** A transfer silent this long shows no rate. */
-const SPEED_STALE_MS = 3000;
 const SPEED_TICK_MS = 500;
 
 export interface Downloads {
@@ -18,9 +16,9 @@ export interface Downloads {
   sample(snapshot: OperationSnapshot): void;
   /** Drops the samples of an operation that ended. */
   forget(id: string): void;
-  /** 从队列隐藏失败任务。 */
+  /** 释放一个失败任务。 */
   dismiss(id: string): void;
-  /** 从队列隐藏全部失败任务。 */
+  /** 释放全部失败任务。 */
   clearFailed(): void;
 }
 
@@ -32,14 +30,12 @@ function sameRates(left: Record<string, number>, right: Record<string, number>):
 /** The download queue derived from the operations the app has seen. */
 export function createDownloads(
   operations: () => Record<string, OperationSnapshot>,
+  dismissOperation: (id: string) => void,
 ): Downloads {
-  /** 用户已关闭的失败任务。 */
-  const dismissed = signal<Record<string, true>>({});
   const speeds = signal<Record<string, number>>({});
   const samples = new Map<string, { at: number; bytes: number }[]>();
 
   const queue = computed<OperationSnapshot[]>(() => {
-    const hidden = dismissed();
     // `operations` only holds foreground operations; silent background runs
     // (such as scheduled update checks) never register snapshots here.
     const tasks = Object.values(operations());
@@ -52,7 +48,7 @@ export function createDownloads(
         return left.created_at - right.created_at;
       });
     const failed = tasks
-      .filter((snapshot) => snapshot.state === "failed" && hidden[snapshot.id] !== true)
+      .filter((snapshot) => snapshot.state === "failed")
       .sort((left, right) => left.updated_at - right.updated_at);
     return [...active, ...failed];
   });
@@ -89,7 +85,7 @@ export function createDownloads(
       const first = recent[0];
       const last = recent[recent.length - 1];
       const elapsed = last.at - first.at;
-      if (elapsed > 0 && now - last.at <= SPEED_STALE_MS) {
+      if (elapsed > 0) {
         next[id] = Math.max(0, ((last.bytes - first.bytes) * 1000) / elapsed);
       }
     }
@@ -107,18 +103,12 @@ export function createDownloads(
     }
   }
 
-  function dismiss(id: string): void {
-    dismissed.set({ ...dismissed(), [id]: true });
-  }
-
   function clearFailed(): void {
-    const next = { ...dismissed() };
     for (const snapshot of queue()) {
       if (snapshot.state === "failed") {
-        next[snapshot.id] = true;
+        dismissOperation(snapshot.id);
       }
     }
-    dismissed.set(next);
   }
 
   return {
@@ -129,7 +119,7 @@ export function createDownloads(
     },
     sample,
     forget,
-    dismiss,
+    dismiss: dismissOperation,
     clearFailed,
   };
 }

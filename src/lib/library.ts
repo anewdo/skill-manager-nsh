@@ -13,7 +13,7 @@ import type {
   InstalledSkill,
   LocalSkillInfo,
   LocalState,
-  OperationContext,
+  OperationTaskContext,
   SkillDescription,
   SkillDetail,
 } from "./types";
@@ -232,7 +232,7 @@ async function readDetailSkillMd(
 /** Deletes the given Skills one by one and reports each outcome. */
 export async function deleteSkills(
   skills: readonly Pick<InstalledSkill, "id" | "localState">[],
-  context: OperationContext,
+  context: OperationTaskContext,
 ): Promise<DeleteReport> {
   if (skills.length === 0) {
     throw appError("INVALID_INPUT", "at least one skill id is required");
@@ -248,15 +248,6 @@ export async function deleteSkills(
         total,
         cancellable: true,
       });
-    } catch (error) {
-      const failure = toAppError(error);
-      if (failure.code === "CANCELLED" && index > 0) {
-        report.cancelled = true;
-        break;
-      }
-      throw failure;
-    }
-    try {
       const item = await api.deleteSkill(
         skill.id,
         skill.localState === "modified",

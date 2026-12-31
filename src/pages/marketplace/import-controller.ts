@@ -6,10 +6,10 @@ import type {
   ImportCandidate,
   LocalDiscovery,
   LocalImportReport,
-  OperationSnapshot,
+  OperationTerminal,
 } from "../../lib/types";
 import type { AppStore } from "../../store";
-import { groupCandidates, localImportRows, summarizeImport } from "./import-model";
+import { groupCandidates, localImportRows, settledImport, summarizeImport } from "./import-model";
 import { createUrlImportController } from "./url-import-controller";
 
 export type MarketplaceTab = "square" | "local" | "url";
@@ -167,25 +167,11 @@ export function createImportController(store: AppStore) {
 
   let submitted: ImportCandidate[] = [];
 
-  async function settleLocal(snapshot: OperationSnapshot): Promise<void> {
-    const report: LocalImportReport = (snapshot.result as LocalImportReport | null) ?? {
-      items: submitted.map((candidate) => ({
-        candidate_id: candidate.id,
-        name: candidate.name,
-        path: candidate.path,
-        status: snapshot.state === "cancelled" ? "cancelled" : "failed",
-        skill: null,
-        error: snapshot.error,
-      })),
-    };
+  async function settleLocal(snapshot: OperationTerminal<LocalImportReport>): Promise<void> {
+    const { report, tone } = settledImport(snapshot, submitted);
     localReport.set(report);
     localSelectedIds.set(new Set<string>());
-    store.notify(
-      report.items.some((item) => item.status === "failed")
-        ? "warning"
-        : report.items.some((item) => item.status === "cancelled") ? "info" : "success",
-      summarizeImport(report, text),
-    );
+    store.notify(tone, summarizeImport(report, text));
     for (const item of report.items) {
       if (item.copy_failures && item.copy_failures.length > 0 && item.skill) {
         store.notify(

@@ -3,14 +3,12 @@ import * as api from "../../lib/api";
 import { toAppError } from "../../lib/errors";
 import { fetchLeaderboard, loadSkillPreview, searchMarket } from "../../lib/market";
 import { appDataDirectory } from "../../lib/paths";
-import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "../../lib/source";
 import type { AppError, LeaderboardKind, MarketplaceSkill, SkillPreview } from "../../lib/types";
 import type { AppStore } from "../../store";
 import {
   SEARCH_LIMIT,
   filterBySource,
   githubOwner,
-  type EntryStatus,
   type SourceFilter,
 } from "./model";
 
@@ -43,7 +41,6 @@ export function createMarketplaceController(store: AppStore) {
   const grid = signal<ListRef | null>(null);
   const scrolled = signal(false);
 
-  const installed = computed(() => installedSourceIndex(store.skills()));
   const filtered = computed(() => filterBySource(entries() ?? [], sourceFilter()));
   const searching = computed(() => appliedQuery() !== "");
   const showAvatars = computed(() => store.settings()?.showMarketAvatars !== false);
@@ -125,23 +122,12 @@ export function createMarketplaceController(store: AppStore) {
     void load(true);
   }
 
-  function status(entry: MarketplaceSkill): EntryStatus {
-    const keys = sourceIdentityKeys(entry.lineage);
-    const tracker = store.installs().find((item) =>
-      item.sourceKeys.some((key) => keys.includes(key)),
-    );
-    if (tracker !== undefined) {
-      return store.operation(tracker.operationId)?.state === "running" ? "installing" : "queued";
-    }
-    return findInstalledSource(installed(), entry.lineage) !== null
-      ? "installed"
-      : "available";
+  function status(entry: MarketplaceSkill) {
+    return store.installStatus(entry.lineage);
   }
 
   function install(entry: MarketplaceSkill): void {
-    if (status(entry) === "available") {
-      store.startInstall(entry.lineage, { name: entry.name, source: entry.source });
-    }
+    store.startInstall(entry.lineage, { name: entry.name, source: entry.source });
   }
 
   /** Whether the entry's card holds the avatar's place: a GitHub owner, avatars turned on. */

@@ -6,7 +6,7 @@
 
 ## 技术栈
 
-- nsh / nsh-core `0.11.0`
+- nsh / nsh-core `0.12.0`
 - Rust 2024；`ext/skills-manager-nsh-native/src/api/` 负责 nsh 接口边界，`ext/skills-manager-nsh-native/src/core/` 负责可测试的领域与基础设施逻辑。
 - SQLite（rusqlite）、serde / serde\_json、reqwest、Git CLI、SHA-256、ZIP、tokio mpsc。
 

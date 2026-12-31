@@ -3,11 +3,10 @@ import { Icon } from "../../../components/icon";
 import { Button, Card, Label } from "../../../components/ui";
 import type { MessageKey } from "../../../i18n";
 import { formatCount } from "../../../lib/format";
-import type { MarketplaceSkill } from "../../../lib/types";
+import type { InstallStatus, MarketplaceSkill } from "../../../lib/types";
 import type { TextFn } from "../../../store";
-import type { EntryStatus } from "../model";
 
-const statusKeys: Record<EntryStatus, MessageKey> = {
+const statusKeys: Record<InstallStatus, MessageKey> = {
   available: "marketplace.card.install",
   queued: "operation.waiting",
   installing: "marketplace.card.installing",
@@ -15,7 +14,7 @@ const statusKeys: Record<EntryStatus, MessageKey> = {
 };
 
 export interface InstallButtonProps {
-  status: EntryStatus;
+  status: InstallStatus;
   text: TextFn;
   onPress: () => void;
   testID?: string;
@@ -49,7 +48,7 @@ const avatarShape = {
 
 export interface MarketCardProps {
   entry: MarketplaceSkill;
-  status: EntryStatus;
+  status: InstallStatus;
   /** Whether the entry has an owner, so the card always holds the avatar's place. */
   hasAvatar: boolean;
   /** The owner's GitHub avatar, null once its image failed: a placeholder takes its place. */

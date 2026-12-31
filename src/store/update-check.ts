@@ -43,7 +43,7 @@ export interface UpdateCheckScheduler {
   start(ready: Promise<unknown>): void;
   /** Responds to an automatic check setting change. */
   settingsChanged(): void;
-  /** Responds to whether a user operation holds the queue. */
+  /** 响应前台网络队列从入队至终态的占用。 */
   queueBusyChanged(busy: boolean): void;
   /** Re-evaluates after the loaded Skills changed, so new and recovered ones can be planned. */
   skillsChanged(): void;

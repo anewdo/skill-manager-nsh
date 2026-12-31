@@ -28,7 +28,8 @@ import type {
   DeploymentCandidate,
   DeploymentDrawer,
   DeploymentOutcome,
-  OperationSnapshot,
+  OperationTerminal,
+  OperationTaskContext,
   PendingInspection,
   Preset,
   PresetDeploymentOutcome,
@@ -418,17 +419,16 @@ export function createAgentsController(store: AppStore) {
           void loadDrawer(target);
         }
         if (snapshot.state === "failed") {
-          store.notify("error", snapshot.error === null
-            ? text("operation.failed") : deployFailureText(text, store.errorText, snapshot.error));
+          store.notify("error", deployFailureText(text, store.errorText, snapshot.error));
         } else if (snapshot.state === "cancelled") {
           store.notify("info", text("common.cancelled"));
         } else {
-          const warningPath = snapshot.result as string | null;
+          const warningPath = snapshot.result;
           store.notify(
             warningPath === null ? "success" : "warning",
             warningPath === null
               ? text("agents.cleanup.done")
-              : text("agents.deploy.cleanupFailed", { path: warningPath }),
+              : text("agents.cleanup.backupFailed", { path: warningPath }),
           );
         }
       },
@@ -551,7 +551,7 @@ export function createAgentsController(store: AppStore) {
   function settleDeployment(
     request: DeploymentRequest,
     target: WorkspaceTarget,
-    snapshot: OperationSnapshot,
+    snapshot: OperationTerminal<DeploymentOutcome>,
   ): void {
     const rowKey = candidateKey(request.targetKey, request.skillId);
     setKeyActive(deployPending, rowKey, false);
@@ -563,21 +563,11 @@ export function createAgentsController(store: AppStore) {
       return;
     }
     if (snapshot.state === "failed") {
-      if (snapshot.error === null) {
-        store.notify("error", text("agents.deploy.writeFailed"));
-        refreshFailedDeployment(target);
-      } else {
-        reportDeploymentFailure(target, snapshot.error);
-      }
+      reportDeploymentFailure(target, snapshot.error);
       return;
     }
 
-    const outcome = snapshot.result as DeploymentOutcome | null;
-    if (outcome === null) {
-      store.notify("error", text("agents.deploy.writeFailed"));
-      refreshFailedDeployment(target);
-      return;
-    }
+    const outcome = snapshot.result;
     applyDrawerOutcome(request.targetKey, outcome);
     if (outcome.mode != null) {
       // Retracting keeps the mode it was deployed with as the row's choice.
@@ -649,7 +639,7 @@ export function createAgentsController(store: AppStore) {
         source: targetName(),
       },
       locks: deploymentLocks(target.root, fresh.skill_id),
-      run: (task) =>
+      run: (task: OperationTaskContext) =>
         api.setSkillDeployment(
           target.agentKey,
           fresh.skill_id,
@@ -740,7 +730,7 @@ export function createAgentsController(store: AppStore) {
 
   function settlePresetToggle(
     request: PresetToggleRequest,
-    snapshot: OperationSnapshot,
+    snapshot: OperationTerminal<PresetDeploymentOutcome>,
   ): void {
     setKeyActive(presetPending, presetPendingKey(request.targetKey, request.presetId), false);
     pendingResource.refetch();
@@ -753,17 +743,11 @@ export function createAgentsController(store: AppStore) {
     if (snapshot.state === "failed") {
       store.notify(
         "error",
-        snapshot.error === null
-          ? text("operation.failed")
-          : deployFailureText(text, store.errorText, snapshot.error),
+        deployFailureText(text, store.errorText, snapshot.error),
       );
       return;
     }
-    const outcome = snapshot.result as PresetDeploymentOutcome | null;
-    if (outcome === null) {
-      store.notify("error", text("operation.failed"));
-      return;
-    }
+    const outcome = snapshot.result;
     const summary = text(
       request.next ? "presets.notice.enabled" : "presets.notice.disabled",
       {

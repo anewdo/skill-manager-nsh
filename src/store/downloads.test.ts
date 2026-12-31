@@ -1,80 +1,87 @@
-import { signal } from "nsh";
 import { expect, test } from "nsh/test";
-import type { OperationSnapshot } from "../lib/types";
-import { createDownloads } from "./downloads";
+import { createOperationQueue } from "../lib/queue";
+import type { OperationContext } from "../lib/types";
+import { createDownloads, type Downloads } from "./downloads";
 
-for (const kind of ["import_local", "import_url"] as const) {
-  test(`${kind} remains queued alongside marketplace progress and supports failed dismissal`, () => {
-    const install: OperationSnapshot = {
-      id: "install",
-      kind: "install",
-      state: "running",
-      cancel_requested: false,
-      progress: null,
-      result: null,
-      error: null,
-      created_at: 0,
-      updated_at: 0,
-    };
-    const local: OperationSnapshot = {
-      ...install,
-      id: "local",
-      kind,
-      state: "queued",
-      created_at: 1,
-    };
-    const operations = signal<Record<string, OperationSnapshot>>({ local, install });
-    const downloads = createDownloads(operations);
-    expect(downloads.queue().map((item) => item.id)).toEqual(["install", "local"]);
-
-    operations.set({ local, install: { ...install, updated_at: 2 } });
-    expect(downloads.queue().map((item) => item.id)).toEqual(["install", "local"]);
-
-    operations.set({ local: { ...local, state: "failed" }, install });
-    expect(downloads.queue().map((item) => item.id)).toEqual(["install", "local"]);
-    downloads.dismiss(local.id);
-    expect(downloads.queue().map((item) => item.id)).toEqual(["install"]);
-  });
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
 }
 
-test("deployment, retraction and preset writes stay visible alongside a running install", () => {
-  const base: OperationSnapshot = {
-    id: "install",
-    kind: "install",
-    state: "running",
-    cancel_requested: false,
-    progress: null,
-    result: null,
-    error: null,
-    created_at: 0,
-    updated_at: 0,
-  };
-  const deploy: OperationSnapshot = { ...base, id: "deploy", kind: "deploy", state: "running", created_at: 1 };
-  const retract: OperationSnapshot = { ...base, id: "retract", kind: "undeploy", state: "queued", created_at: 2 };
-  const preset: OperationSnapshot = { ...base, id: "preset", kind: "preset_sync", state: "queued", created_at: 3 };
-  const operations = signal<Record<string, OperationSnapshot>>({
-    preset,
-    retract,
-    deploy,
-    install: base,
+function setup() {
+  let downloads!: Downloads;
+  const queue = createOperationQueue({ cancelTask: () => {},
+    onProgress: (snapshot) => downloads.sample(snapshot),
+    onTerminal: (snapshot) => downloads.forget(snapshot.id),
   });
-  const downloads = createDownloads(operations);
+  downloads = createDownloads(queue.operations, queue.dismissFailed);
+  return { queue, downloads };
+}
 
-  expect(downloads.queue().map((item) => item.id)).toEqual([
-    "install",
-    "deploy",
-    "retract",
-    "preset",
-  ]);
-
-  operations.set({
-    install: { ...base, state: "succeeded" },
-    deploy: { ...deploy, state: "failed", updated_at: 4 },
-    retract: { ...retract, state: "succeeded" },
-    preset: { ...preset, state: "cancelled" },
-  });
-  expect(downloads.queue().map((item) => item.id)).toEqual(["deploy"]);
-
+test("closing and clearing failures release their records while active tasks stay visible", async () => {
+  const { queue, downloads } = setup();
+  const installGate = deferred();
+  const localGate = deferred();
+  const started = deferred();
+  const localDone = deferred();
+  const urlDone = deferred();
+  const install = queue.start({ kind: "install", run: () => installGate.promise });
+  const local = queue.start({ kind: "import_local", run: () => { started.resolve(); return localGate.promise; },
+    onTerminal: () => localDone.resolve() });
+  const url = queue.start({ kind: "import_url", run: async () => {}, onTerminal: () => urlDone.resolve() });
+  await started.promise;
+  expect(downloads.queue().map((item) => item.id)).toEqual([install, local, url]);
+  localGate.reject({ code: "IO", message: "locked", retryable: false });
+  await localDone.promise;
+  expect(downloads.queue().map((item) => item.id)).toEqual([install, url, local]);
+  downloads.dismiss(local);
+  expect(queue.operation(local)).toBeNull();
+  const failedDone = deferred();
+  const failed = queue.start({ kind: "import_local", run: async () => { throw new Error("failed"); },
+    onTerminal: () => failedDone.resolve() });
+  await failedDone.promise;
   downloads.clearFailed();
-  expect(downloads.queue()).toEqual([]);
+  expect(queue.operation(failed)).toBeNull();
+  expect(downloads.queue().map((item) => item.id)).toEqual([install, url]);
+  installGate.resolve();
+  await urlDone.promise;
+  expect(queue.operations()).toEqual({});
+});
+
+test("terminal handling drops transfer samples and displayed speed before failed dismissal", async () => {
+  const originalNow = Date.now;
+  const originalInterval = globalThis.setInterval;
+  let now = 0;
+  let tick!: () => void;
+  Date.now = () => now;
+  globalThis.setInterval = (handler) => { tick = handler; return 1; };
+  const { queue, downloads } = setup();
+  const gate = deferred();
+  const started = deferred();
+  const done = deferred();
+  let context!: OperationContext;
+  try {
+    downloads.start();
+    const id = queue.start({ kind: "install", run: (task) => {
+      context = task; started.resolve(); return gate.promise;
+    }, onTerminal: () => done.resolve() });
+    await started.promise;
+    context.onEvent({ type: "progress", progress: { phase: "downloading", bytes: 0, cancellable: true } });
+    now = 500;
+    context.onEvent({ type: "progress", progress: { phase: "downloading", bytes: 1000, cancellable: true } });
+    tick();
+    expect(downloads.speeds()[id]).toBe(2000);
+    gate.reject({ code: "NETWORK", message: "offline", retryable: true });
+    await done.promise;
+    expect(downloads.speeds()).toEqual({});
+    tick();
+    expect(downloads.speeds()).toEqual({});
+    downloads.dismiss(id);
+    expect(queue.operations()).toEqual({});
+  } finally {
+    Date.now = originalNow;
+    globalThis.setInterval = originalInterval;
+  }
 });

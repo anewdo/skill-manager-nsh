@@ -271,7 +271,6 @@ async function recordCheckFailure(
   failure: AppError,
   checkedAt: number,
 ): Promise<{ updated: boolean; error: AppError }> {
-  logError(failure, `update-check skill=${skill.id}`);
   try {
     return await context.runWithWriteLock(async () => {
       if (context.isCancelRequested()) {
@@ -320,22 +319,13 @@ export async function checkUpdates(
     for (let index = 0; index < ids.length; index += 1) {
       const id = ids[index];
       const skill = await api.storeSkill(id);
-      try {
-        emitProgress(context, {
-          phase: "checking",
-          current: index,
-          total,
-          ...(skill !== null ? { detail: skill.displayName } : {}),
-          cancellable: true,
-        });
-      } catch (error) {
-        const failure = toAppError(error);
-        if (failure.code === "CANCELLED" && index > 0) {
-          report.cancelled = true;
-          break;
-        }
-        throw failure;
-      }
+      emitProgress(context, {
+        phase: "checking",
+        current: index,
+        total,
+        ...(skill !== null ? { detail: skill.displayName } : {}),
+        cancellable: true,
+      });
       if (skill === null) {
         const failure = appError("NOT_FOUND", "skill was not found");
         logError(failure, `update-check skill=${id}`);
@@ -354,37 +344,15 @@ export async function checkUpdates(
         remote = await checkRemote(session, skill, forward);
       } catch (error) {
         const failure = toAppError(error);
-        if (failure.code === "CANCELLED") {
-          if (index === 0) {
-            throw failure;
-          }
-          report.cancelled = true;
-          break;
+        if (failure.code === "CANCELLED") throw failure;
+        const itemFailure = { id, error: failure };
+        report.failed.push(itemFailure);
+        logError(failure, `update-check skill=${skill.id}`);
+        if (options.recordFailures !== false) {
+          const recorded = await recordCheckFailure(context, skill, failure, checkedAt);
+          if (recorded.updated) changed = true;
+          itemFailure.error = recorded.error;
         }
-        if (options.recordFailures === false) {
-          logError(failure, `update-check skill=${skill.id}`);
-          report.failed.push({ id, error: failure });
-          continue;
-        }
-        let recorded: { updated: boolean; error: AppError };
-        try {
-          recorded = await recordCheckFailure(context, skill, failure, checkedAt);
-        } catch (recordError) {
-          const recordFailure = toAppError(recordError);
-          if (recordFailure.code === "CANCELLED") {
-            if (index === 0) {
-              throw recordFailure;
-            }
-            report.cancelled = true;
-            break;
-          }
-          recorded = { updated: false, error: recordFailure };
-        }
-        if (recorded.updated) {
-          changed = true;
-        }
-        logError(recorded.error, `update-check skill=${skill.id}`);
-        report.failed.push({ id, error: recorded.error });
         continue;
       }
 
@@ -394,13 +362,7 @@ export async function checkUpdates(
         recorded = await recordCheckSuccess(context, skill, remote, updateState, checkedAt);
       } catch (error) {
         const failure = toAppError(error);
-        if (failure.code === "CANCELLED") {
-          if (index === 0) {
-            throw failure;
-          }
-          report.cancelled = true;
-          break;
-        }
+        if (failure.code === "CANCELLED") throw failure;
         logError(failure, `update-check skill=${skill.id}`);
         report.failed.push({ id, error: failure });
         continue;
@@ -418,6 +380,12 @@ export async function checkUpdates(
       };
       report.checked.push(item);
     }
+  } catch (error) {
+    const failure = toAppError(error);
+    if (failure.code !== "CANCELLED" || (report.checked.length === 0 && report.failed.length === 0)) {
+      throw failure;
+    }
+    report.cancelled = true;
   } finally {
     const cached = await Promise.allSettled(session.snapshots.values());
     for (const result of cached) {

@@ -2,7 +2,6 @@ import { signal, type Signal } from "nsh";
 import { toAppError } from "./errors";
 import {
   createKeyedLockManager,
-  GLOBAL_LOCK_KEY,
   LIBRARY_WRITE_KEY,
   type WriteLockSet,
 } from "./write-locks";
@@ -10,11 +9,13 @@ import type {
   AppError,
   OperationKind,
   OperationLabel,
-  OperationQueueName,
   OperationSnapshot,
-  OperationState,
+  OperationOutcome,
+  OperationTerminal,
   OperationContext,
+  OperationTaskContext,
   OperationEvent,
+  SkillSource,
 } from "./types";
 
 export interface OperationQueueOptions {
@@ -27,35 +28,41 @@ export interface OperationQueueOptions {
   onLibraryChanged?(): void;
   onDeploymentChanged?(): void;
   onProgress?(snapshot: OperationSnapshot): void;
-  onTerminal?(snapshot: OperationSnapshot): void;
+  onTerminal?(snapshot: OperationTerminal): void;
   onCancelFailed?(error: AppError): void;
-  /** The active operation changed, including becoming idle. */
-  onActiveChange?(active: OperationSnapshot | null): void;
+  /** 网络任务从入队至终态占用前台网络队列。 */
+  onNetworkBusyChange?(busy: boolean): void;
 }
 
-export interface StartOperationInput<T> {
-  kind: OperationKind;
+interface OperationInput<T> {
   label?: OperationLabel;
+  readonly installSource?: SkillSource;
   readonly deploymentAgentKeys?: readonly string[];
   readonly updatingSkillIds?: readonly string[];
-  /**
-   * Write locks held for the whole run. Declaring them schedules the task on the
-   * concurrent lane: it stays `queued` only until conflicting keys are free and
-   * runs alongside unrelated writes (such as symlinks beside a slow copy).
-   * Omitting it uses the legacy serial queue lane for `kind`.
-   */
-  locks?: WriteLockSet;
-  run: (context: OperationContext) => Promise<T>;
   /** Called once when the operation reaches a terminal state. */
-  onTerminal?(snapshot: OperationSnapshot): void;
+  onTerminal?(snapshot: OperationTerminal<T>): void;
 }
+
+/** 整程持锁和局部提交锁分别通过上下文约束，避免嵌套申请。 */
+export type StartOperationInput<T> = OperationInput<T> & (
+  | {
+    kind: "delete" | "rename" | "deploy" | "undeploy" | "clear_dangling_link" | "preset_sync";
+    locks: WriteLockSet;
+    run: (context: OperationTaskContext) => Promise<T>;
+  }
+  | {
+    kind: "install" | "import_url" | "check_updates" | "apply_update" | "import_local";
+    locks?: never;
+    run: (context: OperationContext) => Promise<T>;
+  }
+);
 
 /** What one background run settled as. */
 export type BackgroundOutcome<T> =
   | { status: "completed"; value: T }
   | { status: "cancelled" };
 
-/** A background task that stays out of the operation list and yields to user operations. */
+/** 不进入任务列表、向前台网络任务让位的后台任务。 */
 export interface BackgroundRun<T> {
   /** Requests cancellation; safe while the task is still registering or already finished. */
   cancel(): void;
@@ -65,13 +72,13 @@ export interface BackgroundRun<T> {
 
 export interface OperationQueue {
   readonly operations: Signal<Record<string, OperationSnapshot>>;
-  readonly activeOperation: Signal<OperationSnapshot | null>;
   start<T>(input: StartOperationInput<T>): string;
   cancel(id: string): void;
+  dismissFailed(id: string): void;
   operation(id: string): OperationSnapshot | null;
   /** Acquires the given write locks (default: library write lock) and runs a standalone write section. */
   runWithWriteLock<T>(section: () => Promise<T>, locks?: WriteLockSet): Promise<T>;
-  /** Runs a silent task outside the operation queue; any active user operation cancels it. */
+  /** 后台任务向排队或运行中的前台网络任务让位。 */
   runBackground<T>(
     run: (context: OperationContext) => Promise<T>,
     onEvent?: (event: OperationEvent) => void,
@@ -93,15 +100,9 @@ export function updatingSkillIds(operations: readonly OperationSnapshot[]): Read
   return new Set(operations.flatMap((operation) => operation.updatingSkillIds ?? []));
 }
 
-function queueNameFor(kind: OperationKind): OperationQueueName {
-  return kind === "delete" ||
-    kind === "rename" ||
-    kind === "deploy" ||
-    kind === "undeploy" ||
-    kind === "clear_dangling_link" ||
-    kind === "preset_sync"
-    ? "maintenance"
-    : "transfer";
+function isNetworkKind(kind: OperationKind): boolean {
+  return kind === "install" || kind === "import_url" ||
+    kind === "check_updates" || kind === "apply_update";
 }
 
 let nextSequence = 0;
@@ -156,26 +157,22 @@ function createTaskControl(id: string, options: TaskControlOptions): TaskControl
   };
 }
 
-/**
- * The app's operation queue: snapshots, a serial transfer lane for downloads,
- * a legacy serial maintenance lane for tasks without `locks`, keyed read/write
- * locks for concurrent folder-level writes, progress and cancellation.
- */
+/** 前台网络 FIFO 与按资源互斥的本地任务共用执行和终态流程。 */
 export function createOperationQueue(options: OperationQueueOptions): OperationQueue {
   const operations = signal<Record<string, OperationSnapshot>>({});
-  const activeOperation = signal<OperationSnapshot | null>(null);
-  const queuedOrder: string[] = [];
-  const running = new Map<string, { queueName: OperationQueueName; since: number }>();
-  const pendingRuns = new Map<string, (context: OperationContext) => Promise<unknown>>();
-  const terminalHandlers = new Map<string, (snapshot: OperationSnapshot) => void>();
-  const queues: Record<OperationQueueName, string[]> = { transfer: [], maintenance: [] };
-  const draining: Record<OperationQueueName, boolean> = { transfer: false, maintenance: false };
-  const taskControls = new Map<string, TaskControl>();
+  const pendingRuns = new Map<string, StartOperationInput<unknown>>();
+  const terminalHandlers = new Map<string, (snapshot: OperationTerminal) => void>();
+  const networkQueue: string[] = [];
+  let draining = false;
+  let networkBusy = false;
+  const lockCancellations = new Map<string, AbortController>();
   const backgroundEntries = new Set<{ cancel(): void }>();
   const lockManager = createKeyedLockManager();
 
-  async function withLockSet<T>(section: () => Promise<T>, locks?: WriteLockSet): Promise<T> {
-    const release = await lockManager.acquire(locks ?? { exclusive: [LIBRARY_WRITE_KEY] });
+  async function withLockSet<T>(
+    section: () => Promise<T>, locks?: WriteLockSet, signal?: AbortSignal,
+  ): Promise<T> {
+    const release = await lockManager.acquire(locks ?? { exclusive: [LIBRARY_WRITE_KEY] }, signal);
     try {
       return await section();
     } finally {
@@ -190,30 +187,6 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     }
   }
 
-  function computeActive(): OperationSnapshot | null {
-    let best: { id: string; queueRank: number; since: number } | null = null;
-    for (const [id, info] of running) {
-      const queueRank = info.queueName === "transfer" ? 0 : 1;
-      if (
-        best === null ||
-        queueRank < best.queueRank ||
-        (queueRank === best.queueRank && info.since < best.since)
-      ) {
-        best = { id, queueRank, since: info.since };
-      }
-    }
-    if (best !== null) {
-      return operations()[best.id] ?? null;
-    }
-    for (const id of queuedOrder) {
-      const snapshot = operations()[id];
-      if (snapshot !== undefined && snapshot.state === "queued") {
-        return snapshot;
-      }
-    }
-    return null;
-  }
-
   function cancelBackgroundRuns(): void {
     for (const entry of [...backgroundEntries]) {
       entry.cancel();
@@ -222,55 +195,48 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
 
   function update(id: string, next: OperationSnapshot): void {
     operations.set({ ...operations(), [id]: next });
-    const previous = activeOperation();
-    const active = computeActive();
-    if (active !== null && (previous?.id ?? null) !== active.id) {
-      cancelBackgroundRuns();
-    }
-    activeOperation.set(active);
-    if ((previous?.id ?? null) !== (active?.id ?? null)) {
-      options.onActiveChange?.(active);
-    }
-  }
-
-  function removeQueued(id: string): void {
-    const index = queuedOrder.indexOf(id);
-    if (index >= 0) {
-      queuedOrder.splice(index, 1);
+    const busy = Object.values(operations()).some(
+      (operation) => !isTerminal(operation) && isNetworkKind(operation.kind),
+    );
+    if (busy !== networkBusy) {
+      networkBusy = busy;
+      if (busy) cancelBackgroundRuns();
+      options.onNetworkBusyChange?.(busy);
     }
   }
 
-  function settle(
-    id: string,
-    state: OperationState,
-    result: unknown,
-    error: AppError | null,
-  ): void {
+  function settle(id: string, outcome: OperationOutcome): void {
     const current = operations()[id];
     if (current === undefined || isTerminal(current)) {
       return;
     }
-    const next: OperationSnapshot = {
+    const next: OperationTerminal = {
       ...current,
-      state,
-      result,
-      error,
+      ...outcome,
       updated_at: Date.now(),
     };
-    removeQueued(id);
-    running.delete(id);
     update(id, next);
-    options.onTerminal?.(next);
     const handler = terminalHandlers.get(id);
     terminalHandlers.delete(id);
-    handler?.(next);
+    try {
+      options.onTerminal?.(next);
+      handler?.(next);
+    } finally {
+      if (next.state !== "failed") release(id);
+    }
+  }
+
+  function release(id: string): void {
+    const remaining = { ...operations() };
+    delete remaining[id];
+    operations.set(remaining);
+  }
+
+  function dismissFailed(id: string): void {
+    if (operations()[id]?.state === "failed") release(id);
   }
 
   function handleEvent(id: string, event: OperationEvent): void {
-    const current = operations()[id];
-    if (current === undefined) {
-      return;
-    }
     if (event.type === "library-changed") {
       options.onLibraryChanged?.();
       return;
@@ -279,7 +245,8 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       options.onDeploymentChanged?.();
       return;
     }
-    if (isTerminal(current) || !running.has(id)) {
+    const current = operations()[id];
+    if (current?.state !== "running") {
       return;
     }
     const next: OperationSnapshot = {
@@ -292,59 +259,49 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     options.onProgress?.(next);
   }
 
-  async function execute(
-    id: string,
-    run: (context: OperationContext) => Promise<unknown>,
-    queueName: OperationQueueName,
-    control: TaskControl,
-    holdsRunLocks = false,
-  ): Promise<void> {
+  async function execute(id: string): Promise<void> {
+    const input = pendingRuns.get(id);
+    pendingRuns.delete(id);
+    if (input === undefined) return;
+    const control = makeTaskControl(id);
+    const cancellation = new AbortController();
+    lockCancellations.set(id, cancellation);
+    let release: (() => void) | undefined;
     try {
+      if (input.locks !== undefined) {
+        release = await lockManager.acquire(input.locks, cancellation.signal);
+      }
+      const current = operations()[id];
+      if (current === undefined || isTerminal(current)) return;
+      update(id, { ...current, state: "running", updated_at: Date.now() });
       await control.register();
-      const afterRegister = operations()[id];
-      if (afterRegister === undefined || isTerminal(afterRegister)) {
-        return;
-      }
-      if (afterRegister.cancel_requested) {
+      if (cancellation.signal.aborted) {
         control.requestCancel();
-        settle(id, "cancelled", null, cancelledOperationError());
+        settle(id, { state: "cancelled", result: null, error: cancelledOperationError() });
         return;
       }
-      const context: OperationContext = {
+      const context: OperationTaskContext = {
         id,
         onEvent: (event) => handleEvent(id, event),
         isCancelRequested: () => operations()[id]?.cancel_requested ?? false,
-        runWithWriteLock: async <T>(
-          section: () => Promise<T>,
-          locks?: WriteLockSet,
-        ): Promise<T> => {
-          if (queueName === "maintenance" || holdsRunLocks) {
-            ensureTaskActive(id);
-            return await section();
-          }
-          return await withLockSet(async () => {
-            ensureTaskActive(id);
-            return await section();
-          }, locks);
-        },
       };
-      const result = await run(context);
-      settle(id, "succeeded", result, null);
+      const result = input.locks !== undefined
+        ? await input.run(context)
+        : await input.run({
+          ...context,
+          runWithWriteLock: (section, locks) => withLockSet(async () => {
+            ensureTaskActive(id);
+            return await section();
+          }, locks, cancellation.signal),
+        });
+      settle(id, { state: "succeeded", result, error: null });
     } catch (error) {
       const failure = toAppError(error);
-      settle(id, failure.code === "CANCELLED" ? "cancelled" : "failed", null, failure);
+      settle(id, { state: failure.code === "CANCELLED" ? "cancelled" : "failed", result: null, error: failure });
     } finally {
+      release?.();
+      lockCancellations.delete(id);
       await control.unregister();
-      taskControls.delete(id);
-      const current = operations()[id];
-      if (current !== undefined && !isTerminal(current)) {
-        settle(id, "failed", null, {
-          code: "INTERNAL",
-          message: "operation finished without settling",
-          retryable: false,
-        });
-      }
-      running.delete(id);
     }
   }
 
@@ -356,82 +313,21 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     });
   }
 
-  async function drainQueue(queueName: OperationQueueName): Promise<void> {
-    if (draining[queueName]) return;
-    draining[queueName] = true;
+  async function drainNetworkQueue(): Promise<void> {
+    if (draining) return;
+    draining = true;
     try {
-      while (true) {
-        const id = queues[queueName][0];
-        if (id === undefined) break;
-        queues[queueName].shift();
-        const run = pendingRuns.get(id);
-        pendingRuns.delete(id);
-        let releaseGlobal: (() => void) | null = null;
-        if (queueName === "maintenance") {
-          releaseGlobal = await lockManager.acquire({ exclusive: [GLOBAL_LOCK_KEY] });
-        }
-        try {
-          const current = operations()[id];
-          if (current === undefined || isTerminal(current) || run === undefined) {
-            removeQueued(id);
-            continue;
-          }
-          removeQueued(id);
-          if (current.cancel_requested) {
-            settle(id, "cancelled", null, cancelledOperationError());
-            continue;
-          }
-          running.set(id, { queueName, since: Date.now() });
-          const control = makeTaskControl(id);
-          taskControls.set(id, control);
-          update(id, { ...current, state: "running", updated_at: Date.now() });
-          await execute(id, run, queueName, control);
-        } finally {
-          releaseGlobal?.();
-        }
+      let id: string | undefined;
+      while ((id = networkQueue.shift()) !== undefined) {
+        await execute(id);
       }
     } finally {
-      draining[queueName] = false;
+      draining = false;
     }
-  }
-
-  function scheduleQueue(queueName: OperationQueueName): void {
-    void Promise.resolve().then(() => drainQueue(queueName));
-  }
-
-  function scheduleConcurrent<T>(
-    id: string,
-    kind: OperationKind,
-    locks: WriteLockSet,
-    run: (context: OperationContext) => Promise<T>,
-  ): void {
-    void Promise.resolve().then(async () => {
-      const release = await lockManager.acquire(locks);
-      try {
-        const current = operations()[id];
-        if (current === undefined || isTerminal(current)) {
-          return;
-        }
-        if (current.cancel_requested) {
-          settle(id, "cancelled", null, cancelledOperationError());
-          return;
-        }
-        removeQueued(id);
-        const queueName = queueNameFor(kind);
-        const control = makeTaskControl(id);
-        taskControls.set(id, control);
-        running.set(id, { queueName, since: Date.now() });
-        update(id, { ...current, state: "running", updated_at: Date.now() });
-        await execute(id, run, queueName, control, true);
-      } finally {
-        release();
-      }
-    });
   }
 
   function start<T>(input: StartOperationInput<T>): string {
     const id = nextId();
-    const queueName = queueNameFor(input.kind);
     const now = Date.now();
     const snapshot: OperationSnapshot = {
       id,
@@ -439,6 +335,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       state: "queued",
       cancel_requested: false,
       ...(input.label !== undefined ? { label: input.label } : {}),
+      ...(input.installSource !== undefined ? { installSource: input.installSource } : {}),
       ...(input.deploymentAgentKeys !== undefined
         ? { deploymentAgentKeys: input.deploymentAgentKeys }
         : {}),
@@ -449,23 +346,19 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       created_at: now,
       updated_at: now,
     };
-    queuedOrder.push(id);
-    if (input.locks !== undefined) {
-      // Concurrent lane: pendingRuns and queues stay for serial lanes only.
-      if (input.onTerminal !== undefined) {
-        terminalHandlers.set(id, input.onTerminal);
-      }
-      update(id, snapshot);
-      scheduleConcurrent(id, input.kind, input.locks, input.run);
-      return id;
-    }
-    queues[queueName].push(id);
-    pendingRuns.set(id, input.run);
-    if (input.onTerminal !== undefined) {
-      terminalHandlers.set(id, input.onTerminal);
+    pendingRuns.set(id, input);
+    const onTerminal = input.onTerminal;
+    if (onTerminal !== undefined) {
+      // 异构任务按 id 存储；此回调只接收同一个 run 的终态。
+      terminalHandlers.set(id, (snapshot) => onTerminal(snapshot as OperationTerminal<T>));
     }
     update(id, snapshot);
-    scheduleQueue(queueName);
+    if (isNetworkKind(input.kind)) {
+      networkQueue.push(id);
+      void Promise.resolve().then(drainNetworkQueue);
+    } else {
+      void Promise.resolve().then(() => execute(id));
+    }
     return id;
   }
 
@@ -491,27 +384,23 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     if (current === undefined || isTerminal(current)) {
       return;
     }
-    if (!running.has(id)) {
+    if (current.state === "queued") {
       // A queued operation has not registered its cancellation token yet; drop it from its queue.
-      const queueName = queueNameFor(current.kind);
-      const queue = queues[queueName];
-      const index = queue.indexOf(id);
+      const index = networkQueue.indexOf(id);
       if (index >= 0) {
-        queue.splice(index, 1);
+        networkQueue.splice(index, 1);
       }
       pendingRuns.delete(id);
-      settle(id, "cancelled", null, cancelledOperationError());
+      lockCancellations.get(id)?.abort(cancelledOperationError());
+      settle(id, { state: "cancelled", result: null, error: cancelledOperationError() });
       return;
     }
-    const control = taskControls.get(id);
-    const result =
-      control !== undefined
-        ? control.requestCancel()
-        : requestCancel(id, options.onCancelFailed);
+    const result = requestCancel(id, options.onCancelFailed);
     if (result === "failed") {
       return;
     }
     update(id, { ...current, cancel_requested: true, updated_at: Date.now() });
+    lockCancellations.get(id)?.abort(cancelledOperationError());
   }
 
   function operation(id: string): OperationSnapshot | null {
@@ -524,13 +413,14 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
   ): BackgroundRun<T> {
     let cancelRequested = false;
     let finalizing = false;
+    const cancellation = new AbortController();
     let resolveOutcome!: (outcome: BackgroundOutcome<T>) => void;
     let rejectOutcome!: (reason: unknown) => void;
     const outcome = new Promise<BackgroundOutcome<T>>((resolve, reject) => {
       resolveOutcome = resolve;
       rejectOutcome = reject;
     });
-    if (computeActive() !== null) {
+    if (networkBusy) {
       resolveOutcome({ status: "cancelled" });
       return { cancel: () => {}, outcome };
     }
@@ -547,6 +437,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
         return;
       }
       cancelRequested = true;
+      cancellation.abort(cancelledOperationError());
       control.requestCancel();
     }
     const entry = { cancel };
@@ -566,22 +457,10 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       id,
       onEvent: (event) => onEvent?.(event),
       isCancelRequested: () => cancelRequested,
-      runWithWriteLock: async <R>(
-        section: () => Promise<R>,
-        locks?: WriteLockSet,
-      ): Promise<R> => {
-        const release = await lockManager.acquire(
-          locks ?? { exclusive: [LIBRARY_WRITE_KEY] },
-        );
-        try {
-          if (cancelRequested) {
-            throw cancelledOperationError();
-          }
-          return await section();
-        } finally {
-          release();
-        }
-      },
+      runWithWriteLock: (section, locks) => withLockSet(async () => {
+        if (cancelRequested) throw cancelledOperationError();
+        return await section();
+      }, locks, cancellation.signal),
     };
 
     void (async () => {
@@ -616,9 +495,9 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
 
   return {
     operations,
-    activeOperation,
     start,
     cancel,
+    dismissFailed,
     operation,
     runWithWriteLock: withLockSet,
     runBackground,

@@ -1,9 +1,9 @@
 import { expect, test } from "nsh/test";
-import type { BackgroundOutcome, BackgroundRun } from "../lib/queue";
+import { createOperationQueue } from "../lib/queue";
 import type {
   CheckUpdatesReport,
   InstalledSkill,
-  OperationContext,
+  OperationTaskContext,
   Settings,
   SkillSource,
 } from "../lib/types";
@@ -144,6 +144,10 @@ function createHarness(initialSettings: Settings, initialSkills: InstalledSkill[
     readyResolve = resolve;
   });
 
+  const queue = createOperationQueue({
+    cancelTask: () => {},
+    onNetworkBusyChange: (busy) => scheduler.queueBusyChanged(busy),
+  });
   const scheduler = createUpdateCheckScheduler({
     settings: () => currentSettings,
     skills: () => currentSkills,
@@ -158,51 +162,13 @@ function createHarness(initialSettings: Settings, initialSkills: InstalledSkill[
           reject,
         });
       }),
-    runBackground: (run, onEvent) => {
-      const state = { cancelRequested: false, settled: false };
-      let resolveOutcome!: (outcome: BackgroundOutcome<CheckUpdatesReport>) => void;
-      let rejectOutcome!: (reason: unknown) => void;
-      const outcome = new Promise<BackgroundOutcome<CheckUpdatesReport>>((resolve, reject) => {
-        resolveOutcome = resolve;
-        rejectOutcome = reject;
-      });
-      const context: OperationContext = {
-        id: `bg-${checks.length + 1}`,
-        onEvent,
-        isCancelRequested: () => state.cancelRequested,
-        runWithWriteLock: <T>(section: () => Promise<T>) => section(),
-      };
-      const checkPromise = run(context);
-      checkPromise.then(
-        (report) => {
-          state.settled = true;
-          resolveOutcome({ status: "completed", value: report });
-        },
-        (error: unknown) => {
-          state.settled = true;
-          if ((error as { code?: string } | null)?.code === "CANCELLED") {
-            resolveOutcome({ status: "cancelled" });
-          } else {
-            rejectOutcome(error);
-          }
-        },
-      );
-      const handle: BackgroundRun<CheckUpdatesReport> = {
-        cancel() {
-          if (state.cancelRequested || state.settled) {
-            return;
-          }
-          state.cancelRequested = true;
-        },
-        outcome,
-      };
-      return handle;
-    },
+    runBackground: (run, onEvent) => queue.runBackground(run, onEvent),
     timers: clock.api,
   });
 
   return {
     scheduler,
+    queue,
     clock,
     checks,
     ready,
@@ -366,6 +332,50 @@ test("scheduler waits while the queue is busy and checks once it becomes idle", 
   expect(harness.checks.length).toBe(1);
   expect(harness.checks[0].ids).toEqual(["remote"]);
   harness.checks[0].resolve({ checked: [], failed: [], cancelled: false });
+  await flush();
+});
+
+test("local work permits background checks, network queueing interrupts, and draining resumes remaining Skills", async () => {
+  const harness = createHarness(settings(), [skill("one", "one"), skill("two", "two")]);
+  let finishLocal!: () => void;
+  let localContext!: OperationTaskContext;
+  const local = harness.queue.start({ kind: "import_local", run: (task) => {
+    localContext = task;
+    return new Promise<void>((resolve) => { finishLocal = resolve; });
+  } });
+  harness.scheduler.start(harness.ready);
+  harness.readyResolve();
+  await flush();
+  await harness.clock.advance(3000);
+  expect(harness.checks.length).toBe(1);
+  expect(harness.queue.operation(local)?.state).toBe("running");
+  localContext.onEvent({ type: "progress", progress: { phase: "preparing", cancellable: true } });
+  await flush();
+  expect(harness.checks[0].isCancelRequested()).toBe(false);
+
+  let finishNetwork!: () => void;
+  let finishNext!: () => void;
+  harness.queue.start({ kind: "install", run: () => new Promise<void>((resolve) => { finishNetwork = resolve; }) });
+  const next = harness.queue.start({ kind: "check_updates",
+    run: () => new Promise<void>((resolve) => { finishNext = resolve; }),
+  });
+  expect(harness.checks[0].isCancelRequested()).toBe(true);
+  const checkedAt = harness.clock.now();
+  harness.checks[0].resolve({ checked: [{ id: "one", display_name: "one", update_state: "up_to_date",
+    remote_revision: "rev", checked_at: checkedAt }], failed: [], cancelled: true });
+  await flush();
+  expect(harness.checks.length).toBe(1);
+  finishNetwork();
+  await flush();
+  expect(harness.queue.operation(next)?.state).toBe("running");
+  expect(harness.checks.length).toBe(1);
+  finishNext();
+  await flush();
+  expect(harness.checks.length).toBe(2);
+  expect(harness.checks[1].ids).toEqual(["two"]);
+  expect(harness.queue.operation(local)?.state).toBe("running");
+  harness.checks[1].resolve({ checked: [], failed: [], cancelled: false });
+  finishLocal();
   await flush();
 });
 

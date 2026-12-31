@@ -24,6 +24,3 @@ export function githubOwner(entry: MarketplaceSkill): string | null {
   const owner = entry.source.split("/")[0];
   return owner || null;
 }
-
-/** Where a Marketplace Entry stands for the user: what its install button says and does. */
-export type EntryStatus = "available" | "queued" | "installing" | "installed";

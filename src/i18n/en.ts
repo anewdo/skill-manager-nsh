@@ -58,7 +58,6 @@ export const en: Record<MessageKey, string> = {
 
   "install.succeeded": "Installed {name}",
   "install.unmanagedCopy": "Kept \"{copy}\"; installed as \"{installed}\"",
-  "install.failed": "Installation failed",
   "install.conflict": "Already installed as \"{name}\"; update in Library",
 
   "import.action": "Import ({count})",
@@ -122,10 +121,11 @@ export const en: Record<MessageKey, string> = {
   "library.notice.checkNone": "All up to date",
   "library.notice.checkDoneFailed": "{count} updates available; {failed} failed to check",
   "library.notice.checkFailed": "{failed} checks failed",
+  "library.notice.checkCancelled": "Checked {checked}, {count} updates available, {failed} failed. Cancelled",
   "library.notice.checkOneUpToDate": "{name} is up to date",
   "library.notice.checkOneAvailable": "{name} has an update",
   "library.notice.deleteDone": "Deleted {count}",
-  "library.notice.deleteCleanupWarning": "Deleted, but some leftover files could not be removed: {detail}",
+  "library.notice.deleteCleanupWarning": "Some leftover files could not be removed: {detail}",
   "library.notice.deletePartial": "Deleted {count}; {failed} failed",
   "library.notice.renamed": "Renamed to {name}",
   "library.notice.updated": "Updated {name}",
@@ -172,6 +172,7 @@ export const en: Record<MessageKey, string> = {
   "agents.local": "Local",
   "agents.cleanup.action": "Clear broken link",
   "agents.cleanup.done": "Broken link cleared",
+  "agents.cleanup.backupFailed": "Broken link cleared. Old backup left at {path}",
   "agents.cleanup.changed": "The link recovered or the entry changed; it was kept",
   "agents.cleanup.rootChanged": "The Agent directory changed; refresh and try again",
   "agents.badge.skillsSh": "skills.sh",

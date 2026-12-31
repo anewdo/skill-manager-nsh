@@ -1,7 +1,8 @@
 import { join } from "path";
 import { expect, test } from "nsh/test";
-import { localStateFromBaseline, planMissingSkills, skillRootPath } from "./library";
-import type { InstalledSkill, PathInfo } from "./types";
+import { LibraryNative } from "skills-manager-nsh-native";
+import { deleteSkills, localStateFromBaseline, planMissingSkills, skillRootPath } from "./library";
+import type { InstalledSkill, OperationTaskContext, PathInfo } from "./types";
 
 function skill(id: string, localState: InstalledSkill["localState"]): InstalledSkill {
   return {
@@ -70,4 +71,36 @@ test("plans missing Skills and derives local state from the baseline", () => {
   expect(localStateFromBaseline(null, "hash")).toBe("unknown");
   expect(localStateFromBaseline("hash", "hash")).toBe("clean");
   expect(localStateFromBaseline("hash", "changed")).toBe("modified");
+});
+
+test("deletion keeps committed results, failures and cleanup warnings when later cancelled", async () => {
+  const original = LibraryNative.deleteSkill;
+  const calls: string[] = [];
+  let cancelled = false;
+  const context: OperationTaskContext = { id: "test", onEvent: () => {}, isCancelRequested: () => cancelled };
+  LibraryNative.deleteSkill = async (id) => {
+    calls.push(id);
+    if (id === "two") {
+      cancelled = true;
+      throw { code: "IO", message: "locked", retryable: false };
+    }
+    return { id, displayName: id, cleanupWarning: "/library/.backup" };
+  };
+  try {
+    const report = await deleteSkills([skill("one", "clean"), skill("two", "clean"), skill("three", "clean")], context);
+    expect(report.deleted).toEqual([{ id: "one", displayName: "one", cleanupWarning: "/library/.backup" }]);
+    expect(report.failed.map((failure) => failure.id)).toEqual(["two"]);
+    expect(report.cancelled).toBe(true);
+    expect(calls).toEqual(["one", "two"]);
+    calls.length = 0;
+    await expect(deleteSkills([skill("one", "clean")], context)).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(calls).toEqual([]);
+    cancelled = false;
+    const complete = await deleteSkills([skill("one", "clean")], context);
+    expect(complete.deleted.length).toBe(1);
+    expect(complete.failed).toEqual([]);
+    expect(complete.cancelled).toBe(false);
+  } finally {
+    LibraryNative.deleteSkill = original;
+  }
 });

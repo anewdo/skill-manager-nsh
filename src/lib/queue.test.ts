@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { createOperationQueue, pendingOperations, updatingSkillIds } from "./queue";
 import { agentKeysForTargets, busyDeploymentAgents } from "./deploy";
 import { deploymentLocks, LIBRARY_WRITE_KEY, skillSourceLockKey, targetRootLockKey } from "./write-locks";
-import type { AgentSummary, AppError, DeploymentAgent, OperationSnapshot, OperationContext } from "./types";
+import type { AgentSummary, AppError, DeploymentAgent, OperationSnapshot, OperationContext, OperationTaskContext } from "./types";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -169,7 +169,7 @@ test("dangling cleanup waits for library writes and excludes deployment into its
   cleanupGate.resolve(null);
   expect((await cleanupDone.promise).state).toBe("succeeded");
   await flush();
-  expect(queue.operation(deployment)?.state).toBe("succeeded");
+  expect(queue.operation(deployment)).toBeNull();
 });
 
 test("queue tracks progress, result and terminal callbacks", async () => {
@@ -193,15 +193,92 @@ test("queue tracks progress, result and terminal callbacks", async () => {
   expect(queue.operation(id)?.state).toBe("running");
   expect(queue.operation(id)?.label?.name).toBe("Demo");
   expect(queue.operation(id)?.progress?.phase).toBe("downloading");
-  expect(queue.activeOperation()?.id).toBe(id);
 
   pending.resolve("installed");
   await flush();
 
-  expect(queue.operation(id)?.state).toBe("succeeded");
-  expect(queue.operation(id)?.result).toBe("installed");
+  expect(queue.operation(id)).toBeNull();
+  expect(terminals[0].result).toBe("installed");
   expect(terminals.length).toBe(1);
-  expect(queue.activeOperation()).toBeNull();
+});
+
+test("released tasks forward late change events while ignoring progress", async () => {
+  let forward!: OperationContext["onEvent"];
+  const changed: string[] = [];
+  const done = deferred<void>();
+  const queue = createOperationQueue({
+    cancelTask: () => {},
+    onLibraryChanged: () => changed.push("library"),
+    onDeploymentChanged: () => changed.push("deployment"),
+    onProgress: () => changed.push("progress"),
+  });
+  queue.start({ kind: "install", run: async (context) => { forward = context.onEvent; return "done"; },
+    onTerminal: (snapshot) => {
+      expect(queue.operation(snapshot.id)?.result).toBe("done");
+      done.resolve();
+    },
+  });
+  await done.promise;
+  expect(queue.operations()).toEqual({});
+  forward({ type: "library-changed" });
+  forward({ type: "deployment-changed" });
+  forward({ type: "progress", progress: progress("downloading") });
+  expect(changed).toEqual(["library", "deployment"]);
+  expect(queue.operations()).toEqual({});
+});
+
+test("network operations are FIFO while local import and deletion run during a download", async () => {
+  const queue = createOperationQueue({ cancelTask: () => {} });
+  const started: string[] = [];
+  const gates = Array.from({ length: 4 }, () => deferred<void>());
+  const kinds = ["install", "import_url", "check_updates", "apply_update"] as const;
+  const ids = kinds.map((kind, index) => queue.start({
+    kind,
+    run: () => { started.push(kind); return gates[index].promise; },
+  }));
+  const local = queue.start({ kind: "import_local", run: (task) => task.runWithWriteLock(async () => {
+    started.push("import_local");
+  }, { exclusive: [LIBRARY_WRITE_KEY] }) });
+  const deletion = queue.start({ kind: "delete",
+    locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey("one")] },
+    run: async () => { started.push("delete"); },
+  });
+  await flush(20);
+  expect(started).toEqual(["install", "delete", "import_local"]);
+  expect(queue.operation(local)).toBeNull();
+  expect(queue.operation(deletion)).toBeNull();
+  expect(ids.slice(1).map((id) => queue.operation(id)?.state)).toEqual(["queued", "queued", "queued"]);
+  for (let index = 0; index < gates.length; index += 1) {
+    gates[index].resolve();
+    await flush(20);
+    expect(queue.operation(ids[index])).toBeNull();
+    expect(started.filter((kind) => kinds.includes(kind as typeof kinds[number])))
+      .toEqual(kinds.slice(0, Math.min(index + 2, kinds.length)));
+  }
+});
+
+test("cancelling a deletion waiting for a deployed Skill releases unrelated library commits", async () => {
+  const queue = createOperationQueue({ cancelTask: () => {} });
+  const deploymentGate = deferred<void>();
+  const deployment = queue.start({ kind: "deploy", locks: deploymentLocks("/agent/skills", "one"),
+    run: () => deploymentGate.promise });
+  const deletion = queue.start({ kind: "delete",
+    locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey("one")] },
+    run: async () => { throw new Error("cancelled deletion must not run"); },
+  });
+  const install = queue.start({ kind: "install", run: (task) => task.runWithWriteLock(
+    async () => "installed", { exclusive: [LIBRARY_WRITE_KEY] },
+  ) });
+  await flush(20);
+  expect(queue.operation(deletion)?.state).toBe("queued");
+  expect(queue.operation(install)?.state).toBe("running");
+  queue.cancel(deletion);
+  await flush(20);
+  expect(queue.operation(deletion)).toBeNull();
+  expect(queue.operation(install)).toBeNull();
+  expect(queue.operation(deployment)?.state).toBe("running");
+  deploymentGate.resolve();
+  await flush(20);
 });
 
 test("queue calls each operation's terminal handler once", async () => {
@@ -210,12 +287,34 @@ test("queue calls each operation's terminal handler once", async () => {
 
   const id = queue.start({
     kind: "rename",
+    locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey("one")] },
     run: () => Promise.resolve("done"),
     onTerminal: (snapshot) => calls.push(`${snapshot.id}:${snapshot.state}`),
   });
   await flush();
 
   expect(calls).toEqual([`${id}:succeeded`]);
+});
+
+test("terminal callbacks distinguish successful null cleanup results from backup warning paths", async () => {
+  const queue = createOperationQueue({ cancelTask: () => {} });
+  const results: string[] = [];
+  for (const path of [null, "/agent/skills/.backup"] as const) {
+    const done = deferred<void>();
+    queue.start({ kind: "clear_dangling_link",
+      locks: { exclusive: [LIBRARY_WRITE_KEY, targetRootLockKey("/agent/skills")] },
+      run: async () => path,
+      onTerminal: (snapshot) => {
+        if (snapshot.state === "succeeded") {
+          const warningPath: string | null = snapshot.result;
+          results.push(warningPath ?? "cleared");
+        }
+        done.resolve();
+      },
+    });
+    await done.promise;
+  }
+  expect(results).toEqual(["cleared", "/agent/skills/.backup"]);
 });
 
 test("queue cancel requests native cancellation and settles cancelled once", async () => {
@@ -226,10 +325,11 @@ test("queue cancel requests native cancellation and settles cancelled once", asy
     cancelTask: (id) => requested.push(id),
     onTerminal: (snapshot) => terminals.push(snapshot),
   });
-  let context: OperationContext | null = null;
+  let context: OperationTaskContext | null = null;
 
   const id = queue.start({
     kind: "delete",
+    locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey("one")] },
     run: (current) => {
       context = current;
       return pending.promise;
@@ -246,45 +346,9 @@ test("queue cancel requests native cancellation and settles cancelled once", asy
   pending.reject({ code: "CANCELLED", message: "operation was cancelled", retryable: false });
   await flush();
 
-  expect(queue.operation(id)?.state).toBe("cancelled");
-  expect(queue.operation(id)?.error?.code).toBe("CANCELLED");
+  expect(queue.operation(id)).toBeNull();
+  expect(terminals[0].error?.code).toBe("CANCELLED");
   expect(terminals.map((snapshot) => snapshot.state)).toEqual(["cancelled"]);
-});
-
-test("transfer and maintenance queues run concurrently and serialize work within each queue", async () => {
-  const resolvers = new Map<string, () => void>();
-  const started: string[] = [];
-  const queue = createOperationQueue({ cancelTask: () => {} });
-  const run = (name: string) => (context: OperationContext) => {
-    started.push(name);
-    return new Promise<void>((resolve) => {
-      resolvers.set(context.id, resolve);
-    });
-  };
-
-  const transferId = queue.start({ kind: "install", run: run("transfer-1") });
-  const maintenanceId = queue.start({ kind: "delete", run: run("maintenance-1") });
-  const queuedTransferId = queue.start({ kind: "import_local", run: run("transfer-2") });
-  await flush();
-
-  expect(started).toEqual(["transfer-1", "maintenance-1"]);
-  expect(queue.operation(queuedTransferId)?.state).toBe("queued");
-  expect(queue.activeOperation()?.id).toBe(transferId);
-
-  resolvers.get(transferId)!();
-  await flush();
-
-  expect(started).toEqual(["transfer-1", "maintenance-1", "transfer-2"]);
-  expect(queue.operation(transferId)?.state).toBe("succeeded");
-  expect(queue.activeOperation()?.id).toBe(queuedTransferId);
-
-  resolvers.get(queuedTransferId)!();
-  await flush();
-  expect(queue.activeOperation()?.id).toBe(maintenanceId);
-
-  resolvers.get(maintenanceId)!();
-  await flush();
-  expect(queue.activeOperation()).toBeNull();
 });
 
 test("queue start defers run and settles a synchronous throw as failed", async () => {
@@ -292,6 +356,7 @@ test("queue start defers run and settles a synchronous throw as failed", async (
   const queue = createOperationQueue({ cancelTask: () => {} });
   const id = queue.start({
     kind: "rename",
+    locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey("one")] },
     run: () => {
       ran = true;
       throw { code: "CONFLICT", message: "name is taken", retryable: false };
@@ -347,59 +412,16 @@ test("queue retries a cancel requested before the native task is registered", as
   await flush();
   expect(accepted).toEqual([id]);
   expect(ran).toBe(false);
-  expect(queue.operation(id)?.state).toBe("cancelled");
+  expect(queue.operation(id)).toBeNull();
   expect(unregistered).toEqual([id]);
 });
 
-test("transfer write sections wait for maintenance work and block new maintenance work", async () => {
-  const releases = new Map<string, () => void>();
-  const order: string[] = [];
-  const queue = createOperationQueue({ cancelTask: () => {} });
-  const hold = (name: string) => (context: OperationContext) => {
-    order.push(name);
-    return new Promise<void>((resolve) => {
-      releases.set(context.id, resolve);
-    });
-  };
-
-  const deleteId = queue.start({ kind: "delete", run: hold("delete") });
-  await flush();
-  expect(order).toEqual(["delete"]);
-
-  const installId = queue.start({
-    kind: "install",
-    run: async (context) => {
-      order.push("download");
-      await context.runWithWriteLock(() => {
-        order.push("commit");
-        return Promise.resolve();
-      });
-      order.push("install-done");
-    },
-  });
-  await flush();
-  expect(order).toEqual(["delete", "download"]);
-
-  const renameId = queue.start({ kind: "rename", run: hold("rename") });
-  await flush();
-  expect(queue.operation(renameId)?.state).toBe("queued");
-
-  releases.get(deleteId)!();
-  await flush(10);
-  expect(order).toEqual(["delete", "download", "commit", "install-done", "rename"]);
-  expect(queue.operation(deleteId)?.state).toBe("succeeded");
-  expect(queue.operation(installId)?.state).toBe("succeeded");
-
-  releases.get(renameId)!();
-  await flush();
-  expect(queue.operation(renameId)?.state).toBe("succeeded");
-});
-
-test("a transfer task cancelled while waiting for the write lock never commits", async () => {
+test("a network task cancelled while waiting for the write lock releases the queue without committing", async () => {
   let releaseDelete!: () => void;
   const queue = createOperationQueue({ cancelTask: () => {} });
   const deleteId = queue.start({
     kind: "delete",
+    locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey("one")] },
     run: () =>
       new Promise<void>((resolve) => {
         releaseDelete = resolve;
@@ -420,20 +442,27 @@ test("a transfer task cancelled while waiting for the write lock never commits",
   await flush();
 
   queue.cancel(installId);
+  await flush(20);
+  expect(queue.operation(installId)).toBeNull();
+  const next = queue.start({ kind: "check_updates", run: async () => "checked" });
+  await flush(20);
+  expect(queue.operation(next)).toBeNull();
+  expect(queue.operation(deleteId)?.state).toBe("running");
   releaseDelete();
   await flush(10);
 
   expect(committed).toBe(false);
-  expect(queue.operation(deleteId)?.state).toBe("succeeded");
-  expect(queue.operation(installId)?.state).toBe("cancelled");
+  expect(queue.operation(deleteId)).toBeNull();
+  expect(queue.operation(installId)).toBeNull();
 });
 
-test("direct write-lock work waits for a running maintenance operation", async () => {
+test("direct library writes wait for a running deletion", async () => {
   let releaseDelete!: () => void;
   const order: string[] = [];
   const queue = createOperationQueue({ cancelTask: () => {} });
   const deleteId = queue.start({
     kind: "delete",
+    locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey("one")] },
     run: () => {
       order.push("delete-start");
       return new Promise<void>((resolve) => {
@@ -456,7 +485,7 @@ test("direct write-lock work waits for a running maintenance operation", async (
   await writer;
   await flush();
   expect(order).toEqual(["delete-start", "delete-done", "agent-write"]);
-  expect(queue.operation(deleteId)?.state).toBe("succeeded");
+  expect(queue.operation(deleteId)).toBeNull();
 });
 
 test("queue ignores NOT_FOUND on cancel and reports other cancel failures", async () => {
@@ -474,6 +503,7 @@ test("queue ignores NOT_FOUND on cancel and reports other cancel failures", asyn
 
   const id = queue.start({
     kind: "rename",
+    locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey("one")] },
     run: () => new Promise<void>(() => {}),
   });
   await flush();
@@ -511,7 +541,7 @@ test("queued cancellation never runs or registers a native task", async () => {
     },
   });
   const secondId = queue.start({
-    kind: "import_local",
+    kind: "import_url",
     run: (context) => {
       ran.push(context.id);
       return Promise.resolve();
@@ -520,7 +550,7 @@ test("queued cancellation never runs or registers a native task", async () => {
   await flush();
 
   queue.cancel(secondId);
-  expect(queue.operation(secondId)?.state).toBe("cancelled");
+  expect(queue.operation(secondId)).toBeNull();
   expect(requested).toEqual([]);
   expect(registered).toEqual([firstId]);
 
@@ -562,11 +592,11 @@ test("cancelling while the native task registers settles without running", async
   releaseRegister();
   await flush();
   expect(ran).toBe(false);
-  expect(queue.operation(id)?.state).toBe("cancelled");
+  expect(queue.operation(id)).toBeNull();
   expect(unregistered).toEqual([id]);
 });
 
-test("background tasks stay outside the operation list and yield to user operations", async () => {
+test("background tasks stay outside the operation list and yield to network operations", async () => {
   const pending = deferred<string>();
   const requested: string[] = [];
   const registered: string[] = [];
@@ -588,7 +618,6 @@ test("background tasks stay outside the operation list and yield to user operati
   await flush();
 
   expect(queue.operations()).toEqual({});
-  expect(queue.activeOperation()).toBeNull();
   expect(registered.length).toBe(1);
   const backgroundId = registered[0];
   expect(context!.id).toBe(backgroundId);
@@ -603,7 +632,6 @@ test("background tasks stay outside the operation list and yield to user operati
         releaseUser = resolve;
       }),
   });
-  expect(queue.activeOperation()?.id).toBe(userId);
   expect(requested).toContain(backgroundId);
   expect(context!.isCancelRequested()).toBe(true);
 
@@ -658,7 +686,7 @@ test("background tasks cancelled while registering never run and still unregiste
   expect(unregistered).toEqual([cancelAttempts[0]]);
 });
 
-test("background tasks requested during a user operation settle cancelled without registering", async () => {
+test("background tasks requested during a network operation settle cancelled without registering", async () => {
   const registered: string[] = [];
   const queue = createOperationQueue({
     cancelTask: () => {},
@@ -668,7 +696,7 @@ test("background tasks requested during a user operation settle cancelled withou
   });
   let releaseUser!: () => void;
   queue.start({
-    kind: "delete",
+    kind: "install",
     run: () =>
       new Promise<void>((resolve) => {
         releaseUser = resolve;
@@ -690,7 +718,7 @@ test("background tasks requested during a user operation settle cancelled withou
   await flush();
 });
 
-test("concurrent lane runs symlinks while a slow copy holds another entry on the same target", async () => {
+test("deployments of different entries run concurrently during a slow copy on the same target", async () => {
   const queue = createOperationQueue({ cancelTask: () => {} });
   const root = "/agents/claude/skills";
   const copyGate = deferred<void>();
@@ -717,7 +745,7 @@ test("concurrent lane runs symlinks while a slow copy holds another entry on the
   });
   await flush();
   expect(order).toEqual(["copy-start", "link"]);
-  expect(queue.operation(linkId)?.state).toBe("succeeded");
+  expect(queue.operation(linkId)).toBeNull();
   expect(queue.operation(copyId)?.state).toBe("running");
 
   // The same Skill's source folder is shared across different targets too.
@@ -729,15 +757,15 @@ test("concurrent lane runs symlinks while a slow copy holds another entry on the
     },
   });
   await flush();
-  expect(queue.operation(otherTargetId)?.state).toBe("succeeded");
+  expect(queue.operation(otherTargetId)).toBeNull();
 
   copyGate.resolve();
   await flush();
   expect(order).toEqual(["copy-start", "link", "other-target-link", "copy-end"]);
-  expect(queue.operation(copyId)?.state).toBe("succeeded");
+  expect(queue.operation(copyId)).toBeNull();
 });
 
-test("concurrent lane serializes the same deployed entry and cancels queued work cleanly", async () => {
+test("deployments of the same entry serialize and queued work can be cancelled", async () => {
   const queue = createOperationQueue({ cancelTask: () => {} });
   const root = "/agents/claude/skills";
   const firstGate = deferred<void>();
@@ -761,7 +789,7 @@ test("concurrent lane serializes the same deployed entry and cancels queued work
 
   // Another entry queued behind the cancelled one can still proceed after first finishes.
   queue.cancel(secondId);
-  expect(queue.operation(secondId)?.state).toBe("cancelled");
+  expect(queue.operation(secondId)).toBeNull();
 
   let thirdRan = false;
   const thirdId = queue.start({
@@ -778,32 +806,5 @@ test("concurrent lane serializes the same deployed entry and cancels queued work
   await flush(40);
   expect(secondRan).toBe(false);
   expect(thirdRan).toBe(true);
-  expect(queue.operation(thirdId)?.state).toBe("succeeded");
-});
-
-test("concurrent lane runWithWriteLock executes without self-deadlocking under held run locks", async () => {
-  const queue = createOperationQueue({ cancelTask: () => {} });
-  let annotatedDone = false;
-  const concurrentId = queue.start({
-    kind: "deploy",
-    locks: {
-      ...deploymentLocks("/agents/claude/skills", "skill-a"),
-      exclusive: [LIBRARY_WRITE_KEY],
-    },
-    run: async (task) => {
-      await task.runWithWriteLock(async () => {
-        await Promise.resolve();
-      });
-      await task.runWithWriteLock(
-        async () => {
-          await Promise.resolve();
-        },
-        { exclusive: [LIBRARY_WRITE_KEY] },
-      );
-      annotatedDone = true;
-    },
-  });
-  await flush(20);
-  expect(annotatedDone).toBe(true);
-  expect(queue.operation(concurrentId)?.state).toBe("succeeded");
+  expect(queue.operation(thirdId)).toBeNull();
 });

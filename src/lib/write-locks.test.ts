@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { createKeyedLockManager, GLOBAL_LOCK_KEY } from "./write-locks";
+import { createKeyedLockManager } from "./write-locks";
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -101,33 +101,6 @@ test("multi-key acquisition waits for every key and lets disjoint keys proceed",
   const releaseBC = await bcPromise;
   expect(bcGranted).toBe(true);
   releaseBC();
-});
-
-test("global exclusive lock waits for all holders and blocks newcomers", async () => {
-  const manager = createKeyedLockManager();
-  const releaseShared = await manager.acquire({ shared: ["target"] });
-  let globalGranted = false;
-  const globalPromise = manager.acquire({ exclusive: [GLOBAL_LOCK_KEY] }).then((release) => {
-    globalGranted = true;
-    return release;
-  });
-  await flush();
-  expect(globalGranted).toBe(false);
-
-  let newcomerGranted = false;
-  const newcomerPromise = manager.acquire({ exclusive: ["unrelated"] }).then((release) => {
-    newcomerGranted = true;
-    return release;
-  });
-  await flush();
-  expect(newcomerGranted).toBe(false);
-
-  releaseShared();
-  const releaseGlobal = await globalPromise;
-  expect(newcomerGranted).toBe(false);
-  releaseGlobal();
-  const releaseNewcomer = await newcomerPromise;
-  releaseNewcomer();
 });
 
 test("reversed overlapping key orders never deadlock", async () => {

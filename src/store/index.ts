@@ -6,7 +6,7 @@ import { busyDeploymentAgents, loadDeploymentSummary } from "../lib/deploy";
 import { appError, conflictSkillId, describeError, logError, toAppError } from "../lib/errors";
 import { loadSkillDescriptions, loadSkills } from "../lib/library";
 import { installFromSource } from "../lib/install";
-import { sourceIdentityKeys } from "../lib/source";
+import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "../lib/source";
 import { homeDirectory } from "../lib/paths";
 import {
   createOperationQueue,
@@ -28,8 +28,9 @@ import type {
   DeploymentAgent,
   InstalledSkill,
   InstallResult,
+  InstallStatus,
   OperationLabel,
-  OperationSnapshot,
+  OperationTerminal,
   Preset,
   ReleaseFailure,
   Settings,
@@ -39,12 +40,6 @@ import type {
 import { createDownloads, type Downloads } from "./downloads";
 import { createToasts } from "./toasts";
 import { createUpdateCheckScheduler, type UpdateCheckScheduler } from "./update-check";
-
-/** One marketplace install the app has started and still tracks. */
-export interface InstallTracker {
-  operationId: string;
-  sourceKeys: string[];
-}
 
 export type TextFn = (key: MessageKey, params?: MessageParams) => string;
 
@@ -74,9 +69,6 @@ export interface AppStore {
   /** 排队或运行中的部署写任务涉及的全部 Agent。 */
   readonly agentDeploymentPending: () => ReadonlySet<string>;
   readonly updatingSkillIds: () => ReadonlySet<string>;
-  /** The operation shown as active: a running one first (transfer before maintenance, then the earliest started), otherwise the earliest queued one. */
-  readonly activeOperation: Signal<OperationSnapshot | null>;
-  readonly installs: Signal<InstallTracker[]>;
   readonly toasts: Signal<ToastMessage[]>;
   readonly downloads: Downloads;
   /** A message in the language of the settings; reactive. */
@@ -105,12 +97,11 @@ export interface AppStore {
   deleteAgent(key: string): Promise<void>;
   selectAgent(key: string): void;
   saveSettings(patch: SettingsPatch): Promise<Settings>;
-  /** The latest snapshot of an operation the app has seen. */
-  operation(id: string): OperationSnapshot | null;
+  installStatus(source: SkillSource): InstallStatus;
   /** Queues an operation and returns its id. */
   startOperation<T>(input: StartOperationInput<T>): string;
   startInstall(source: SkillSource, label: OperationLabel): void;
-  /** 重新启动失败的任务并隐藏原来的失败行；不支持重试时不做任何事。 */
+  /** 释放市场安装失败项，再按其来源重试。 */
   retryOperation(id: string): void;
   cancelOperation(id: string): void;
   notify(tone: ToastTone, message: string): void;
@@ -137,9 +128,7 @@ export function createAppStore(): AppStore {
   const presetsCollapsed = signal(false);
   const selectedAgentKey = signal<string | null>(null);
   const agentVisibilityPending = signal<ReadonlySet<string>>(new Set());
-  const installs = signal<InstallTracker[]>([]);
   const toasts = createToasts();
-  const installRetries = new Map<string, () => void>();
   let downloads: Downloads;
   let autoUpdates: UpdateCheckScheduler | null = null;
   const queue = createOperationQueue({
@@ -157,7 +146,7 @@ export function createAppStore(): AppStore {
     },
     onProgress: (snapshot) => downloads.sample(snapshot),
     onTerminal: (snapshot) => {
-      if (snapshot.state === "failed" && snapshot.error !== null) {
+      if (snapshot.state === "failed") {
         const name = snapshot.label?.name;
         logError(
           snapshot.error,
@@ -165,16 +154,23 @@ export function createAppStore(): AppStore {
         );
       }
       downloads.forget(snapshot.id);
-      settleInstall(snapshot);
-      if (snapshot.state !== "failed") {
-        installRetries.delete(snapshot.id);
-      }
     },
     onCancelFailed: (error) => notifyFailure(error),
-    onActiveChange: (active) => autoUpdates?.queueBusyChanged(active !== null),
+    onNetworkBusyChange: (busy) => autoUpdates?.queueBusyChanged(busy),
   });
-  downloads = createDownloads(() => queue.operations());
+  downloads = createDownloads(queue.operations, queue.dismissFailed);
   const pendingOperations = computed(() => activeQueueOperations(downloads.queue()));
+  const installedSources = computed(() => installedSourceIndex(skills()));
+  const pendingInstalls = computed(() => {
+    const states = new Map<string, "queued" | "installing">();
+    for (const operation of pendingOperations()) {
+      if (operation.installSource === undefined) continue;
+      for (const key of sourceIdentityKeys(operation.installSource)) {
+        states.set(key, operation.state === "running" ? "installing" : "queued");
+      }
+    }
+    return states;
+  });
   const updatingSkillIds = computed(() => busyUpdatingSkills(pendingOperations()));
   const agentDeploymentPending = computed(() => busyDeploymentAgents(
     pendingOperations(), deployments(), updatingSkillIds(),
@@ -533,8 +529,12 @@ export function createAppStore(): AppStore {
     return await request;
   }
 
-  function operation(id: string): OperationSnapshot | null {
-    return queue.operation(id);
+  function installStatus(source: SkillSource): InstallStatus {
+    for (const key of sourceIdentityKeys(source)) {
+      const pending = pendingInstalls().get(key);
+      if (pending !== undefined) return pending;
+    }
+    return findInstalledSource(installedSources(), source) === null ? "available" : "installed";
   }
 
   function startOperation<T>(input: StartOperationInput<T>): string {
@@ -542,32 +542,20 @@ export function createAppStore(): AppStore {
   }
 
   function retryOperation(id: string): void {
-    const retry = installRetries.get(id);
-    if (retry === undefined) {
-      return;
+    const snapshot = queue.operation(id);
+    if (snapshot?.state === "failed" && snapshot.installSource !== undefined && snapshot.label !== undefined) {
+      startInstall(snapshot.installSource, snapshot.label);
     }
-    installRetries.delete(id);
-    downloads.dismiss(id);
-    retry();
   }
 
   /** Reports an install that reached a terminal state and stops tracking it. */
-  function settleInstall(snapshot: OperationSnapshot): void {
-    const tracker = installs().find((item) => item.operationId === snapshot.id);
-    if (tracker === undefined) {
-      return;
-    }
-    installs.set(installs().filter((item) => item.operationId !== snapshot.id));
+  function settleInstall(snapshot: OperationTerminal<InstallResult>): void {
     if (snapshot.state === "cancelled") {
       toasts.push("info", text("common.cancelled"));
       return;
     }
     if (snapshot.state === "failed") {
-      if (snapshot.error === null) {
-        toasts.push("error", text("install.failed"));
-        return;
-      }
-      const error = toAppError(snapshot.error);
+      const error = snapshot.error;
       const conflictId = conflictSkillId(error);
       if (conflictId === null) {
         notifyFailure(error);
@@ -580,18 +568,13 @@ export function createAppStore(): AppStore {
       );
       return;
     }
-    if (snapshot.state !== "succeeded") {
-      return;
-    }
-    const result = snapshot.result as InstallResult | null;
-    const name = result?.displayName ?? "";
-    if (result !== null) {
-      skills.set([...skills().filter((skill) => skill.id !== result.id), result]);
-    }
+    const result = snapshot.result;
+    const name = result.displayName;
+    skills.set([...skills().filter((skill) => skill.id !== result.id), result]);
     void refreshSkills();
     void refreshDescriptions();
     toasts.push("success", text("install.succeeded", { name }));
-    if (result?.unmanaged_copy) {
+    if (result.unmanaged_copy) {
       toasts.push(
         "info",
         text("install.unmanagedCopy", {
@@ -603,16 +586,20 @@ export function createAppStore(): AppStore {
   }
 
   function startInstall(source: SkillSource, label: OperationLabel): void {
-    const operationId = queue.start({
+    const keys = sourceIdentityKeys(source);
+    for (const operation of Object.values(queue.operations())) {
+      if (operation.state !== "failed" || operation.installSource === undefined ||
+        !sourceIdentityKeys(operation.installSource).some((key) => keys.includes(key))) continue;
+      downloads.dismiss(operation.id);
+    }
+    if (installStatus(source) !== "available") return;
+    queue.start({
       kind: "install",
+      installSource: source,
       label,
       run: (task) => installFromSource(source, task),
+      onTerminal: settleInstall,
     });
-    installRetries.set(operationId, () => startInstall(source, label));
-    installs.set([
-      ...installs(),
-      { operationId, sourceKeys: sourceIdentityKeys(source) },
-    ]);
   }
 
   function cancelOperation(id: string): void {
@@ -636,8 +623,6 @@ export function createAppStore(): AppStore {
     agentVisibilityPending,
     agentDeploymentPending,
     updatingSkillIds,
-    activeOperation: queue.activeOperation,
-    installs,
     toasts: toasts.list,
     downloads,
     text,
@@ -661,7 +646,7 @@ export function createAppStore(): AppStore {
     deleteAgent,
     selectAgent,
     saveSettings,
-    operation,
+    installStatus,
     startOperation,
     startInstall,
     retryOperation,

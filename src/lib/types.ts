@@ -83,6 +83,7 @@ export type {
 } from "skills-manager-nsh-native";
 
 export type LeaderboardKind = "all_time" | "trending" | "hot";
+export type InstallStatus = "available" | "queued" | "installing" | "installed";
 
 export type OperationState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 export type OperationKind =
@@ -109,6 +110,8 @@ export interface OperationSnapshot {
   state: OperationState;
   cancel_requested: boolean;
   label?: OperationLabel;
+  /** 市场安装的原始来源，供在途身份匹配与失败重试使用。 */
+  readonly installSource?: SkillSource;
   /** 任务可能写入的部署目录所包含的 Agent，覆盖排队到终态。 */
   readonly deploymentAgentKeys?: readonly string[];
   /** 本任务会替换库文件的 Skill，排队到终态期间限制冲突操作。 */
@@ -120,14 +123,24 @@ export interface OperationSnapshot {
   updated_at: number;
 }
 
-/** The names of the operation queue's two serial queues. */
-export type OperationQueueName = "transfer" | "maintenance";
+export type OperationOutcome<T = unknown> =
+  | { state: "succeeded"; result: T; error: null }
+  | { state: "failed"; result: null; error: AppError }
+  | { state: "cancelled"; result: null; error: AppError };
 
-/** The identity, cancellation, event and write-lock access of one running operation. */
-export interface OperationContext {
+/** 成功结果由 run 推导；执行失败和取消均保留结构化错误。 */
+export type OperationTerminal<T = unknown> =
+  Omit<OperationSnapshot, "state" | "result" | "error"> & OperationOutcome<T>;
+
+/** 任务身份、取消状态和事件入口。 */
+export interface OperationTaskContext {
   id: string;
   onEvent: (event: OperationEvent) => void;
   isCancelRequested(): boolean;
+}
+
+/** 由任务自行划分提交区间时使用的上下文。 */
+export interface OperationContext extends OperationTaskContext {
   /** Runs a section while holding the requested write locks (defaults to the library write lock). */
   runWithWriteLock<T>(section: () => Promise<T>, locks?: WriteLockSet): Promise<T>;
 }

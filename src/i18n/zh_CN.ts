@@ -56,7 +56,6 @@ export const zhCN = {
 
   "install.succeeded": "已安装 {name}",
   "install.unmanagedCopy": "同名副本「{copy}」已保留，安装为「{installed}」",
-  "install.failed": "安装失败",
   "install.conflict": "该来源已安装为「{name}」，可在技能库更新",
 
   "import.action": "导入（{count}）",
@@ -120,10 +119,11 @@ export const zhCN = {
   "library.notice.checkNone": "全部已是最新",
   "library.notice.checkDoneFailed": "{count} 个有更新，{failed} 个检查失败",
   "library.notice.checkFailed": "{failed} 个检查失败",
+  "library.notice.checkCancelled": "已检查 {checked} 个，{count} 个有更新，{failed} 个失败 · 已取消",
   "library.notice.checkOneUpToDate": "{name} 已是最新",
   "library.notice.checkOneAvailable": "{name} 有更新",
   "library.notice.deleteDone": "已删除 {count} 个",
-  "library.notice.deleteCleanupWarning": "已删除，但部分残留文件未能清理：{detail}",
+  "library.notice.deleteCleanupWarning": "部分残留文件未能清理：{detail}",
   "library.notice.deletePartial": "已删除 {count} 个，{failed} 个失败",
   "library.notice.renamed": "已重命名为 {name}",
   "library.notice.updated": "已更新 {name}",
@@ -170,6 +170,7 @@ export const zhCN = {
   "agents.local": "本地",
   "agents.cleanup.action": "清理失效链接",
   "agents.cleanup.done": "已清理失效链接",
+  "agents.cleanup.backupFailed": "已清理失效链接，旧备份未清理：{path}",
   "agents.cleanup.changed": "链接已恢复或目录项已变化，已保留",
   "agents.cleanup.rootChanged": "Agent 目录已变化，请刷新后重试",
   "agents.badge.skillsSh": "skills.sh",

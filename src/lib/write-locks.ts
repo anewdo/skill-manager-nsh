@@ -12,9 +12,6 @@ export interface WriteLockSet {
   shared?: readonly string[];
 }
 
-/** Coarse lock held only by unannotated/legacy write sections, never by deployments. */
-export const GLOBAL_LOCK_KEY = "*";
-
 /** Mutual exclusion among library root namespace commits (install/import/rename/delete). */
 export const LIBRARY_WRITE_KEY = "library:write";
 
@@ -83,15 +80,12 @@ export function presetMembershipLocks(
 }
 
 export interface KeyedLockManager {
-  acquire(locks: WriteLockSet): Promise<() => void>;
+  acquire(locks: WriteLockSet, signal?: AbortSignal): Promise<() => void>;
 }
 
 interface NormalizedRequest {
-  global: boolean;
-  exclusive: string[];
-  exclusiveSet: Set<string>;
-  shared: string[];
-  sharedSet: Set<string>;
+  exclusive: Set<string>;
+  shared: Set<string>;
 }
 
 interface Waiter {
@@ -100,43 +94,27 @@ interface Waiter {
 }
 
 function normalize(locks: WriteLockSet): NormalizedRequest {
-  const rawExclusive = [...new Set(locks.exclusive ?? [])];
-  if (rawExclusive.includes(GLOBAL_LOCK_KEY)) {
-    return {
-      global: true,
-      exclusive: [GLOBAL_LOCK_KEY],
-      exclusiveSet: new Set([GLOBAL_LOCK_KEY]),
-      shared: [],
-      sharedSet: new Set(),
-    };
-  }
-  const exclusiveSet = new Set(rawExclusive);
-  const sharedSet = new Set((locks.shared ?? []).filter((key) => !exclusiveSet.has(key)));
+  const exclusive = new Set(locks.exclusive ?? []);
+  const shared = new Set((locks.shared ?? []).filter((key) => !exclusive.has(key)));
   return {
-    global: false,
-    exclusive: [...exclusiveSet].sort(),
-    exclusiveSet,
-    shared: [...sharedSet].sort(),
-    sharedSet,
+    exclusive,
+    shared,
   };
 }
 
 function isEmpty(request: NormalizedRequest): boolean {
-  return !request.global && request.exclusive.length === 0 && request.shared.length === 0;
+  return request.exclusive.size === 0 && request.shared.size === 0;
 }
 
 /** Whether two requests touch a key in a mode at least one of them holds exclusively. */
 function requestsConflict(left: NormalizedRequest, right: NormalizedRequest): boolean {
-  if (left.global || right.global) {
-    return true;
-  }
   for (const key of left.exclusive) {
-    if (right.exclusiveSet.has(key) || right.sharedSet.has(key)) {
+    if (right.exclusive.has(key) || right.shared.has(key)) {
       return true;
     }
   }
   for (const key of left.shared) {
-    if (right.exclusiveSet.has(key)) {
+    if (right.exclusive.has(key)) {
       return true;
     }
   }
@@ -154,7 +132,6 @@ function requestsConflict(left: NormalizedRequest, right: NormalizedRequest): bo
 export function createKeyedLockManager(): KeyedLockManager {
   const exclusiveHeld = new Set<string>();
   const sharedHeld = new Map<string, number>();
-  let sharedTotal = 0;
   const waiters: Waiter[] = [];
 
   function canGrant(request: NormalizedRequest, self?: Waiter): boolean {
@@ -162,12 +139,6 @@ export function createKeyedLockManager(): KeyedLockManager {
     // block an earlier one, or adjacent conflicting requests would deadlock.
     const selfIndex = self === undefined ? -1 : waiters.indexOf(self);
     const earlier = selfIndex >= 0 ? waiters.slice(0, selfIndex) : waiters;
-    if (request.global) {
-      return exclusiveHeld.size === 0 && sharedTotal === 0 && earlier.length === 0;
-    }
-    if (exclusiveHeld.has(GLOBAL_LOCK_KEY)) {
-      return false;
-    }
     for (const key of request.exclusive) {
       if (exclusiveHeld.has(key) || (sharedHeld.get(key) ?? 0) > 0) {
         return false;
@@ -199,7 +170,6 @@ export function createKeyedLockManager(): KeyedLockManager {
       }
       for (const key of request.shared) {
         const count = sharedHeld.get(key) ?? 0;
-        sharedTotal -= 1;
         if (count <= 1) {
           sharedHeld.delete(key);
         } else {
@@ -216,7 +186,6 @@ export function createKeyedLockManager(): KeyedLockManager {
     }
     for (const key of request.shared) {
       sharedHeld.set(key, (sharedHeld.get(key) ?? 0) + 1);
-      sharedTotal += 1;
     }
     return makeRelease(request);
   }
@@ -236,7 +205,8 @@ export function createKeyedLockManager(): KeyedLockManager {
     }
   }
 
-  async function acquire(locks: WriteLockSet): Promise<() => void> {
+  async function acquire(locks: WriteLockSet, signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) throw signal.reason;
     const request = normalize(locks);
     if (isEmpty(request)) {
       return () => {};
@@ -244,8 +214,21 @@ export function createKeyedLockManager(): KeyedLockManager {
     if (canGrant(request)) {
       return grant(request);
     }
-    return await new Promise<() => void>((resolve) => {
-      waiters.push({ request, resolve });
+    return await new Promise<() => void>((resolve, reject) => {
+      const waiter: Waiter = {
+        request,
+        resolve: (release) => {
+          signal?.removeEventListener("abort", cancel);
+          resolve(release);
+        },
+      };
+      function cancel(): void {
+        waiters.splice(waiters.indexOf(waiter), 1);
+        reject(signal!.reason);
+        drain();
+      }
+      waiters.push(waiter);
+      signal?.addEventListener("abort", cancel, { once: true });
     });
   }
 

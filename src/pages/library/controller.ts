@@ -11,7 +11,7 @@ import type {
   CheckUpdatesReport,
   DeleteReport,
   InstalledSkill,
-  OperationSnapshot,
+  OperationTerminal,
   SkillDetail,
   UpdateConflictPolicy,
   UpdateOutcome,
@@ -252,7 +252,7 @@ export function createLibraryController(store: AppStore) {
       kind: "rename",
       locks: { exclusive: [LIBRARY_WRITE_KEY, skillSourceLockKey(target.id)] },
       run: (task) => api.renameSkill(target.id, name, task.id, task.onEvent),
-      onTerminal: report,
+      onTerminal: reportRename,
     });
     closeRename();
   }
@@ -288,7 +288,7 @@ export function createLibraryController(store: AppStore) {
         ],
       },
       run: (task) => deleteSkills(items, task),
-      onTerminal: report,
+      onTerminal: reportDelete,
     });
   }
 
@@ -299,7 +299,7 @@ export function createLibraryController(store: AppStore) {
       kind: "apply_update",
       updatingSkillIds: [skill.id],
       run: (task) => applyUpdate(skill.id, policy, task),
-      onTerminal: report,
+      onTerminal: reportUpdate,
     });
   }
 
@@ -345,7 +345,7 @@ export function createLibraryController(store: AppStore) {
       run: (task) => checkUpdates(ids, task),
       onTerminal: (snapshot) => {
         checking.set(false);
-        report(snapshot);
+        reportCheck(snapshot);
       },
     });
   }
@@ -363,7 +363,7 @@ export function createLibraryController(store: AppStore) {
         remaining.delete(skill.id);
         checkingIds.set(remaining);
         const name = skillById(skills(), skill.id)?.displayName ?? skill.id;
-        report(snapshot, name);
+        reportCheck(snapshot, name);
       },
     });
   }
@@ -379,123 +379,106 @@ export function createLibraryController(store: AppStore) {
     return typeof id === "string" ? skillById(skills(), id) : null;
   }
 
-  function report(snapshot: OperationSnapshot, singleCheckName?: string): void {
+  function reportFailure(snapshot: OperationTerminal): void {
     if (snapshot.state === "cancelled") {
       store.notify("info", text("common.cancelled"));
+    } else if (snapshot.state === "failed") {
+      const target = locallyModifiedSkill(snapshot.error);
+      if (target === null) fail(snapshot.error);
+      else overwriteTarget.set(target);
+    }
+  }
+
+  function reportCheck(snapshot: OperationTerminal<CheckUpdatesReport>, singleCheckName?: string): void {
+    if (snapshot.state !== "succeeded") {
+      reportFailure(snapshot);
       return;
     }
-    if (snapshot.state === "failed") {
-      if (snapshot.error === null) {
-        store.notify("error", text("operation.failed"));
-        return;
-      }
-      const error = toAppError(snapshot.error);
-      const target = locallyModifiedSkill(error);
-      if (target === null) {
-        fail(error);
-        return;
-      }
-      overwriteTarget.set(target);
+    const result = snapshot.result;
+    const failed = result.failed.length;
+    const available = result.checked.filter((item) => item.update_state === "available").length;
+    if (result.cancelled) {
+      store.notify(failed > 0 ? "warning" : "info", text("library.notice.checkCancelled", {
+        checked: result.checked.length, count: available, failed,
+      }));
       return;
     }
-    switch (snapshot.kind) {
-      case "check_updates": {
-        const result = snapshot.result as CheckUpdatesReport | null;
-        if (singleCheckName !== undefined) {
-          const failure = result?.failed[0];
-          if (failure !== undefined) {
-            store.notify("warning", store.errorText(failure.error));
-            return;
-          }
-          const available = (result?.checked ?? []).some(
-            (item) => item.update_state === "available",
-          );
-          store.notify(
-            available ? "info" : "success",
-            text(
-              available ? "library.notice.checkOneAvailable" : "library.notice.checkOneUpToDate",
-              { name: singleCheckName },
-            ),
-          );
-          return;
-        }
-        const failed = result?.failed.length ?? 0;
-        const available = (result?.checked ?? []).filter(
-          (item) => item.update_state === "available",
-        ).length;
-        if (failed === 0) {
-          store.notify(
-            "success",
-            available === 0
-              ? text("library.notice.checkNone")
-              : text("library.notice.checkDone", { count: available }),
-          );
-          return;
-        }
-        store.notify(
-          "warning",
-          available === 0
-            ? text("library.notice.checkFailed", { failed })
-            : text("library.notice.checkDoneFailed", { count: available, failed }),
-        );
+    if (singleCheckName !== undefined) {
+      if (failed > 0) {
+        store.notify("warning", store.errorText(result.failed[0].error));
         return;
       }
-      case "delete": {
-        const result = snapshot.result as DeleteReport | null;
-        const deleted = result?.deleted.length ?? 0;
-        const failures = result?.failed ?? [];
-        if (failures.some((failure) => failure.error.code === "LOCAL_MODIFIED")) {
-          void store.refreshSkills();
-        }
-        clearSelection();
-        selecting.set(false);
-        if (failures.length === 0) {
-          const cleanupDetails = (result?.deleted ?? [])
-            .map((item) => item.cleanupWarning)
-            .filter((warning): warning is string => warning != null && warning.length > 0);
-          if (cleanupDetails.length > 0) {
-            store.notify(
-              "warning",
-              text("library.notice.deleteCleanupWarning", { detail: cleanupDetails.join("; ") }),
-            );
-            return;
-          }
-          store.notify("success", text("library.notice.deleteDone", { count: deleted }));
-          return;
-        }
-        if (deleted === 0 && failures.length === 1) {
-          fail(failures[0].error);
-          return;
-        }
-        store.notify(
-          "warning",
-          text("library.notice.deletePartial", { count: deleted, failed: failures.length }),
-        );
-        return;
-      }
-      case "rename": {
-        const result = snapshot.result as InstalledSkill | null;
-        store.notify("success", text("library.notice.renamed", { name: result?.displayName ?? "" }));
-        return;
-      }
-      case "apply_update": {
-        const result = snapshot.result as UpdateOutcome | null;
-        const copyFailures = result?.copyFailures ?? [];
-        if (copyFailures.length > 0) {
-          store.notify(
-            "warning",
-            text("library.notice.updatedCopiesFailed", {
-              paths: copyFailures.map((failure) => failure.path).join(", "),
-            }),
-          );
-          return;
-        }
-        store.notify("success", text("library.notice.updated", { name: result?.skill.displayName ?? "" }));
-        return;
-      }
-      default:
-        return;
+      store.notify(
+        available > 0 ? "info" : "success",
+        text(available > 0 ? "library.notice.checkOneAvailable" : "library.notice.checkOneUpToDate",
+          { name: singleCheckName }),
+      );
+      return;
     }
+    if (failed === 0) {
+      store.notify("success", available === 0
+        ? text("library.notice.checkNone")
+        : text("library.notice.checkDone", { count: available }));
+      return;
+    }
+    store.notify("warning", available === 0
+      ? text("library.notice.checkFailed", { failed })
+      : text("library.notice.checkDoneFailed", { count: available, failed }));
+  }
+
+  function reportDelete(snapshot: OperationTerminal<DeleteReport>): void {
+    if (snapshot.state !== "succeeded") {
+      reportFailure(snapshot);
+      return;
+    }
+    const result = snapshot.result;
+    const deleted = result.deleted.length;
+    const failures = result.failed;
+    if (failures.some((failure) => failure.error.code === "LOCAL_MODIFIED")) {
+      void store.refreshSkills();
+    }
+    clearSelection();
+    selecting.set(false);
+    if (!result.cancelled && deleted === 0 && failures.length === 1) {
+      fail(failures[0].error);
+      return;
+    }
+    const summary = failures.length === 0
+      ? text("library.notice.deleteDone", { count: deleted })
+      : text("library.notice.deletePartial", { count: deleted, failed: failures.length });
+    store.notify(
+      failures.length > 0 ? "warning" : result.cancelled ? "info" : "success",
+      result.cancelled ? `${summary} · ${text("common.cancelled")}` : summary,
+    );
+    const cleanupDetails = result.deleted
+      .map((item) => item.cleanupWarning)
+      .filter((warning): warning is string => warning != null && warning.length > 0);
+    if (cleanupDetails.length > 0) {
+      store.notify("warning", text("library.notice.deleteCleanupWarning", { detail: cleanupDetails.join("; ") }));
+    }
+  }
+
+  function reportRename(snapshot: OperationTerminal<InstalledSkill>): void {
+    if (snapshot.state !== "succeeded") {
+      reportFailure(snapshot);
+      return;
+    }
+    store.notify("success", text("library.notice.renamed", { name: snapshot.result.displayName }));
+  }
+
+  function reportUpdate(snapshot: OperationTerminal<UpdateOutcome>): void {
+    if (snapshot.state !== "succeeded") {
+      reportFailure(snapshot);
+      return;
+    }
+    const result = snapshot.result;
+    if (result.copyFailures.length > 0) {
+      store.notify("warning", text("library.notice.updatedCopiesFailed", {
+        paths: result.copyFailures.map((failure) => failure.path).join(", "),
+      }));
+      return;
+    }
+    store.notify("success", text("library.notice.updated", { name: result.skill.displayName }));
   }
 
   return {
