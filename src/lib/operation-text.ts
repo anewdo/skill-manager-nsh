@@ -1,6 +1,7 @@
 import type { MessageKey, Translate } from "../i18n";
 import { describeError } from "./errors";
 import { formatBytes, formatCount, progressPercent } from "./format";
+import { parseGitProgress } from "./git-progress";
 import type { OperationKind, OperationSnapshot } from "./types";
 
 const kindKeys: Record<Exclude<OperationKind, "install">, MessageKey> = {
@@ -37,6 +38,7 @@ const gitStepKeys: Record<string, MessageKey> = {
   "selecting skill": "operation.git.selecting",
   "preparing files": "operation.git.preparing",
   "reading skill metadata": "operation.git.reading",
+  "validating skill files": "operation.git.validating",
   "comparing skill trees": "operation.git.comparing",
   "verifying file contents": "operation.git.verifying",
 };
@@ -68,19 +70,21 @@ function gitStepText(t: Translate, detail: string): string | null {
   if (key !== undefined) {
     return t(key);
   }
-  const transfer = /^(Receiving objects|Writing files|Resolving deltas) \((\d+)\/(\d+)\)$/.exec(
-    detail,
-  );
+  const transfer = parseGitProgress(detail);
   if (transfer === null) {
     return null;
   }
   const transferKey: MessageKey =
-    transfer[1] === "Receiving objects"
+    transfer.step === "Receiving objects"
       ? "operation.git.receiving"
-      : transfer[1] === "Writing files"
+      : transfer.step === "Writing files"
         ? "operation.git.writing"
         : "operation.git.resolving";
-  return t(transferKey, { current: transfer[2], total: transfer[3] });
+  const label = transfer.total === "1"
+    ? t(transfer.step === "Receiving objects" ? "operation.git.receiving_objects"
+      : transfer.step === "Writing files" ? "operation.git.writing_files" : "operation.git.resolving_deltas")
+    : t(transferKey, { current: transfer.current, total: transfer.total });
+  return transfer.prefix === undefined ? label : `${transfer.prefix} · ${label}`;
 }
 
 /** The step the backend reported in English, in the user's language when it is a known one. */
@@ -129,9 +133,10 @@ export function operationDetail(
   }
   const parts = [phaseLabel(t, progress.phase)];
   if (progress.phase === "downloading") {
-    if (progress.detail != null) {
+    if (progress.detail != null && !(progress.bytes != null && progress.bytes > 0 &&
+      parseGitProgress(progress.detail) !== null)) {
       parts.push(stepLabel(t, progress.detail));
-    } else {
+    } else if (progress.detail == null) {
       const percent = progressPercent(progress);
       if (percent !== undefined) {
         parts.push(`${Math.round(percent)}%`);
@@ -139,6 +144,8 @@ export function operationDetail(
     }
     if (progress.bytes != null && progress.bytesTotal != null) {
       parts.push(`${formatBytes(progress.bytes)} / ${formatBytes(progress.bytesTotal)}`);
+    } else if (progress.bytes != null && progress.bytes > 0) {
+      parts.push(t("operation.download.received", { bytes: formatBytes(progress.bytes) }));
     }
     if (speed !== undefined && speed > 0) {
       parts.push(`${formatBytes(speed)}/s`);

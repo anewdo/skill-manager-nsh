@@ -41,7 +41,7 @@ export function createMarketplaceController(store: AppStore) {
   const previewResource = resource(previewRequest, async (entry, { signal: cancellation }): Promise<SkillPreview | null> => {
     try {
       const result = await loadSkillPreview(entry.lineage, {
-        skills: store.skills(), dataDir: appDataDirectory(),
+        skills: store.skills(), dataDir: appDataDirectory(), signal: cancellation,
       });
       if (!cancellation.aborted) {
         const resolved = { ...entry, lineage: {

@@ -49,8 +49,6 @@ import type {
 
 const MAX_ENTRIES = 32768;
 const MAX_CANDIDATES = 256;
-const BACKUP_PREFIX = ".skills-manager-backup-";
-const STAGING_PREFIX = ".skills-manager-staging-";
 
 type AgentScanTarget = Pick<ResolvedAgentView, "key" | "display_name" | "skills_path">;
 
@@ -265,7 +263,9 @@ export function createLocalImportSession(): LocalImportSession {
         root,
         "agent",
         root,
-        appError("INVALID_INPUT", `source contains more than ${MAX_ENTRIES} entries`),
+        appError("INVALID_INPUT", `source contains more than ${MAX_ENTRIES} entries`, {
+          details: { reason: "too_many_source_entries", limit: MAX_ENTRIES },
+        }),
       );
     }
     const deployments = await StoreNative.deploymentsForRoot(root);
@@ -273,11 +273,7 @@ export function createLocalImportSession(): LocalImportSession {
     const home = homeDirectory();
     const candidates: LocalCandidateRecord[] = [];
     for (const entry of scan.entries) {
-      if (
-        entry.name.startsWith(BACKUP_PREFIX) ||
-        entry.name.startsWith(STAGING_PREFIX) ||
-        deployedKeys.has(nameKey(entry.name))
-      ) {
+      if (entry.name.startsWith(".") || deployedKeys.has(nameKey(entry.name))) {
         continue;
       }
       if (!entry.info.exists || entry.info.isLink || !entry.info.isDir) {

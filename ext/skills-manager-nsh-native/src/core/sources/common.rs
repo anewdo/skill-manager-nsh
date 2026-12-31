@@ -170,13 +170,17 @@ pub(crate) fn downloaded_source(
     source: SkillSource,
     downloaded: &DownloadedSkill,
 ) -> Result<SkillSource> {
+    resolved_source(source, &downloaded.relative_root)
+}
+
+pub(crate) fn resolved_source(source: SkillSource, relative_root: &str) -> Result<SkillSource> {
     if source.source_type != SourceType::GitHub {
         return Ok(source);
     }
-    let root = if downloaded.relative_root == "." {
+    let root = if relative_root == "." {
         ""
     } else {
-        &downloaded.relative_root
+        relative_root
     };
     if source.subpath.as_deref().is_some_and(|path| path != root) {
         return Err(AppError::invalid_input(
@@ -187,7 +191,10 @@ pub(crate) fn downloaded_source(
         return Ok(source);
     }
     let mut resolved = github::input::source(
-        source.repository.as_deref().unwrap(),
+        source
+            .repository
+            .as_deref()
+            .ok_or_else(|| AppError::invalid_input("GitHub source repository is required"))?,
         source.git_ref.as_deref(),
         root,
     )?;

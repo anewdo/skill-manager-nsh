@@ -1,4 +1,5 @@
 import type { MessageKey, Translate } from "../i18n";
+import { formatCount } from "./format";
 import type { AppError, ErrorCode } from "./types";
 
 const errorCodes: ErrorCode[] = [
@@ -104,6 +105,12 @@ export function describeError(error: AppError, t: Translate, context?: string): 
   const recoveryPath = libraryRecoveryPath(error);
   if (recoveryPath !== null) {
     return t("error.library_rollback_failed", { path: recoveryPath });
+  }
+  if (error.code === "INVALID_INPUT") {
+    const details = error.details as { reason?: string; limit?: number } | undefined;
+    if (details?.reason === "too_many_source_entries" && typeof details.limit === "number") {
+      return t("error.too_many_source_entries", { limit: formatCount(details.limit) });
+    }
   }
   if (
     error.code === "NOT_FOUND" &&

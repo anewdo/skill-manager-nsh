@@ -75,6 +75,20 @@ async function withLibrary(run: (fixture: {
   }
 }
 
+test("a leading dot keeps the rename dialog open without starting a task", async () => {
+  await withLibrary(async ({ store, controller: c }) => {
+    const one = store.skills()[0];
+    c.openRename(one);
+    c.editRename("  .hidden");
+    c.submitRename();
+    expect(c.renameTarget()?.id).toBe(one.id);
+    expect(c.renameError()).toBe(store.text("library.rename.leadingDot"));
+    expect(store.downloads.queue().length).toBe(0);
+    c.editRename("demo.v2");
+    expect(c.renameError()).toBeNull();
+  });
+});
+
 test("cancelling a running update restores deletion while other Skills remain editable", async () => {
   await withLibrary(async ({ store, controller: c, nextTerminal }) => {
     const started = deferred();

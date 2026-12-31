@@ -12,6 +12,13 @@ test("missing library records tell the user to delete before installing again", 
   expect(conflictSkillId(appError("CONFLICT", "already installed", { details: { skillId: "one" } }))).toBe("one");
 });
 
+test("source scan errors show the entry limit for the selected folder", () => {
+  const error = appError("INVALID_INPUT", "too many entries", {
+    details: { reason: "too_many_source_entries", limit: 262144 },
+  });
+  expect(describeError(error, translate("zh_cn")).includes("262,144")).toBe(true);
+});
+
 test("failed library rollback shows the original backup path", () => {
   const path = "C:/应用数据/recovery/replace-one";
   const error = appError("INTERNAL", "rollback failed", {

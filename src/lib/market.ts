@@ -84,25 +84,44 @@ export async function searchMarket(
 /** Loads a preview, preferring an installed copy and caching remote downloads briefly. */
 export async function loadSkillPreview(
   source: SkillSource,
-  context: { skills: InstalledSkill[]; dataDir: string },
+  context: { skills: InstalledSkill[]; dataDir: string; signal?: AbortSignal },
 ): Promise<SkillPreview> {
+  api.checkPreviewCancelled(context.signal);
   const key = sourceIdentityKeys(source)[0];
   const index = installedSourceIndex(context.skills);
   const cached = previewGet(key);
   const local = await localPreview(cached?.source ?? source, context.dataDir, index);
+  api.checkPreviewCancelled(context.signal);
   if (local !== null) {
     return local;
   }
   if (cached !== null) {
     return cached;
   }
-  const handle = await api.downloadTransientSource(source);
+  if (source.sourceType === "github") {
+    const document = await api.previewGithubSource(source, context.signal);
+    api.checkPreviewCancelled(context.signal);
+    const local = await localPreview(document.source, context.dataDir, index);
+    api.checkPreviewCancelled(context.signal);
+    if (local !== null) return local;
+    const preview: SkillPreview = {
+      source: document.source, relative_root: document.relativeRoot,
+      name: document.metadata.name, description: document.metadata.description,
+      skill_md: document.skillMd, revision: document.revision, digest: null,
+    };
+    previewInsert(key, preview);
+    return preview;
+  }
+  const handle = await api.downloadTransientSource(source, context.signal);
   try {
+    api.checkPreviewCancelled(context.signal);
     const local = await localPreview(handle.source!, context.dataDir, index);
+    api.checkPreviewCancelled(context.signal);
     if (local !== null) {
       return local;
     }
     const skillMd = await readSkillDocument(handle.root);
+    api.checkPreviewCancelled(context.signal);
     const manifest = parseSkillManifest(skillMd, join(handle.root, "SKILL.md"));
     const preview: SkillPreview = {
       source: { ...handle.source!, digest: handle.digest ?? undefined },

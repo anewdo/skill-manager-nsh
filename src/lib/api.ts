@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import { AgentsNative, FsNative, SourcesNative, StoreNative, TasksNative } from "skills-manager-nsh-native";
+import { appError } from "./errors";
 import type {
   AgentPatch, AgentUpdateResult, ContentSummary, ExtractedArchive,
   GitVerification,
@@ -17,16 +18,29 @@ export function extractZip(
 /** Downloads a remote Skill source outside any operation queue, for previews. */
 export function downloadTransientSource(
   source: SkillSource,
+  signal?: AbortSignal,
 ): Promise<StagedSkill> {
-  return withTemporaryTask("download", (id) => SourcesNative.download(source, id, () => {}));
+  return withTemporaryTask("download", (id) => SourcesNative.download(source, id, () => {}), signal);
 }
 
-async function withTemporaryTask<T>(prefix: string, run: (id: string) => Promise<T>): Promise<T> {
+export function previewGithubSource(source: SkillSource, signal?: AbortSignal) {
+  return withTemporaryTask("preview", (id) => SourcesNative.preview(source, id, () => {}), signal);
+}
+
+export function checkPreviewCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw appError("CANCELLED", "preview was cancelled");
+}
+
+async function withTemporaryTask<T>(prefix: string, run: (id: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  checkPreviewCancelled(signal);
   const taskId = `${prefix}-${randomUUID()}`;
   TasksNative.register(taskId);
+  const cancel = () => TasksNative.cancel(taskId);
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
     return await run(taskId);
   } finally {
+    signal?.removeEventListener("abort", cancel);
     TasksNative.unregister(taskId);
   }
 }

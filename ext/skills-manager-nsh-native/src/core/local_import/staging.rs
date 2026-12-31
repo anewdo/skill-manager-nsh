@@ -65,9 +65,14 @@ pub(crate) fn stage_skill(
             })?;
         }
         if count > MAX_ENTRIES {
-            return Err(AppError::invalid_input(format!(
-                "skill contains more than {MAX_ENTRIES} entries"
-            )));
+            return Err(AppError::new(
+                ErrorCode::InvalidSkill,
+                format!("skill contains more than {MAX_ENTRIES} entries"),
+            )
+            .with_details(serde_json::json!({
+                "reason": "too_many_files",
+                "limit": MAX_ENTRIES,
+            })));
         }
         let entry = entry.map_err(|error| AppError::new(ErrorCode::Io, error.to_string()))?;
         let metadata = fs::symlink_metadata(entry.path())?;
@@ -176,6 +181,8 @@ mod tests {
         let source = crate::core::test_support::TempDir::new();
         let staging = crate::core::test_support::TempDir::new();
         fs::create_dir_all(source.path().join("assets")).unwrap();
+        fs::create_dir(source.path().join(".config")).unwrap();
+        fs::write(source.path().join(".config/settings.json"), "{}").unwrap();
         fs::write(
             source.path().join("SKILL.md"),
             "---\nname: demo\ndescription: demo skill\n---\nbody\n",
@@ -196,6 +203,7 @@ mod tests {
 
         assert!(staged.source_baseline.is_some());
         assert!(staged.skill_root.join("assets/a299.svg").is_file());
+        assert!(staged.skill_root.join(".config/settings.json").is_file());
         assert!(source.path().join("assets/a299.svg").is_file());
         let reports = observer.reports.lock().unwrap();
         assert!(reports.len() >= 3);
@@ -204,6 +212,6 @@ mod tests {
                 .iter()
                 .all(|r| r.detail.as_deref() == Some("staging files"))
         );
-        assert!(reports.iter().any(|r| r.total == Some(303)));
+        assert!(reports.iter().any(|r| r.total == Some(305)));
     }
 }

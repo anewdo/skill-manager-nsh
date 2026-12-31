@@ -1,4 +1,5 @@
 import type { OperationProgress } from "./types";
+import { parseGitProgress } from "./git-progress";
 
 /** A whole number with thousands separators; negatives count as 0. */
 export function formatCount(value: number): string {
@@ -26,6 +27,13 @@ export function formatBytes(bytes: number | null): string {
 
 /** How far an operation is, from 0 to 100; `undefined` while its extent is unknown. */
 export function progressPercent(progress: OperationProgress | null): number | undefined {
+  const transfer = parseGitProgress(progress?.detail);
+  if (progress?.phase === "downloading" && (transfer?.step === "Receiving objects" ||
+    transfer === null && progress.bytes != null)) {
+    return progress.bytes != null && progress.bytesTotal != null && progress.bytesTotal > 0
+      ? Math.min(100, Math.max(0, progress.bytes / progress.bytesTotal * 100))
+      : undefined;
+  }
   if (!progress || progress.current == null || progress.total == null) {
     return undefined;
   }

@@ -242,6 +242,10 @@ export function createLibraryController(store: AppStore) {
       renameError.set(text("common.nameRequired"));
       return;
     }
+    if (name.startsWith(".")) {
+      renameError.set(text("library.rename.leadingDot"));
+      return;
+    }
     if (name === target.displayName) {
       closeRename();
       return;

@@ -56,8 +56,7 @@ pub(crate) fn root_key(relative_path: &str) -> String {
 
 fn validate_component(name: &str) -> Result<()> {
     let invalid = name.is_empty()
-        || name == "."
-        || name == ".."
+        || name.starts_with('.')
         || name != name.trim()
         || name.ends_with([' ', '.'])
         || name.encode_utf16().count() > 255
@@ -115,13 +114,14 @@ mod tests {
 
     #[test]
     fn manual_rename_accepts_unicode_but_rejects_unsafe_windows_names() {
-        for valid in ["技能-测试", "my skill (v2)", ".hidden", "name-1"] {
+        for valid in ["技能-测试", "my skill (v2)", "demo.v2", "name-1"] {
             assert!(validate_manual_name(valid).is_ok(), "rejected {valid}");
         }
         for invalid in [
             "",
             ".",
             "..",
+            ".hidden",
             "../escape",
             "a/b",
             "a\\b",

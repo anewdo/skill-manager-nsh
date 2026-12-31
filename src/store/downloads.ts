@@ -2,7 +2,7 @@ import { computed, signal, type Signal } from "nsh";
 import type { OperationSnapshot } from "../lib/types";
 
 /** How far back the displayed transfer rate looks. */
-const SPEED_WINDOW_MS = 1000;
+const SPEED_WINDOW_MS = 3000;
 const SPEED_TICK_MS = 500;
 
 export interface Downloads {
@@ -56,12 +56,14 @@ export function createDownloads(
   function sample(snapshot: OperationSnapshot): void {
     const bytes = snapshot.progress?.bytes;
     if (bytes == null) {
+      forget(snapshot.id);
       return;
     }
     const now = Date.now();
     const previous = samples.get(snapshot.id);
     if (previous !== undefined && previous.length > 0 && bytes < previous[previous.length - 1].bytes) {
       // A new transfer stage restarted byte counting; start a fresh window.
+      forget(snapshot.id);
       samples.set(snapshot.id, [{ at: now, bytes }]);
       return;
     }

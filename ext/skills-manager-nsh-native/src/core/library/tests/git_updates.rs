@@ -149,6 +149,109 @@ fn discovered_default_urls_share_lineage_and_keep_the_resolved_snapshot_referenc
 }
 
 #[test]
+fn url_discovery_stops_at_selected_skill_roots_and_keeps_nested_files() {
+    let remote = fixture();
+    write_skill(remote.path(), "bundle", "Bundle skill");
+    for index in 0..257 {
+        write_skill(
+            &remote.path().join(format!("nested/skill-{index}")),
+            &format!("skill-{index}"),
+            "Nested skill",
+        );
+    }
+    commit(remote.path());
+    let (_temp, repo, _store) = setup();
+    let context = test_context(false);
+    let network = NetworkSettings::default();
+    let url = reqwest::Url::from_file_path(remote.path())
+        .unwrap()
+        .to_string();
+
+    let parsed = input::parse("owner/repo").unwrap();
+    let (snapshot, candidates, _) =
+        RepositorySnapshot::discover(&repo.staging_dir(), &parsed, &url, &network, &context)
+            .unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].0, "");
+    assert_eq!(candidates[0].1.as_ref().unwrap().name, "bundle");
+    let staged =
+        download_into_staging(&snapshot, "", &repo.staging_dir(), &network.proxy, &context)
+            .unwrap();
+    assert!(staged.skill_root.join("nested/skill-0/SKILL.md").is_file());
+    assert!(staged.skill_root.join("skills/one/payload.txt").is_file());
+
+    for input_url in [
+        "owner/repo/tree/main/nested/skill-0",
+        "owner/repo/blob/main/nested/skill-0/SKILL.md",
+    ] {
+        let parsed = input::parse(input_url).unwrap();
+        let (_, candidates, _) =
+            RepositorySnapshot::discover(&repo.staging_dir(), &parsed, &url, &network, &context)
+                .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].0, "nested/skill-0");
+        assert_eq!(candidates[0].1.as_ref().unwrap().name, "skill-0");
+    }
+}
+
+#[test]
+fn url_discovery_keeps_invalid_boundaries_and_marketplace_can_resolve_descendants() {
+    let remote = fixture();
+    fs::write(
+        remote.path().join("skills/one/SKILL.md"),
+        "invalid manifest",
+    )
+    .unwrap();
+    write_skill(
+        &remote.path().join("skills/one/nested"),
+        "nested",
+        "Nested skill",
+    );
+    write_skill(
+        &remote.path().join("blocked/SKILL.md/inside"),
+        "blocked-nested",
+        "Nested in a manifest directory",
+    );
+    commit(remote.path());
+    let (_temp, repo, _store) = setup();
+    let context = test_context(false);
+    let network = NetworkSettings::default();
+    let url = reqwest::Url::from_file_path(remote.path())
+        .unwrap()
+        .to_string();
+    let parsed = input::parse("owner/repo").unwrap();
+    let (snapshot, candidates, _) =
+        RepositorySnapshot::discover(&repo.staging_dir(), &parsed, &url, &network, &context)
+            .unwrap();
+    assert_eq!(candidates.len(), 3);
+    assert_eq!(candidates[0].0, "blocked");
+    assert!(candidates[0].1.is_none());
+    assert_eq!(candidates[1].0, "skills/one");
+    assert!(candidates[1].1.is_none());
+    assert_eq!(candidates[2].0, "skills/two");
+    assert_eq!(candidates[2].1.as_ref().unwrap().name, "two");
+    assert_eq!(
+        crate::core::sources::github::repository::resolve_skill_root(
+            &snapshot.checkout,
+            "nested",
+            &network.proxy,
+            &context,
+        )
+        .unwrap(),
+        "skills/one/nested"
+    );
+
+    fs::write(remote.path().join("SKILL.md"), "invalid root manifest").unwrap();
+    commit(remote.path());
+    let (_, candidates, _) =
+        RepositorySnapshot::discover(&repo.staging_dir(), &parsed, &url, &network, &context)
+            .unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].0, "");
+    assert!(candidates[0].1.is_none());
+}
+
+#[test]
 fn snapshot_identity_and_content_track_the_skill_tree() {
     let remote = fixture();
     let (_temp, repo, _store) = setup();

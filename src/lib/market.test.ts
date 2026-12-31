@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
-import { SourcesNative } from "skills-manager-nsh-native";
-import { parseLeaderboardHtml, parseSearchResponse } from "./market";
+import { FsNative, SourcesNative, TasksNative } from "skills-manager-nsh-native";
+import { loadSkillPreview, parseLeaderboardHtml, parseSearchResponse } from "./market";
 
 test("parses leaderboard and search responses and rejects malformed payloads", () => {
   const html = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
@@ -57,6 +57,100 @@ test("parses leaderboard and search responses and rejects malformed payloads", (
   expect(() => parseSearchResponse(JSON.stringify([
     { source: "owner/repo/extra", skillId: "demo" },
   ]))).toThrow();
+});
+
+test("GitHub previews read only a document and cache the resolved nested source", async () => {
+  const original = { preview: SourcesNative.preview, download: SourcesNative.download };
+  let reads = 0;
+  const [source] = SourcesNative.marketplaceSources([{ source: "preview/cache", skillId: "demo" }]);
+  const resolved = { ...source, subpath: "skills/nested/demo", sourceKey: "github:preview/cache/skills/nested/demo" };
+  SourcesNative.preview = async () => {
+    reads += 1;
+    return { source: resolved, metadata: { name: "demo", description: "Preview" },
+      relativeRoot: "skills/nested/demo", revision: "rev",
+      skillMd: "---\nname: demo\ndescription: Preview\n---\n# Body\n" };
+  };
+  SourcesNative.download = async () => { throw new Error("unexpected full Skill download"); };
+  try {
+    const context = { skills: [], dataDir: "D:/isolated" };
+    const preview = await loadSkillPreview(source, context);
+    expect(preview.source).toEqual(resolved);
+    expect(preview.relative_root).toBe("skills/nested/demo");
+    expect(preview.name).toBe("demo");
+    expect(preview.skill_md.includes("# Body")).toBe(true);
+    expect(await loadSkillPreview(source, context)).toEqual(preview);
+    expect(reads).toBe(1);
+  } finally {
+    Object.assign(SourcesNative, original);
+  }
+});
+
+test("cancelled GitHub previews cannot populate the cache after a late native completion", async () => {
+  const original = { preview: SourcesNative.preview, cancel: TasksNative.cancel };
+  const [source] = SourcesNative.marketplaceSources([{ source: "preview/cancel", skillId: "demo" }]);
+  let finish!: () => void;
+  let started!: () => void;
+  let reads = 0;
+  const ready = new Promise<void>((resolve) => { started = resolve; });
+  TasksNative.cancel = () => {};
+  SourcesNative.preview = async () => {
+    reads += 1;
+    if (reads === 1) {
+      started();
+      await new Promise<void>((resolve) => { finish = resolve; });
+    }
+    return { source, metadata: { name: "demo", description: "Preview" }, relativeRoot: ".", revision: "rev",
+      skillMd: "---\nname: demo\ndescription: Preview\n---\nbody\n" };
+  };
+  try {
+    const abort = new AbortController();
+    const context = { skills: [], dataDir: "D:/isolated" };
+    const request = loadSkillPreview(source, { ...context, signal: abort.signal });
+    await ready;
+    abort.abort();
+    finish();
+    let failure: unknown;
+    try { await request; } catch (error) { failure = error; }
+    expect((failure as { code: string }).code).toBe("CANCELLED");
+    await loadSkillPreview(source, context);
+    expect(reads).toBe(2);
+  } finally {
+    SourcesNative.preview = original.preview;
+    TasksNative.cancel = original.cancel;
+  }
+});
+
+test("well-known previews dispose a download that completes after cancellation", async () => {
+  const original = { download: SourcesNative.download, read: FsNative.readLimitedTextFile,
+    cancel: TasksNative.cancel };
+  const [source] = SourcesNative.marketplaceSources([{ source: "preview-cancel.example", skillId: "demo" }]);
+  let finish!: () => void;
+  let started!: () => void;
+  let disposed = 0;
+  const ready = new Promise<void>((resolve) => { started = resolve; });
+  TasksNative.cancel = () => {};
+  SourcesNative.download = async () => {
+    started();
+    await new Promise<void>((resolve) => { finish = resolve; });
+    return { root: "D:/isolated/download", source, relativeRoot: ".", revision: null, digest: null,
+      dispose: () => { disposed += 1; }, [Symbol.dispose]: () => {} };
+  };
+  FsNative.readLimitedTextFile = async () => { throw new Error("unexpected cancelled document read"); };
+  try {
+    const abort = new AbortController();
+    const request = loadSkillPreview(source, { skills: [], dataDir: "D:/isolated", signal: abort.signal });
+    await ready;
+    abort.abort();
+    finish();
+    let failure: unknown;
+    try { await request; } catch (error) { failure = error; }
+    expect((failure as { code: string }).code).toBe("CANCELLED");
+    expect(disposed).toBe(1);
+  } finally {
+    SourcesNative.download = original.download;
+    FsNative.readLimitedTextFile = original.read;
+    TasksNative.cancel = original.cancel;
+  }
 });
 
 test("builds canonical marketplace sources", () => {

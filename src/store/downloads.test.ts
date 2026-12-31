@@ -85,3 +85,45 @@ test("terminal handling drops transfer samples and displayed speed before failed
     globalThis.setInterval = originalInterval;
   }
 });
+
+test("Git samples spaced over a second retain a speed until a new transfer stage", () => {
+  const originalNow = Date.now;
+  const originalInterval = globalThis.setInterval;
+  let now = 0;
+  let tick!: () => void;
+  Date.now = () => now;
+  globalThis.setInterval = (handler) => { tick = handler; return 1; };
+  const { downloads } = setup();
+  const snapshot = { id: "git", kind: "install", state: "running", cancel_requested: false,
+    result: null, error: null, created_at: 0, updated_at: 0 } as const;
+  const sample = (bytes?: number) => downloads.sample({ ...snapshot,
+    progress: { phase: "downloading", bytes, cancellable: true } });
+  try {
+    downloads.start();
+    sample(0);
+    now = 1200;
+    sample(2400);
+    now = 1500;
+    tick();
+    expect(downloads.speeds().git).toBe(2000);
+    now = 2400;
+    sample(4800);
+    now = 2900;
+    tick();
+    expect(downloads.speeds().git).toBe(2000);
+    now = 5500;
+    tick();
+    expect(downloads.speeds()).toEqual({});
+    now = 6000;
+    sample(0);
+    now = 7000;
+    sample(1000);
+    tick();
+    expect(downloads.speeds().git).toBe(1000);
+    sample();
+    expect(downloads.speeds()).toEqual({});
+  } finally {
+    Date.now = originalNow;
+    globalThis.setInterval = originalInterval;
+  }
+});

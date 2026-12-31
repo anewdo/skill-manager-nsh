@@ -18,12 +18,134 @@ pub(super) struct SkillTreeEntry {
     oid: Option<String>,
 }
 
+#[derive(Debug)]
+pub(crate) struct PreviewDocument {
+    pub metadata: SkillMetadata,
+    pub relative_root: String,
+    pub revision: String,
+    pub skill_md: String,
+}
+
+/// Reads only the selected SKILL.md, without materializing the skill tree.
+pub(crate) fn preview(
+    source: &SkillSource,
+    network: &NetworkSettings,
+    staging_dir: &Path,
+    observer: &dyn DownloadObserver,
+) -> Result<PreviewDocument> {
+    let snapshot = fetch_source_snapshot(source, network, staging_dir, observer)?;
+    let root = super::updates::skill_root(&snapshot, source, &network.proxy, observer)?;
+    preview_snapshot(&snapshot, &root, &network.proxy, observer)
+}
+
+fn preview_snapshot(
+    snapshot: &super::snapshot::RepositorySnapshot,
+    root: &str,
+    proxy: &ProxySettings,
+    observer: &dyn DownloadObserver,
+) -> Result<PreviewDocument> {
+    let path = if root.is_empty() {
+        "SKILL.md".to_string()
+    } else {
+        format!("{root}/SKILL.md")
+    };
+    crate::core::skill_path::safe_relative_path(&path)?;
+    if path
+        .split('/')
+        .any(|part| part.eq_ignore_ascii_case(".git"))
+    {
+        return Err(AppError::unsafe_path("Git metadata paths are not allowed"));
+    }
+    let entry = list_skill_candidates(&snapshot.checkout, Some(&path), false, proxy, observer)?
+        .into_iter()
+        .find(|entry| entry.root == root)
+        .ok_or_else(|| {
+            AppError::new(
+                ErrorCode::NotFound,
+                "the selected skill directory no longer exists",
+            )
+            .with_details(serde_json::json!({"reason": "path_not_found"}))
+        })?;
+    let oid = entry
+        .oid
+        .ok_or_else(|| AppError::unsafe_path("SKILL.md must be a regular file"))?;
+    let oids = [oid];
+    prefetch_missing_blobs(&snapshot.checkout, &oids, proxy, None, observer)?;
+    let sizes = read_objects(&snapshot.checkout, &oids, "--batch-check", proxy, observer)?;
+    let size = std::str::from_utf8(&sizes)
+        .ok()
+        .and_then(|line| line.split_whitespace().nth(2))
+        .and_then(|size| size.parse::<usize>().ok())
+        .ok_or_else(|| git_error("invalid Git object size", false))?;
+    if size > MAX_SKILL_MD_BYTES {
+        return Err(AppError::new(
+            ErrorCode::InvalidSkill,
+            "SKILL.md exceeds the 1 MiB size limit",
+        )
+        .with_details(
+            serde_json::json!({"reason": "skill_md_too_large", "limit": MAX_SKILL_MD_BYTES}),
+        ));
+    }
+    let output = run_git_with_input_and_env(
+        [
+            OsString::from("-C"),
+            snapshot.checkout.as_os_str().to_owned(),
+            OsString::from("cat-file"),
+            OsString::from("blob"),
+            OsString::from(&oids[0]),
+        ],
+        proxy,
+        true,
+        None,
+        None,
+        &[("GIT_NO_LAZY_FETCH", OsStr::new("1"))],
+        observer,
+    )?;
+    let content = std::str::from_utf8(&output.stdout).map_err(|_| {
+        AppError::new(ErrorCode::InvalidSkill, "SKILL.md must be UTF-8")
+            .with_details(serde_json::json!({"reason": "not_utf8"}))
+    })?;
+    let metadata = parse_skill_md_content(content, &path)?;
+    observer.check_cancelled()?;
+    Ok(PreviewDocument {
+        metadata,
+        relative_root: if root.is_empty() {
+            ".".to_string()
+        } else {
+            root.to_string()
+        },
+        revision: snapshot.revision.clone(),
+        skill_md: content.to_string(),
+    })
+}
+
 pub fn download(
     source: &SkillSource,
     network: &NetworkSettings,
     staging_dir: &Path,
     observer: &dyn DownloadObserver,
 ) -> Result<DownloadedSkill> {
+    let snapshot = fetch_source_snapshot(source, network, staging_dir, observer)?;
+    let root = super::updates::skill_root(&snapshot, source, &network.proxy, observer)?;
+    let downloaded =
+        download_into_staging(&snapshot, &root, staging_dir, &network.proxy, observer)?;
+    observer.report(DownloadProgress {
+        current: 0,
+        total: None,
+        bytes: None,
+        bytes_total: None,
+        detail: Some("cleaning up".to_string()),
+    })?;
+    drop(snapshot);
+    Ok(downloaded)
+}
+
+fn fetch_source_snapshot(
+    source: &SkillSource,
+    network: &NetworkSettings,
+    staging_dir: &Path,
+    observer: &dyn DownloadObserver,
+) -> Result<super::snapshot::RepositorySnapshot> {
     let url = source
         .url
         .as_deref()
@@ -37,29 +159,7 @@ pub fn download(
         observer,
     )?;
     snapshot.reference = target.reference;
-    let root = match source.subpath.as_deref() {
-        Some(path) => path.to_string(),
-        None => resolve_skill_root(
-            &snapshot.checkout,
-            source
-                .marketplace_skill_id
-                .as_deref()
-                .ok_or_else(|| AppError::invalid_input("marketplace skill ID is required"))?,
-            &network.proxy,
-            observer,
-        )?,
-    };
-    let downloaded =
-        download_into_staging(&snapshot, &root, staging_dir, &network.proxy, observer)?;
-    observer.report(DownloadProgress {
-        current: 0,
-        total: None,
-        bytes: None,
-        bytes_total: None,
-        detail: Some("cleaning up".to_string()),
-    })?;
-    drop(snapshot);
-    Ok(downloaded)
+    Ok(snapshot)
 }
 
 /// Stages a freshly fetched, single-use snapshot by checking Git's files
@@ -137,12 +237,18 @@ pub(crate) fn prepare_roots(
     }
     observer.check_cancelled()?;
     let tree = snapshot.tree(roots, proxy, observer)?;
-    let validations: Vec<Result<()>> = roots
+    let validations: Vec<Result<Vec<String>>> = roots
         .iter()
         .map(|root| super::snapshot::validate_tree(&tree, root))
         .collect();
-    if validations.iter().any(Result::is_ok) {
-        snapshot.prefetch_missing_blobs(&tree, proxy, observer)?;
+    let selected: Vec<_> = validations
+        .iter()
+        .filter_map(|result| result.as_ref().ok())
+        .flatten()
+        .cloned()
+        .collect();
+    if !selected.is_empty() {
+        snapshot.prefetch_missing_blobs(&selected, proxy, observer)?;
     }
 
     let mut cancelled: Option<AppError> = None;
@@ -163,6 +269,8 @@ pub(crate) fn prepare_roots(
             });
             continue;
         }
+        let validation =
+            validation.and_then(|oids| snapshot.validate_blob_sizes(&oids, proxy, observer));
         if let Err(error) = validation {
             prepared.push(PreparedRoot {
                 root: root.clone(),
@@ -220,7 +328,7 @@ pub(crate) fn resolve_skill_root(
     proxy: &ProxySettings,
     observer: &dyn DownloadObserver,
 ) -> Result<String> {
-    let entries = list_skill_candidates(checkout, None, proxy, observer)?;
+    let entries = list_skill_candidates(checkout, None, false, proxy, observer)?;
     if entries.is_empty() {
         return Err(AppError::new(
             ErrorCode::InvalidSkill,
@@ -309,6 +417,7 @@ fn ambiguous_skill(subpath: &str, roots: &[String]) -> AppError {
 pub(super) fn list_skill_candidates(
     checkout: &Path,
     scope: Option<&str>,
+    stop_at_skill_root: bool,
     proxy: &ProxySettings,
     observer: &dyn DownloadObserver,
 ) -> Result<Vec<SkillTreeEntry>> {
@@ -321,6 +430,9 @@ pub(super) fn list_skill_candidates(
         OsString::from("-z"),
         OsString::from("HEAD"),
     ];
+    if stop_at_skill_root {
+        args.insert(args.len() - 1, OsString::from("-t"));
+    }
     if let Some(scope) = scope {
         args.extend([OsString::from("--"), OsString::from(scope)]);
     }
@@ -348,7 +460,9 @@ pub(super) fn list_skill_candidates(
         };
         let mut fields = header.split(' ');
         let regular = matches!(fields.next(), Some("100644" | "100755"));
-        if fields.next() != Some("blob") {
+        let kind = fields.next();
+        if kind != Some("blob") && !(stop_at_skill_root && matches!(kind, Some("tree" | "commit")))
+        {
             continue;
         }
         let Some(oid) = fields.next() else {
@@ -361,12 +475,28 @@ pub(super) fn list_skill_candidates(
             root: root.strip_suffix('/').unwrap_or("").to_string(),
             oid: regular.then(|| oid.to_string()),
         });
-        if entries.len() > MAX_CANDIDATES {
-            return Err(AppError::new(
-                ErrorCode::AmbiguousSkill,
-                "repository exceeds the 256 candidate limit",
-            ));
-        }
+    }
+    if stop_at_skill_root {
+        entries.sort_by(|left, right| left.root.cmp(&right.root));
+        let mut roots = std::collections::HashSet::new();
+        entries.retain(|entry| {
+            if roots.contains("")
+                || entry
+                    .root
+                    .match_indices('/')
+                    .any(|(index, _)| roots.contains(&entry.root[..index]))
+            {
+                return false;
+            }
+            roots.insert(entry.root.clone());
+            true
+        });
+    }
+    if entries.len() > MAX_CANDIDATES {
+        return Err(AppError::new(
+            ErrorCode::AmbiguousSkill,
+            "repository exceeds the 256 candidate limit",
+        ));
     }
     Ok(entries)
 }
@@ -394,7 +524,7 @@ pub(super) fn read_candidate_metadata(
         .iter()
         .filter_map(|entry| entry.oid.clone())
         .collect();
-    prefetch_missing_candidate_blobs(checkout, &oids, proxy, observer)?;
+    prefetch_missing_blobs(checkout, &oids, proxy, None, observer)?;
     let sizes = read_objects(checkout, &oids, "--batch-check", proxy, observer)?;
     let sizes =
         String::from_utf8(sizes).map_err(|_| git_error("invalid Git object sizes", false))?;
@@ -435,7 +565,7 @@ pub(super) fn read_candidate_metadata(
         .collect())
 }
 
-fn read_objects(
+pub(super) fn read_objects(
     checkout: &Path,
     oids: &[String],
     mode: &str,
@@ -464,13 +594,13 @@ fn read_objects(
     Ok(output.stdout)
 }
 
-/// `blob:none` snapshots do not hold candidate `SKILL.md` blobs locally. Find
-/// which ones are missing without network access and fetch them in a single
-/// pack request, so `cat-file` never triggers per-object lazy fetches.
-fn prefetch_missing_candidate_blobs(
+/// Finds missing blobs locally and fetches their deduplicated OIDs in one pack.
+/// Metadata reads suppress object progress; skill file downloads stream it.
+pub(super) fn prefetch_missing_blobs(
     checkout: &Path,
     oids: &[String],
     proxy: &ProxySettings,
+    step: Option<&str>,
     observer: &dyn DownloadObserver,
 ) -> Result<()> {
     if oids.is_empty() {
@@ -481,24 +611,16 @@ fn prefetch_missing_candidate_blobs(
         total: None,
         bytes: None,
         bytes_total: None,
-        detail: Some("reading skill metadata".to_string()),
+        detail: Some(step.unwrap_or("reading skill metadata").to_string()),
     })?;
-    let input = format!("{}\n", oids.join("\n")).into_bytes();
-    let checked = run_git_with_input_and_env(
-        [
-            OsString::from("-C"),
-            checkout.as_os_str().to_owned(),
-            OsString::from("cat-file"),
-            OsString::from("--batch-check"),
-        ],
-        proxy,
-        true,
-        None,
-        Some(input),
-        &[("GIT_NO_LAZY_FETCH", OsStr::new("1"))],
-        observer,
-    )?;
-    let stdout = String::from_utf8(checked.stdout)
+    let oids: Vec<_> = oids
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .cloned()
+        .collect();
+    let checked = read_objects(checkout, &oids, "--batch-check", proxy, observer)?;
+    let stdout = String::from_utf8(checked)
         .map_err(|_| git_error("invalid Git object check output", false))?;
     let missing: Vec<&str> = stdout
         .lines()
@@ -530,7 +652,7 @@ fn prefetch_missing_candidate_blobs(
             ),
         proxy,
         true,
-        Some("downloading skill files"),
+        step,
         Some(format!("{}\n", missing.join("\n")).into_bytes()),
         observer,
     )?;
@@ -626,6 +748,321 @@ mod tests {
     fn commit(repository: &Path) {
         git(repository, &["add", "."]);
         git(repository, &["commit", "-m", "skills"]);
+    }
+
+    #[test]
+    fn partial_clone_batches_valid_roots_without_implicit_blob_downloads() {
+        let repository = TempDir::new();
+        let staging = TempDir::new();
+        init_repository(repository.path());
+        git(
+            repository.path(),
+            &["config", "uploadpack.allowFilter", "true"],
+        );
+        write_skill(repository.path(), "skills/one", "one");
+        write_skill(repository.path(), "skills/bad", "bad");
+        write_skill(repository.path(), "skills/other", "other");
+        for index in 0..20 {
+            fs::write(
+                repository
+                    .path()
+                    .join(format!("skills/one/file-{index}.txt")),
+                format!("file {index}"),
+            )
+            .unwrap();
+        }
+        git(repository.path(), &["add", "."]);
+        let oid = Command::new("git")
+            .arg("-C")
+            .arg(repository.path())
+            .args(["rev-parse", ":skills/bad/SKILL.md"])
+            .output()
+            .unwrap();
+        let oid = String::from_utf8(oid.stdout).unwrap();
+        git(
+            repository.path(),
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                "120000",
+                oid.trim(),
+                "skills/bad/link",
+            ],
+        );
+        git(repository.path(), &["commit", "-m", "skills"]);
+
+        let network = NetworkSettings::default();
+        let snapshot = super::super::snapshot::RepositorySnapshot::fetch(
+            staging.path(),
+            &repository_url(repository.path()),
+            "HEAD",
+            &network,
+            &SilentObserver,
+        )
+        .unwrap();
+        let candidates = list_skill_candidates(
+            &snapshot.checkout,
+            None,
+            true,
+            &network.proxy,
+            &SilentObserver,
+        )
+        .unwrap();
+        let candidate_oids: Vec<_> = candidates
+            .iter()
+            .filter_map(|entry| entry.oid.clone())
+            .collect();
+        let missing = read_objects(
+            &snapshot.checkout,
+            &candidate_oids,
+            "--batch-check",
+            &network.proxy,
+            &SilentObserver,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(missing)
+                .unwrap()
+                .lines()
+                .filter(|line| line.ends_with(" missing"))
+                .count(),
+            3
+        );
+
+        let roots = vec!["skills/one".to_string(), "skills/bad".to_string()];
+        let tree = snapshot
+            .tree(&roots, &network.proxy, &SilentObserver)
+            .unwrap();
+        let one = super::super::snapshot::validate_tree(&tree, "skills/one").unwrap();
+        let missing = read_objects(
+            &snapshot.checkout,
+            &one,
+            "--batch-check",
+            &network.proxy,
+            &SilentObserver,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(missing)
+                .unwrap()
+                .lines()
+                .filter(|line| line.ends_with(" missing"))
+                .count(),
+            21
+        );
+
+        let prepared = prepare_roots(
+            &snapshot,
+            &roots,
+            staging.path(),
+            &network.proxy,
+            &SilentObserver,
+        )
+        .unwrap();
+        assert_eq!(prepared[0].result.as_ref().unwrap().metadata.name, "one");
+        assert_eq!(
+            prepared[1].result.as_ref().unwrap_err().code,
+            ErrorCode::UnsafePath
+        );
+        let checked = read_objects(
+            &snapshot.checkout,
+            &one,
+            "--batch-check",
+            &network.proxy,
+            &SilentObserver,
+        )
+        .unwrap();
+        assert!(!String::from_utf8(checked).unwrap().contains(" missing"));
+        let unchecked: Vec<_> = candidates
+            .iter()
+            .filter(|entry| entry.root != "skills/one")
+            .filter_map(|entry| entry.oid.clone())
+            .collect();
+        let missing = read_objects(
+            &snapshot.checkout,
+            &unchecked,
+            "--batch-check",
+            &network.proxy,
+            &SilentObserver,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(missing)
+                .unwrap()
+                .lines()
+                .filter(|line| line.ends_with(" missing"))
+                .count(),
+            2
+        );
+        assert!(!snapshot.checkout.join("skills/one").exists());
+    }
+
+    #[test]
+    fn preview_reads_nested_market_skill_without_fetching_assets_or_leaving_staging() {
+        let repository = TempDir::new();
+        let staging = TempDir::new();
+        init_repository(repository.path());
+        git(
+            repository.path(),
+            &["config", "uploadpack.allowFilter", "true"],
+        );
+        write_skill(repository.path(), "", "parent");
+        write_skill(
+            repository.path(),
+            "skills/unrelated-directory/nested",
+            "market-name",
+        );
+        fs::write(
+            repository
+                .path()
+                .join("skills/unrelated-directory/nested/asset.bin"),
+            "asset body",
+        )
+        .unwrap();
+        commit(repository.path());
+        let network = NetworkSettings::default();
+        let url = repository_url(repository.path());
+        let snapshot = super::super::snapshot::RepositorySnapshot::fetch(
+            staging.path(),
+            &url,
+            "HEAD",
+            &network,
+            &SilentObserver,
+        )
+        .unwrap();
+        let assets = run_git(
+            [
+                OsString::from("-C"),
+                snapshot.checkout.as_os_str().to_owned(),
+                OsString::from("rev-parse"),
+                OsString::from("HEAD:skills/unrelated-directory/nested/asset.bin"),
+            ],
+            &network.proxy,
+            false,
+            None,
+            &SilentObserver,
+        )
+        .unwrap();
+        let oid = String::from_utf8(assets.stdout).unwrap().trim().to_string();
+        let root = resolve_skill_root(
+            &snapshot.checkout,
+            "market-name",
+            &network.proxy,
+            &SilentObserver,
+        )
+        .unwrap();
+        let document = preview_snapshot(&snapshot, &root, &network.proxy, &SilentObserver).unwrap();
+        assert_eq!(document.relative_root, "skills/unrelated-directory/nested");
+        assert!(document.skill_md.contains("name: market-name"));
+        assert_eq!(document.revision.len(), 40);
+        let missing = read_objects(
+            &snapshot.checkout,
+            &[oid],
+            "--batch-check",
+            &network.proxy,
+            &SilentObserver,
+        )
+        .unwrap();
+        assert!(String::from_utf8(missing).unwrap().contains(" missing"));
+        assert!(!snapshot.checkout.join("SKILL.md").exists());
+        drop(snapshot);
+        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+
+        let mut source =
+            crate::core::sources::skills_sh::marketplace_source("owner/repo", "market-name")
+                .unwrap();
+        source.url = Some(url);
+        let document = preview(&source, &network, staging.path(), &SilentObserver).unwrap();
+        assert_eq!(document.relative_root, "skills/unrelated-directory/nested");
+        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn preview_rejects_oversized_metadata_and_releases_cancelled_snapshot() {
+        use std::cell::Cell;
+        struct CancelMetadata(Cell<bool>);
+        impl DownloadObserver for CancelMetadata {
+            fn check_cancelled(&self) -> Result<()> {
+                if self.0.get() {
+                    Err(crate::core::operations::cancelled_error())
+                } else {
+                    Ok(())
+                }
+            }
+            fn report(&self, progress: DownloadProgress) -> Result<()> {
+                if progress.detail.as_deref() == Some("reading skill metadata") {
+                    self.0.set(true);
+                }
+                self.check_cancelled()
+            }
+        }
+        let repository = TempDir::new();
+        let staging = TempDir::new();
+        init_repository(repository.path());
+        write_skill(repository.path(), "skills/demo", "demo");
+        fs::write(
+            repository.path().join("skills/demo/SKILL.md"),
+            "x".repeat(MAX_SKILL_MD_BYTES + 1),
+        )
+        .unwrap();
+        commit(repository.path());
+        let mut source = super::super::input::source("owner/repo", None, "skills/demo").unwrap();
+        source.url = Some(repository_url(repository.path()));
+        let error = preview(
+            &source,
+            &NetworkSettings::default(),
+            staging.path(),
+            &SilentObserver,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidSkill);
+        assert_eq!(error.details.unwrap()["reason"], "skill_md_too_large");
+        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+        let error = preview(
+            &source,
+            &NetworkSettings::default(),
+            staging.path(),
+            &CancelMetadata(Cell::new(false)),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Cancelled);
+        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn preview_preserves_path_and_utf8_errors_without_materializing_files() {
+        let repository = TempDir::new();
+        let staging = TempDir::new();
+        init_repository(repository.path());
+        write_skill(repository.path(), "skills/demo", "demo");
+        fs::write(repository.path().join("skills/demo/SKILL.md"), [0xff]).unwrap();
+        commit(repository.path());
+        let network = NetworkSettings::default();
+        let snapshot = super::super::snapshot::RepositorySnapshot::fetch(
+            staging.path(),
+            &repository_url(repository.path()),
+            "HEAD",
+            &network,
+            &SilentObserver,
+        )
+        .unwrap();
+        assert_eq!(
+            preview_snapshot(&snapshot, "../skills/demo", &network.proxy, &SilentObserver)
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsafePath
+        );
+        let missing =
+            preview_snapshot(&snapshot, "absent", &network.proxy, &SilentObserver).unwrap_err();
+        assert_eq!(missing.code, ErrorCode::NotFound);
+        assert_eq!(missing.details.unwrap()["reason"], "path_not_found");
+        let invalid = preview_snapshot(&snapshot, "skills/demo", &network.proxy, &SilentObserver)
+            .unwrap_err();
+        assert_eq!(invalid.code, ErrorCode::InvalidSkill);
+        assert_eq!(invalid.details.unwrap()["reason"], "not_utf8");
+        drop(snapshot);
+        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
     }
 
     #[test]

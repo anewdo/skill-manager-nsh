@@ -44,6 +44,14 @@ test("turns progress into a percentage", () => {
   expect(progressPercent({ phase: "checking", cancellable: true, current: 1, total: 4 })).toBe(25);
   expect(progressPercent({ phase: "checking", cancellable: true, current: 9, total: 4 })).toBe(100);
   expect(progressPercent({ phase: "checking", cancellable: true, current: 0, total: 0 })).toBeUndefined();
+  expect(progressPercent({ phase: "downloading", cancellable: true, current: 1, total: 1, bytes: 2048 }))
+    .toBeUndefined();
+  expect(progressPercent({ phase: "downloading", cancellable: true, current: 1, total: 4,
+    bytes: 2048, bytesTotal: 4096 })).toBe(50);
+  for (const step of ["Writing files", "Resolving deltas"]) {
+    expect(progressPercent({ phase: "downloading", cancellable: true, current: 1, total: 4,
+      detail: `${step} (1/4)` })).toBe(25);
+  }
 });
 
 test("drops the YAML frontmatter of a skill document", () => {
@@ -106,7 +114,6 @@ test("describes where an operation is", () => {
   ).toBe(
     [
       t("operation.phase.downloading"),
-      t("operation.git.receiving", { current: "1", total: "4" }),
       "2.0 KB / 4.0 KB",
       "1.0 KB/s",
     ].join(" · "),
@@ -128,7 +135,7 @@ test("describes where an operation is", () => {
       1024,
     ),
   ).toBe(
-    [t("operation.phase.downloading"), "25%", "2.0 KB / 4.0 KB", "1.0 KB/s"].join(" · "),
+    [t("operation.phase.downloading"), "50%", "2.0 KB / 4.0 KB", "1.0 KB/s"].join(" · "),
   );
   expect(
     operationDetail(
@@ -147,6 +154,32 @@ test("lets the user cancel only what can still stop", () => {
   expect(isCancellable(snapshot({ progress: { phase: "installing", cancellable: false } }))).toBe(false);
   expect(isCancellable(snapshot({ state: "queued", cancel_requested: true }))).toBe(false);
   expect(isCancellable(snapshot({ state: "failed" }))).toBe(false);
+});
+
+test("unknown Git transfer totals show received bytes and speed without object fractions", () => {
+  for (const [language, expected] of [
+    ["zh_cn", "下载中 · 已接收 18 MB · 2.0 MB/s"],
+    ["en", "Downloading · Received 18 MB · 2.0 MB/s"],
+  ] as const) {
+    const t = translate(language);
+    for (const detail of ["Receiving objects (1/1)", "skill · Receiving objects (7/20)"]) {
+      const progress = { phase: "downloading", cancellable: true, current: 1, total: 1,
+        bytes: 18 * 1024 * 1024, detail };
+      expect(operationDetail(t, snapshot({ progress }), 2 * 1024 * 1024)).toBe(expected);
+      expect(progressPercent(progress)).toBeUndefined();
+    }
+    expect(operationDetail(t, snapshot({ progress: { phase: "downloading", cancellable: true,
+      current: 0, total: 1, bytes: 0, detail: "starting git" } })))
+      .toBe(`${t("operation.phase.downloading")} · ${t("operation.git.starting")}`);
+    expect(operationDetail(t, snapshot({ progress: { phase: "downloading", cancellable: true,
+      current: 1, total: 1, detail: "Receiving objects (1/1)" } })))
+      .toBe(`${t("operation.phase.downloading")} · ${t("operation.git.receiving_objects")}`);
+    expect(progressPercent({ phase: "downloading", cancellable: true, current: 1, total: 1,
+      detail: "Receiving objects (1/1)" })).toBeUndefined();
+    expect(operationDetail(t, snapshot({ progress: { phase: "downloading", cancellable: true,
+      current: 0, detail: "validating skill files" } })))
+      .toBe(`${t("operation.phase.downloading")} · ${t("operation.git.validating")}`);
+  }
 });
 
 test("local staging keeps its entry count through the final event and leaves other progress unchanged", () => {
