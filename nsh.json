@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "build": 1,
   "nsh": ">=0.12.0",
+  "singleInstance": true,
   "dependencies": {
     "skills-manager-nsh-native": { "path": "ext/skills-manager-nsh-native" },
     "nsh-icon": "^0.2.6",

@@ -24,6 +24,30 @@ function deferred<T>() {
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 const check: ConnectivityCheck = { target: "github", mirrorUrl: null, ok: true, latencyMs: 12, error: null };
 
+test("scheduling or cancelling a move keeps the active data directory until restart", async () => {
+  const schedule = StoreNative.scheduleDataDirectory;
+  const store = createAppStore();
+  const current = "D:/isolated";
+  const target = "E:/新目录";
+  store.dataDirectory.set({ current, pending: null, relinkPending: false });
+  const c = createSettingsController(store);
+  try {
+    StoreNative.scheduleDataDirectory = async (path) => path ?? null;
+    await c.scheduleDirectory(target);
+    expect(store.dataDirectory()?.current).toBe(current);
+    expect(store.dataDirectory()?.pending).toBe(target);
+    StoreNative.scheduleDataDirectory = async () => { throw appError("INVALID_PATH", "not empty"); };
+    await c.scheduleDirectory("D:/other");
+    expect(store.dataDirectory()?.pending).toBe(target);
+    expect(c.directoryError()).toBe(store.text("settings.data.invalid"));
+    StoreNative.scheduleDataDirectory = async (path) => path ?? null;
+    await c.scheduleDirectory(null);
+    expect(store.dataDirectory()).toEqual({ current, pending: null, relinkPending: false });
+  } finally {
+    StoreNative.scheduleDataDirectory = schedule;
+  }
+});
+
 test("connectivity waits for saved settings and passes the full-route flag", async () => {
   const original = { probe: HttpNative.testConnectivity, save: StoreNative.saveSettings };
   const saved = deferred<Settings>();

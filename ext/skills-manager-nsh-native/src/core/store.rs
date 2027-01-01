@@ -65,6 +65,13 @@ impl Store {
         Self::from_connection(conn, paths::home_directory()?)
     }
 
+    /// Creates a consistent snapshot including committed WAL transactions.
+    pub(crate) fn snapshot(&self, destination: &Path) -> Result<()> {
+        self.conn()?
+            .execute("VACUUM INTO ?1", [paths::display(destination)])?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn in_memory() -> Result<Self> {
         Self::from_connection(Connection::open_in_memory()?, paths::home_directory()?)

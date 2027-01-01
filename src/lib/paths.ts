@@ -1,5 +1,6 @@
 import { homedir, platform } from "os";
 import { normalize, parse, join } from "path";
+import { StoreNative, type DataDirectory } from "skills-manager-nsh-native";
 
 export const isWindows = platform() === "windows";
 const SEP = isWindows ? "\\" : "/";
@@ -46,9 +47,16 @@ export function homeDirectory(): string {
   return displayPath(homedir());
 }
 
-/** The application's fixed data directory from nsh.json (`process.dataDir`). */
+let activeDirectory: string | undefined;
+
+export async function openDataDirectory(): Promise<DataDirectory> {
+  const directory = await StoreNative.openDataDirectory();
+  activeDirectory = directory.current;
+  return directory;
+}
+
 export function appDataDirectory(): string {
-  const dir = process.dataDir;
+  const dir = activeDirectory ?? process.dataDir;
   if (dir === null || dir === "") {
     throw new Error("application data directory is unavailable");
   }

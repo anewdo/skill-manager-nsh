@@ -1,11 +1,10 @@
-import { lstat } from "fs/promises";
 import { join } from "path";
-import { LibraryNative, parseSkillManifest } from "skills-manager-nsh-native";
+import { FsNative, LibraryNative, parseSkillManifest } from "skills-manager-nsh-native";
 import * as api from "./api";
 import { appError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
 import { appDataDirectory, displayPath } from "./paths";
-import { isEnoent, readDataDirSkillMd } from "./skill-file";
+import { libraryDirectoryExists, readSkillDocument } from "./skill-file";
 import type {
   AppError,
   ContentSummary,
@@ -75,20 +74,11 @@ export async function inspectSkillDirectories(records: readonly InstalledSkill[]
     return { skills: [], updates: [] };
   }
   const roots = records.map((skill) => skillRootPath(dataDir, skill.rootRelpath));
-  const infos = await Promise.all(
-    roots.map(async (root) => {
-      try {
-        const stats = await lstat(root);
-        return { exists: stats.isDirectory() && !stats.isSymbolicLink(), error: null };
-      } catch (error) {
-        if (isEnoent(error)) {
-          return { exists: false, error: null };
-        }
-        return { exists: false, error: toAppError(error).message };
-      }
-    }),
-  );
-  return planMissingSkills(records, infos);
+  const infos = await FsNative.inspectPaths(roots);
+  return planMissingSkills(records, infos.map((info) => ({
+    exists: info.isDir && !info.isLink,
+    error: info.error,
+  })));
 }
 
 /** Reads every Skill's SKILL.md description; unreadable manifests come back null. */
@@ -112,10 +102,7 @@ async function readDescription(dataDir: string, skill: InstalledSkill): Promise<
     return null;
   }
   try {
-    const content = await readDataDirSkillMd(
-      join(root, "SKILL.md"),
-      "SKILL.md exceeds the 1 MiB limit",
-    );
+    const content = await readSkillDocument(root);
     return parseSkillManifest(content, "SKILL.md").description;
   } catch {
     return null;
@@ -138,21 +125,7 @@ export async function loadSkillDetail(skill: InstalledSkill): Promise<SkillDetai
 
 /** Reads a real library directory's summary without updating its stored state. */
 export async function readSkillContentSummary(root: string): Promise<ContentSummary | null> {
-  let rootStats;
-  try {
-    rootStats = await lstat(root);
-  } catch (error) {
-    if (isEnoent(error)) {
-      return null;
-    }
-    throw appError("IO", toAppError(error).message);
-  }
-  if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
-    throw appError(
-      "UNSAFE_PATH",
-      `skill root must be a real directory: ${displayPath(root)}`,
-    );
-  }
+  if (!(await libraryDirectoryExists(root))) return null;
   return await api.contentSummary(root, "protection");
 }
 
@@ -206,10 +179,7 @@ async function readDetailSkillMd(
 ): Promise<{ content: string | null; error: AppError | null }> {
   try {
     return {
-      content: await readDataDirSkillMd(
-        join(root, "SKILL.md"),
-        "SKILL.md exceeds the 1 MiB detail limit",
-      ),
+      content: await readSkillDocument(root),
       error: null,
     };
   } catch (error) {

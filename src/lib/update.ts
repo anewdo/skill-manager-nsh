@@ -190,6 +190,10 @@ async function checkRemote(
   if (byRevision !== null) {
     return byRevision;
   }
+  // A previous tree comparison already found this exact commit available.
+  if (applicable !== null && skill.updateState === "available" && skill.remoteRevision === target.revision) {
+    return treeChangedRemoteContent(applicable, target.revision);
+  }
   const snapshot = await cachedSnapshot(session, target, forward);
   reportCheckStep(forward, "comparing skill trees");
   const inspected = await GitNative.inspectSnapshotSkill(

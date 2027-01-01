@@ -19,6 +19,7 @@ pub mod operations;
 pub mod presets;
 pub(crate) mod skill_path;
 pub mod sources;
+pub(crate) mod storage;
 pub mod store;
 pub mod tasks;
 

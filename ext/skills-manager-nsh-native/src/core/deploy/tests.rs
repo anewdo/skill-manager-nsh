@@ -16,6 +16,7 @@ use crate::core::model::{
     PendingOperation, UpdateState,
 };
 use crate::core::operations;
+use crate::core::storage;
 use crate::core::store::Store;
 use crate::core::test_support::TempDir;
 
@@ -220,6 +221,99 @@ fn deploy_project_for(
         },
         &context,
     )
+}
+
+#[test]
+fn data_directory_move_preserves_library_settings_presets_and_deployments() {
+    let (env, skill, project) = deployed_project(DeployMode::Link);
+    deploy(&env, &skill.id, true).unwrap();
+    let copied = add_skill(&env, "copy-id", "copied");
+    deploy_with_mode(&env, &copied.id, true, Some(DeployMode::Copy)).unwrap();
+    let dest = env._temp.path().join("新目录");
+    fs::create_dir(&dest).unwrap();
+    let base = env.repo.root();
+    storage::schedule(base, &env.repo, &env.store, Some(&dest)).unwrap();
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+    let preset = env.store.insert_preset("Daily", "daily").unwrap();
+    env.store.add_preset_skill(&preset.id, &skill.id).unwrap();
+    let mut settings = env.store.settings().unwrap();
+    settings.theme = crate::core::model::Theme::Dark;
+    env.store.save_settings(&settings).unwrap();
+    let old = env.repo.skill_path("demo").unwrap();
+    fs::write(old.join("文件.txt"), "最新内容").unwrap();
+    let moved = storage::open(base).unwrap();
+    assert_eq!(moved.failure, None);
+    assert!(paths::same_path(moved.repo.root(), &dest));
+    assert!(moved.pending.is_none());
+    assert_eq!(moved.store.settings().unwrap(), settings);
+    assert_eq!(
+        moved.store.preset_skill_ids(&preset.id).unwrap(),
+        [skill.id]
+    );
+    let new = moved.repo.skill_path("demo").unwrap();
+    assert_eq!(
+        fs::read_to_string(new.join("文件.txt")).unwrap(),
+        "最新内容"
+    );
+    assert!(old.join("文件.txt").is_file());
+    assert!(super::link::points_to(&env.root.join("demo"), &new).unwrap());
+    let project_link = Path::new(&project).join(".test-agent/skills/demo");
+    assert!(super::link::points_to(&project_link, &new).unwrap());
+    assert!(!is_link(
+        &fs::symlink_metadata(env.root.join("copied")).unwrap()
+    ));
+    drop(moved);
+    let reopened = storage::open(base).unwrap();
+    assert!(paths::same_path(reopened.repo.root(), &dest));
+    assert_eq!(reopened.store.list_skills().unwrap().len(), 2);
+}
+
+#[test]
+fn data_directory_move_rechecks_destination_and_can_be_cancelled() {
+    let env = env(DeployMode::Link);
+    let base = env.repo.root();
+    let dest = env._temp.path().join("other");
+    fs::create_dir_all(&dest).unwrap();
+    let schedule = |target: Option<&Path>| storage::schedule(base, &env.repo, &env.store, target);
+    assert!(schedule(Some(&env.repo.skills_root())).is_err());
+    fs::create_dir_all(&env.root).unwrap();
+    assert!(schedule(Some(&env.root)).is_err());
+    schedule(Some(&dest)).unwrap();
+    let sentinel = dest.join("keep.txt");
+    fs::write(&sentinel, "keep").unwrap();
+    let failed = storage::open(base).unwrap();
+    assert!(failed.failure.is_some());
+    assert_eq!(failed.repo.root(), base);
+    assert_eq!(fs::read_to_string(&sentinel).unwrap(), "keep");
+    assert!(schedule(Some(&dest)).is_err());
+    schedule(None).unwrap();
+    assert!(storage::open(base).unwrap().pending.is_none());
+}
+
+#[test]
+fn data_directory_move_retries_failed_links_and_respects_replaced_entries() {
+    let env = env(DeployMode::Link);
+    for name in ["demo", "replaced"] {
+        add_skill(&env, name, name);
+        deploy(&env, name, true).unwrap();
+    }
+    let replaced = env.root.join("replaced");
+    super::link::remove(&replaced).unwrap();
+    fs::create_dir(&replaced).unwrap();
+    let dest = env._temp.path().join("other");
+    fs::create_dir(&dest).unwrap();
+    let base = env.repo.root();
+    storage::schedule(base, &env.repo, &env.store, Some(&dest)).unwrap();
+    super::testing::inject_link_create_failure();
+    let moved = storage::open(base).unwrap();
+    assert!(moved.relink_pending);
+    let entry = env.root.join("demo");
+    assert!(super::link::points_to(&entry, &env.repo.skill_path("demo").unwrap()).unwrap());
+    drop(moved);
+    let reopened = storage::open(base).unwrap();
+    assert!(!reopened.relink_pending);
+    assert!(super::link::points_to(&entry, &reopened.repo.skill_path("demo").unwrap()).unwrap());
+    assert!(!is_link(&fs::symlink_metadata(replaced).unwrap()));
 }
 
 #[test]

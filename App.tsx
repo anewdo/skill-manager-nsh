@@ -1,8 +1,8 @@
-import { mount, signal, View, type JSX } from "nsh";
+import { mount, resource, signal, View, type JSX } from "nsh";
 import { Scrollbar } from "nsh/base";
 import { Application, displays, Window } from "nsh/desktop";
 import { TasksNative } from "skills-manager-nsh-native";
-import { Banner, Button, Notices } from "./src/components/ui";
+import { Banner, Button, Label, Notices } from "./src/components/ui";
 import { primaryWorkArea, startingWindowBounds } from "./src/lib/window";
 import { AgentManagementPage } from "./src/pages/agent-management/AgentManagement";
 import { AgentsPage } from "./src/pages/agents/Agents";
@@ -12,7 +12,7 @@ import { PresetsPage } from "./src/pages/presets/Presets";
 import { SettingsPage } from "./src/pages/settings/Settings";
 import { Sidebar, type PageId } from "./src/shell/Sidebar";
 import { Toasts } from "./src/shell/Toasts";
-import { createAppStore } from "./src/store";
+import { createAppStore, type AppStore } from "./src/store";
 
 /**
  * Keeps a page mounted once it has been opened and only hides it afterwards,
@@ -66,11 +66,40 @@ function useAppScrollbars(): void {
 
 function App() {
   const store = createAppStore();
-  store.start();
+  const ready = resource(() => true, async () => {
+    await store.start();
+    return true;
+  });
   Application.on("quit", () => TasksNative.shutdown());
+  Application.on("reopen", () => Window.get("main")?.focus());
   placeWindow();
   useAppScrollbars();
 
+  return (
+    <View class="flex-1">
+      <If when={ready.loading()}>
+        {() => (
+          <View class="flex-1 items-center justify-center">
+            <Label tone="muted">{store.text("settings.data.opening")}</Label>
+          </View>
+        )}
+      </If>
+      <If when={ready.error()}>
+        {() => (
+          <View class="flex-1 justify-center px-6">
+            <Banner tone="danger" message={store.text("settings.data.unavailable")}>
+              <Button label={store.text("common.retry")} onPress={() => void ready.refetch()} />
+            </Banner>
+          </View>
+        )}
+      </If>
+      <If when={ready()}>{() => <Workspace store={store} />}</If>
+    </View>
+  );
+}
+
+function Workspace(props: { store: AppStore }) {
+  const store = props.store;
   const page = signal<PageId>("marketplace");
   const libraryFocusId = signal<string | null>(null);
   const visited = signal<ReadonlySet<PageId>>(new Set<PageId>(["marketplace"]));

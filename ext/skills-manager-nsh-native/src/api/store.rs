@@ -4,11 +4,13 @@ use nsh_core::prelude::*;
 
 use crate::api::native::{app_state, run_short_blocking};
 use crate::core::agents::paths;
+use crate::core::central_repo::CentralRepo;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::model::{
     AgentDeploymentRecord, AgentRecord, InstalledSkill, LocalState, Settings, UpdateState,
 };
 use crate::core::sources::github::common::GitVerification;
+use crate::core::storage;
 use crate::core::store::UpdateCheckRecord;
 
 /// One Skill and Agent pair recorded as deployed.
@@ -56,12 +58,51 @@ pub struct UpdateCheckLineage {
     pub source_key: Option<String>,
 }
 
+#[derive(Debug, JsObject)]
+pub struct DataDirectory {
+    pub current: String,
+    #[prop(nullable)]
+    pub pending: Option<String>,
+    pub relink_pending: bool,
+}
+
 /// SQLite record access shared with the TSX layer.
 #[module]
 pub struct StoreNative;
 
 #[module]
 impl StoreNative {
+    /// Opens the library and completes pending moves before any page starts.
+    pub async fn open_data_directory() -> std::result::Result<DataDirectory, JsError> {
+        run_short_blocking(|| {
+            let state = app_state()?;
+            Ok(DataDirectory {
+                current: paths::display(state.repo.root()),
+                pending: state.pending.as_deref().map(paths::display),
+                relink_pending: state.relink_pending,
+            })
+        })
+        .await
+    }
+
+    /// Schedules a move on the next startup, or cancels it when no path is given.
+    pub async fn schedule_data_directory(
+        target: Option<String>,
+    ) -> std::result::Result<Option<String>, JsError> {
+        run_short_blocking(move || {
+            let state = app_state()?;
+            let base = CentralRepo::default_location()?;
+            let pending = storage::schedule(
+                base.root(),
+                &state.repo,
+                &state.store,
+                target.as_deref().map(Path::new),
+            )?;
+            Ok(pending.as_deref().map(paths::display))
+        })
+        .await
+    }
+
     /// Returns every Skill record in listing order.
     pub async fn skills() -> std::result::Result<Vec<InstalledSkill>, JsError> {
         run_short_blocking(|| app_state()?.store.list_skills()).await

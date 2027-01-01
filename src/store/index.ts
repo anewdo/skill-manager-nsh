@@ -1,4 +1,4 @@
-import { AgentsNative, PresetsNative, StoreNative, TasksNative } from "skills-manager-nsh-native";
+import { AgentsNative, PresetsNative, StoreNative, TasksNative, type DataDirectory } from "skills-manager-nsh-native";
 import { computed, setColorScheme, signal, type Signal } from "nsh";
 import type { ToastMessage, ToastTone } from "../components/ui";
 import { computeAgentSummaries, loadAgentAdapters } from "../lib/agents";
@@ -10,7 +10,7 @@ import { LIBRARY_WRITE_KEY, skillSourceLockKey } from "../lib/write-locks";
 import { installFromSource } from "../lib/install";
 import { retainMarketInstall } from "../lib/market";
 import { findInstalledSource, installedSourceIndex, sourceIdentityKeys } from "../lib/source";
-import { homeDirectory } from "../lib/paths";
+import { homeDirectory, openDataDirectory } from "../lib/paths";
 import {
   createOperationQueue,
   pendingOperations as activeQueueOperations,
@@ -55,6 +55,7 @@ export interface PresetSyncState {
 }
 
 export interface AppStore {
+  readonly dataDirectory: Signal<DataDirectory | null>;
   readonly settings: Signal<Settings | null>;
   readonly settingsError: Signal<AppError | null>;
   /** Every Installed Skill of the library. */
@@ -90,7 +91,7 @@ export interface AppStore {
   readonly text: TextFn;
   /** An error as a sentence in the language of the settings. */
   errorText(error: AppError): string;
-  start(): void;
+  start(): Promise<void>;
   refreshSettings(): Promise<void>;
   refreshSkills(): Promise<void>;
   refreshLibrary(): Promise<void>;
@@ -135,6 +136,7 @@ export interface AppStore {
 
 /** The app's shared state: settings, the skill library and operations. */
 export function createAppStore(): AppStore {
+  const dataDirectory = signal<DataDirectory | null>(null);
   const settings = signal<Settings | null>(null);
   const settingsError = signal<AppError | null>(null);
   const skills = signal<InstalledSkill[]>([]);
@@ -589,13 +591,20 @@ export function createAppStore(): AppStore {
     }
   }
 
-  function start(): void {
+  async function start(): Promise<void> {
     if (started) {
       return;
     }
+    const directory = await openDataDirectory();
+    dataDirectory.set(directory);
     started = true;
     downloads.start();
     const settingsLoaded = loadSettings();
+    if (directory.relinkPending || directory.pending !== null) {
+      void settingsLoaded.then(() => toasts.push("warning", text(
+        directory.relinkPending ? "settings.data.relinkPending" : "settings.data.failed",
+      )));
+    }
     settingsReady = settingsLoaded;
     const skillsLoaded = refreshLibrary();
     void refreshAgents();
@@ -753,6 +762,7 @@ export function createAppStore(): AppStore {
   }
 
   return {
+    dataDirectory,
     settings,
     settingsError,
     skills,

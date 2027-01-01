@@ -1,7 +1,7 @@
-import { HttpNative } from "skills-manager-nsh-native";
+import { HttpNative, StoreNative } from "skills-manager-nsh-native";
 import { computed, linkedSignal, signal } from "nsh";
+import { FileDialog } from "nsh/desktop";
 import { toAppError } from "../../lib/errors";
-import { appDataDirectory } from "../../lib/paths";
 import { tryNormalizeProxyUrl } from "../../lib/settings";
 import type {
   AppError,
@@ -39,8 +39,9 @@ export function createSettingsController(store: AppStore) {
   );
   const saveError = signal<string | null>(null);
 
-  const dataDir = signal<string | null>(null);
-  const dataDirError = signal<AppError | null>(null);
+  const destination = signal<string | null>(null);
+  const directoryBusy = signal(false);
+  const directoryError = signal<string | null>(null);
 
   const testBusy = signal(false);
   const testAll = signal(false);
@@ -219,16 +220,41 @@ export function createSettingsController(store: AppStore) {
     }
   }
 
-  async function loadDataDirectory(): Promise<void> {
-    dataDirError.set(null);
+  async function chooseDirectory(): Promise<void> {
+    if (directoryBusy()) return;
+    directoryBusy.set(true);
+    directoryError.set(null);
     try {
-      dataDir.set(appDataDirectory());
+      destination.set(await FileDialog.openFolder());
     } catch (error) {
-      dataDirError.set(toAppError(error));
+      store.notify("error", store.errorText(toAppError(error)));
+    } finally {
+      directoryBusy.set(false);
     }
   }
 
-  void loadDataDirectory();
+  async function scheduleDirectory(target: string | null): Promise<void> {
+    const current = store.dataDirectory();
+    if (!current || current.relinkPending || directoryBusy()) return;
+    directoryBusy.set(true);
+    directoryError.set(null);
+    try {
+      const pending = await StoreNative.scheduleDataDirectory(target);
+      store.dataDirectory.set({ ...current, pending });
+      destination.set(null);
+      store.notify("success", text(pending ? "settings.data.scheduled" : "settings.data.cancelled"));
+    } catch (error) {
+      const failure = toAppError(error);
+      if (target === null) {
+        store.notify("error", store.errorText(failure));
+      } else {
+        directoryError.set(failure.code === "PATH_CONFLICT"
+          ? text("settings.data.overlap") : text("settings.data.invalid"));
+      }
+    } finally {
+      directoryBusy.set(false);
+    }
+  }
 
   return {
     language,
@@ -257,8 +283,11 @@ export function createSettingsController(store: AppStore) {
     testChecks,
     testError,
     testConnectivity,
-    dataDir,
-    dataDirError,
-    loadDataDirectory,
+    destination,
+    directoryBusy,
+    directoryError,
+    chooseDirectory,
+    closeDirectory: () => { if (!directoryBusy()) destination.set(null); },
+    scheduleDirectory,
   };
 }

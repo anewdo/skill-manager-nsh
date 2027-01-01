@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nsh_core::prelude::*;
@@ -9,6 +9,7 @@ use crate::core::error::{AppError, Result};
 use crate::core::http::HttpClient;
 use crate::core::model::OperationProgress;
 use crate::core::operations::{OperationContext, OperationEvent, OperationEventSink};
+use crate::core::storage;
 use crate::core::store::Store;
 use crate::core::tasks;
 
@@ -16,25 +17,34 @@ pub(crate) struct AppState {
     pub(crate) repo: CentralRepo,
     pub(crate) store: Store,
     pub(crate) http: HttpClient,
+    pub(crate) pending: Option<std::path::PathBuf>,
+    pub(crate) relink_pending: bool,
 }
 
-static APP_STATE: OnceLock<Result<Arc<AppState>>> = OnceLock::new();
+static APP_STATE: Mutex<Option<Arc<AppState>>> = Mutex::new(None);
 
 pub(crate) fn app_state() -> Result<Arc<AppState>> {
-    APP_STATE
-        .get_or_init(|| {
-            let repo = CentralRepo::default_location()?;
-            let store = Store::open(&repo)?;
-            if let Err(error) = repo.sweep_staging_orphans() {
-                log::warn!("failed to sweep staging orphans: {error}");
-            }
-            Ok(Arc::new(AppState {
-                repo,
-                store,
-                http: HttpClient::default(),
-            }))
-        })
-        .clone()
+    let mut state = APP_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(active) = state.as_ref() {
+        return Ok(active.clone());
+    }
+    let base = CentralRepo::default_location()?;
+    let storage = storage::open(base.root())?;
+    if let Some(error) = storage.failure {
+        log::error!("data directory migration failed: {error}");
+    }
+    if let Err(error) = storage.repo.sweep_staging_orphans() {
+        log::warn!("failed to sweep staging orphans: {error}");
+    }
+    let active = Arc::new(AppState {
+        repo: storage.repo,
+        store: storage.store,
+        http: HttpClient::default(),
+        pending: storage.pending,
+        relink_pending: storage.relink_pending,
+    });
+    *state = Some(active.clone());
+    Ok(active)
 }
 
 enum WorkerMessage<T> {

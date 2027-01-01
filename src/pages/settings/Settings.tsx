@@ -6,6 +6,7 @@ import {
   Icon,
   IconButton,
   Label,
+  Modal,
   Page,
   Section,
   Segmented,
@@ -226,26 +227,39 @@ export function SettingsPage(props: { store: AppStore }) {
                 />
               </SettingRow>
               <SettingRow label={text("settings.data.directory")} stacked>
-                <If when={c.dataDir()}>
-                  {(path) => (
-                    <Label selectable testID="settings-data-directory">
-                      {path()}
-                    </Label>
-                  )}
-                </If>
-                <If when={c.dataDirError()}>
-                  {(error) => (
-                    <Banner
-                      tone="danger"
-                      message={props.store.errorText(error())}
-                    >
-                      <Button
-                        label={text("common.retry")}
-                        variant="ghost"
-                        size="sm"
-                        onPress={() => void c.loadDataDirectory()}
-                      />
-                    </Banner>
+                <If when={props.store.dataDirectory()}>
+                  {(directory) => (
+                    <View class="gap-2">
+                      <View class="flex-row items-center gap-3">
+                        <Label class="flex-1" selectable testID="settings-data-directory">
+                          {directory().current}
+                        </Label>
+                        <Button
+                          label={text("settings.data.change")}
+                          variant="secondary"
+                          disabled={c.directoryBusy() || directory().relinkPending}
+                          onPress={() => void c.chooseDirectory()}
+                          testID="settings-change-directory"
+                        />
+                      </View>
+                      <If when={directory().pending}>
+                        {(path) => (
+                          <Banner tone="info" message={text("settings.data.pending", { path: path() })}>
+                            <Button
+                              label={text("settings.data.cancel")}
+                              variant="ghost"
+                              size="sm"
+                              disabled={c.directoryBusy()}
+                              onPress={() => void c.scheduleDirectory(null)}
+                              testID="settings-cancel-move"
+                            />
+                          </Banner>
+                        )}
+                      </If>
+                      <If when={directory().relinkPending}>
+                        {() => <Banner tone="warning" message={text("settings.data.relinkPending")} />}
+                      </If>
+                    </View>
                   )}
                 </If>
               </SettingRow>
@@ -279,6 +293,29 @@ export function SettingsPage(props: { store: AppStore }) {
           </View>
         </View>
       </Scroll>
+      <Modal
+        open={c.destination() !== null}
+        title={text("settings.data.change")}
+        closeLabel={text("common.close")}
+        onClose={c.closeDirectory}
+        footer={
+          <View class="flex-row gap-2">
+            <Button label={text("common.cancel")} variant="ghost" disabled={c.directoryBusy()} onPress={c.closeDirectory} />
+            <Button
+              label={text("settings.data.confirm")}
+              busy={c.directoryBusy()}
+              onPress={() => void c.scheduleDirectory(c.destination())}
+              testID="settings-confirm-move"
+            />
+          </View>
+        }
+      >
+        <Label selectable>{c.destination() ?? ""}</Label>
+        <Label tone="muted">{text("settings.data.hint")}</Label>
+        <If when={c.directoryError()}>
+          {(message) => <Banner tone="danger" message={message()} />}
+        </If>
+      </Modal>
     </Page>
   );
 }

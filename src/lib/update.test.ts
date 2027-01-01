@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { FsNative, SourcesNative, StoreNative } from "skills-manager-nsh-native";
+import { FsNative, GitNative, SourcesNative, StoreNative } from "skills-manager-nsh-native";
 import { checkUpdates } from "./update";
 import { cancelledOperationError } from "./queue";
 import type { InstalledSkill, OperationContext, OperationEvent } from "./types";
@@ -13,6 +13,60 @@ function skill(id: string): InstalledSkill {
     createdAt: 1, updatedAt: 1, lastError: null,
   };
 }
+
+test("a pending Git update only fetches a snapshot when the remote commit changes", async () => {
+  const originalStore = { skill: StoreNative.skill, gitVerification: StoreNative.gitVerification,
+    updateUpdateCheck: StoreNative.updateUpdateCheck };
+  const originalGit = { resolveTarget: GitNative.resolveTarget, fetchSnapshot: GitNative.fetchSnapshot,
+    inspectSnapshotSkill: GitNative.inspectSnapshotSkill };
+  const canonicalize = SourcesNative.canonicalize;
+  const source = { sourceType: "github" as const, sourceKey: "github:owner/repo/one",
+    url: "https://github.com/owner/repo.git", subpath: "one" };
+  const identity = { reference: "refs/heads/main", root: "one", revision: "a".repeat(40), tree: "old" };
+  const verification = { source, identity, baselineHash: "base", contentHash: "base" };
+  const record = { ...skill("one"), source, installedRevision: identity.revision };
+  const context: OperationContext = {
+    id: "test", onEvent: () => {}, isCancelRequested: () => false, runWithWriteLock: (section) => section(),
+  };
+  const fetched: string[] = [];
+  let revision = "b".repeat(40);
+  let queries = 0;
+  StoreNative.skill = async () => record;
+  StoreNative.gitVerification = async () => verification;
+  SourcesNative.canonicalize = async (value) => value;
+  GitNative.resolveTarget = async (url) => {
+    queries++;
+    return { url, reference: identity.reference, revision };
+  };
+  GitNative.fetchSnapshot = async (_url, reference, commit) => {
+    fetched.push(commit);
+    return { reference, revision: commit, repository: "owner/repo", candidates: [], dispose() {}, [Symbol.dispose]() {} };
+  };
+  GitNative.inspectSnapshotSkill = async () => ({
+    root: "one", identity: { ...identity, revision, tree: "changed" },
+  });
+  StoreNative.updateUpdateCheck = async (_id, _expected, remote, state, checkedAt, _error, saved) => {
+    expect(saved).toEqual(verification);
+    record.remoteRevision = remote;
+    record.updateState = state;
+    record.updateCheckedAt = checkedAt;
+    return true;
+  };
+  try {
+    for (const commit of ["b", "b", "c"]) {
+      revision = commit.repeat(40);
+      const report = await checkUpdates(["one"], context);
+      expect(report.checked[0].update_state).toBe("available");
+      expect(record.remoteRevision).toBe(revision);
+    }
+    expect(queries).toBe(3);
+    expect(fetched).toEqual(["b".repeat(40), "c".repeat(40)]);
+  } finally {
+    Object.assign(StoreNative, originalStore);
+    Object.assign(GitNative, originalGit);
+    SourcesNative.canonicalize = canonicalize;
+  }
+});
 
 test("update checks preserve completed checks and original failures across cancellation", async () => {
   const original = {
