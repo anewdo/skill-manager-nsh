@@ -1,4 +1,5 @@
 import { Scroll, View } from "nsh";
+import { Link } from "nsh-icon-lucide";
 import { Banner, Button, Card, Label, LoadingState, Markdown, Modal } from "../../../components/ui";
 import { skillBody } from "../../../lib/format";
 import type { AppStore } from "../../../store";
@@ -26,7 +27,7 @@ export function PreviewModal(props: { store: AppStore; controller: MarketplaceCo
                 {() => (
                   <Button
                     label={text("marketplace.preview.openOriginal")}
-                    icon="link"
+                    icon={Link}
                     variant="ghost"
                     onPress={() => void c.openMarketplaceDetail()}
                     testID="market-preview-original"

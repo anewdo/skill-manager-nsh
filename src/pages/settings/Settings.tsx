@@ -1,8 +1,9 @@
 import { Scroll, View } from "nsh";
-import { Icon } from "../../components/icon";
+import { CircleAlert, CircleCheck, Database, Globe, Palette, X } from "nsh-icon-lucide";
 import {
   Banner,
   Button,
+  Icon,
   IconButton,
   Label,
   Page,
@@ -69,7 +70,7 @@ export function SettingsPage(props: { store: AppStore }) {
               {(message) => (
                 <Banner tone="danger" message={message()} testID="settings-save-error">
                   <IconButton
-                    icon="close"
+                    icon={X}
                     label={text("common.close")}
                     onPress={c.dismissSaveError}
                   />
@@ -77,7 +78,7 @@ export function SettingsPage(props: { store: AppStore }) {
               )}
             </If>
 
-            <Section icon="palette" title={text("settings.appearance.title")}>
+            <Section icon={Palette} title={text("settings.appearance.title")}>
               <SettingRow label={text("settings.language")}>
                 <Segmented
                   options={languages}
@@ -98,7 +99,7 @@ export function SettingsPage(props: { store: AppStore }) {
               </SettingRow>
             </Section>
 
-            <Section icon="globe" title={text("settings.proxy.title")}>
+            <Section icon={Globe} title={text("settings.proxy.title")}>
               <SettingRow label={text("settings.proxy.mode")}>
                 <Segmented
                   options={proxyModes}
@@ -159,7 +160,7 @@ export function SettingsPage(props: { store: AppStore }) {
                         {() => (
                           <Button
                             label={text("settings.proxy.test")}
-                            icon="globe"
+                            icon={Globe}
                             busy={c.testBusy() && !c.testAll()}
                             disabled={c.testBusy() && c.testAll()}
                             onPress={() => void c.testConnectivity()}
@@ -194,7 +195,7 @@ export function SettingsPage(props: { store: AppStore }) {
                         testID={`settings-connectivity-${check().mirrorUrl?.replace(/^https:\/\//, "") ?? check().target}`}
                       >
                         <Icon
-                          name={check().ok ? "circleCheck" : "error"}
+                          icon={check().ok ? CircleCheck : CircleAlert}
                           color={check().ok ? "success" : "destructive"}
                         />
                         <Label variant="caption" tone={check().ok ? "default" : "danger"}>
@@ -211,7 +212,7 @@ export function SettingsPage(props: { store: AppStore }) {
               </SettingRow>
             </Section>
 
-            <Section icon="database" title={text("settings.data.title")}>
+            <Section icon={Database} title={text("settings.data.title")}>
               <SettingRow
                 label={text("settings.sync.mode")}
                 hint={text("settings.sync.hint")}

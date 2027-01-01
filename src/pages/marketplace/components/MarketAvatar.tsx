@@ -1,5 +1,6 @@
 import { Image, resource, token, View } from "nsh";
-import { Icon } from "../../../components/icon";
+import { Package } from "nsh-icon-lucide";
+import { Icon } from "../../../components/ui";
 import type { MarketAvatars } from "../avatars";
 
 export function MarketAvatar(props: {
@@ -30,7 +31,7 @@ export function MarketAvatar(props: {
     <View>
       <If when={image().length === 0}>
         <View class="items-center justify-center" style={shape()} testID={props.placeholderTestID ?? `${props.testID}-placeholder`}>
-          <Icon name="package" size={props.size === "sm" ? 12 : 16} />
+          <Icon icon={Package} size={props.size === "sm" ? 12 : 16} />
         </View>
       </If>
       <Each of={image()} key={(item) => `${item.owner}:${item.version}`}>

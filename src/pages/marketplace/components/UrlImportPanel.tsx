@@ -1,4 +1,6 @@
 import { List, View } from "nsh";
+import { Download, Search } from "nsh-icon-lucide";
+import { githubMark } from "../../../components/brand-icons";
 import { Badge, Banner, Button, Checkbox, EmptyState, Label, ListRow, Modal, Notices, Spinner, TextField, Toolbar } from "../../../components/ui";
 import type { MessageKey } from "../../../i18n";
 import type { AppError, LocalImportItem, UrlCandidate } from "../../../lib/types";
@@ -27,16 +29,16 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
     <View class="flex-1 pt-3" testID="import-url-panel">
       <Toolbar>
         <If when={c.pendingId() === null}>
-          {() => <TextField class="flex-1" icon="github" value={c.query()} onChange={c.editQuery}
+          {() => <TextField class="flex-1" icon={githubMark} value={c.query()} onChange={c.editQuery}
             onSubmit={() => void c.discover()} placeholder={text("import.url.placeholder")}
             clearLabel={text("common.clear")} testID="import-url-input" />}
         </If>
         <If when={c.pendingId() !== null}>
           {() => <Label class="flex-1" selectable>{c.query()}</Label>}
         </If>
-        <Button label={text("import.url.discover")} icon="search" busy={c.loading()} disabled={c.busy() || c.query().trim() === ""}
+        <Button label={text("import.url.discover")} icon={Search} busy={c.loading()} disabled={c.busy() || c.query().trim() === ""}
           onPress={() => void c.discover()} testID="import-url-discover" />
-        <Button label={text("import.action", { count: c.selected().length })} icon="download" variant="primary"
+        <Button label={text("import.action", { count: c.selected().length })} icon={Download} variant="primary"
           disabled={c.busy() || c.selected().length === 0} onPress={c.importSelected} testID="import-url-submit" />
       </Toolbar>
       <Notices>
@@ -69,10 +71,10 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
         </If>
       </Notices>
       <If when={c.discovery() !== null && c.candidates().length === 0}>
-        {() => <EmptyState icon="github" title={text("common.noSkills")} hint={text("import.url.emptyHint")} />}
+        {() => <EmptyState icon={githubMark} title={text("common.noSkills")} hint={text("import.url.emptyHint")} />}
       </If>
       <If when={c.discovery() === null && !c.loading() && c.error() === null && c.report() === null}>
-        {() => <EmptyState icon="github" title={text("import.url.initial")} />}
+        {() => <EmptyState icon={githubMark} title={text("import.url.initial")} />}
       </If>
       <If when={c.candidates().length > 0}>
         {() => <>

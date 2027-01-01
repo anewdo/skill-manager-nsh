@@ -5,7 +5,9 @@
   "build": 1,
   "nsh": ">=0.12.0",
   "dependencies": {
-    "skills-manager-nsh-native": { "path": "ext/skills-manager-nsh-native" }
+    "skills-manager-nsh-native": { "path": "ext/skills-manager-nsh-native" },
+    "nsh-icon": "^0.2.6",
+    "nsh-icon-lucide": "^0.2.6"
   },
   "theme": "theme.json",
   "capabilities": {

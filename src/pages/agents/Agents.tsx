@@ -1,7 +1,20 @@
 import { computed, effect, List, reduceMotion, Scroll, signal, untracked, View, windowSize } from "nsh";
 import { AgentBrand } from "../../components/agent-brand";
 import { PresetRefreshNotice } from "../../components/preset-refresh-notice";
-import { Icon, type IconName } from "../../components/icon";
+import {
+  Bot,
+  Check,
+  File,
+  Folder,
+  Layers,
+  Link,
+  Package,
+  Plus,
+  RefreshCw,
+  Search,
+  SearchX,
+  TriangleAlert,
+} from "nsh-icon-lucide";
 import {
   Badge,
   Banner,
@@ -9,6 +22,7 @@ import {
   Card,
   Drawer,
   EmptyState,
+  Icon,
   Label,
   LoadingState,
   NavList,
@@ -61,13 +75,13 @@ const scopeKeys: Record<DeployScope, MessageKey> = {
   project: "scope.project",
 };
 
-const kindIcons: Record<AgentEntryKind, IconName> = {
-  skill: "package",
-  library_link: "link",
-  external_link: "link",
-  dangling_link: "link",
-  file: "file",
-  error: "warning",
+const kindIcons: Record<AgentEntryKind, string> = {
+  skill: Package,
+  library_link: Link,
+  external_link: Link,
+  dangling_link: Link,
+  file: File,
+  error: TriangleAlert,
 };
 
 function kindIconColor(kind: AgentEntryKind): "muted-foreground" | "warning" | "destructive" {
@@ -122,7 +136,7 @@ function EntryCard(props: {
         </If>
         <View class="flex-1" />
         <Icon
-          name={kindIcons[props.entry.kind]}
+          icon={kindIcons[props.entry.kind]}
           size={12}
           color={kindIconColor(props.entry.kind)}
         />
@@ -419,7 +433,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
         <View class="flex-row items-center gap-3 pr-6">
           <TextField
             class="w-[240px]"
-            icon="search"
+            icon={Search}
             value={c.query()}
             placeholder={text("common.searchSkills")}
             clearLabel={text("common.clear")}
@@ -428,7 +442,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
           />
           <Button
             label={text("agents.deploy.addSkill")}
-            icon="plus"
+            icon={Plus}
             variant="primary"
             disabled={c.targetRoot() === null}
             onPress={c.openDrawer}
@@ -436,7 +450,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
           />
           <Button
             label={text("common.refresh")}
-            icon="refresh"
+            icon={RefreshCw}
             busy={c.busy()}
             onPress={c.refresh}
             testID="agents-refresh"
@@ -504,7 +518,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                         {(item) => (
                                           <Button
                                             label={item().preset.name}
-                                            icon={item().enabled ? "check" : "layers"}
+                                            icon={item().enabled ? Check : Layers}
                                             variant={item().enabled ? "success" : "secondary"}
                                             size="sm"
                                             busy={item().pending}
@@ -578,7 +592,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                       <If when={cardSnapshot()?.exists === false}>
                                         {() => (
                                           <EmptyState
-                                            icon="folder"
+                                            icon={Folder}
                                             title={text("agents.empty")}
                                           />
                                         )}
@@ -587,14 +601,14 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                                       <If when={cardSnapshot()?.exists === true && cardEntries().length === 0}>
                                         {() => (
                                           <EmptyState
-                                            icon="folder"
+                                            icon={Folder}
                                             title={text("agents.noEntries")}
                                           />
                                         )}
                                       </If>
 
                                       <If when={cardEntries().length > 0 && cardFiltered().length === 0}>
-                                        {() => <EmptyState icon="searchX" title={text("common.noMatches")} />}
+                                        {() => <EmptyState icon={SearchX} title={text("common.noMatches")} />}
                                       </If>
 
                                       <View class="min-h-0 flex-1" style={{ display: cardFiltered().length > 0 ? "flex" : "none" }}>
@@ -628,13 +642,13 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                       >
                         {() => (
                           <EmptyState
-                            icon="warning"
+                            icon={TriangleAlert}
                             title={text("workspace.projectUnavailableTitle")}
                             hint={text("workspace.projectUnavailable")}
                           >
                             <Button
                               label={text("agents.manage")}
-                              icon="bot"
+                              icon={Bot}
                               variant="primary"
                               onPress={props.onManageAgents}
                               testID="workspace-manage-agents"
@@ -646,12 +660,12 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
                 >
                   {() => (
                     <EmptyState
-                      icon="folder"
+                      icon={Folder}
                       title={text("agents.projectNone")}
                     >
                       <Button
                         label={text("workspace.chooseProject")}
-                        icon="folder"
+                        icon={Folder}
                         variant="primary"
                         onPress={() => void c.chooseProject()}
                         testID="workspace-choose-project"
@@ -663,12 +677,12 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
           >
             {() => (
                 <EmptyState
-                  icon="bot"
+                  icon={Bot}
                   title={text("agents.noneVisible")}
                 >
                   <Button
                     label={text("agents.manage")}
-                    icon="bot"
+                    icon={Bot}
                     variant="primary"
                     onPress={props.onManageAgents}
                     testID="agents-empty-manage"
@@ -700,7 +714,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
             </Label>
             <Button
               label={text("common.refresh")}
-              icon="refresh"
+              icon={RefreshCw}
               size="sm"
               busy={c.drawerBusy()}
               onPress={c.refreshDrawer}
@@ -711,7 +725,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
       >
         <View class="flex-1 gap-3">
           <TextField
-            icon="search"
+            icon={Search}
             value={c.drawerQuery()}
             placeholder={text("common.searchSkills")}
             clearLabel={text("common.clear")}
@@ -745,7 +759,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
           <If when={c.drawer() !== null && c.drawer()?.candidates.length === 0}>
             {() => (
               <EmptyState
-                icon="package"
+                icon={Package}
                 title={text("common.noSkills")}
                 hint={text("agents.deploy.emptyHint")}
               />
@@ -757,7 +771,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
               (c.drawer()?.candidates.length ?? 0) > 0 && c.deployFiltered().length === 0
             }
           >
-            {() => <EmptyState icon="searchX" title={text("common.noMatches")} />}
+            {() => <EmptyState icon={SearchX} title={text("common.noMatches")} />}
           </If>
 
           <View class="min-h-0 flex-1" style={{ display: c.deployRows().length > 0 ? "flex" : "none" }}>

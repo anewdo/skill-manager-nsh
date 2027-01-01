@@ -5,7 +5,8 @@ import {
   type Anchor,
   type ToastTransitionStatus,
 } from "nsh/base";
-import { Icon, type IconColor, type IconName } from "../icon";
+import { CircleAlert, CircleCheck, Info, TriangleAlert } from "nsh-icon-lucide";
+import { Icon, type IconColor } from "./icon";
 import { cx } from "./cx";
 import { Label } from "./text";
 
@@ -29,29 +30,29 @@ export const MAX_TOASTS = 3;
 
 const toastLook: Record<
   ToastTone,
-  { accent: string; icon: IconName; color: IconColor; iconBox: string }
+  { accent: string; icon: string; color: IconColor; iconBox: string }
 > = {
   success: {
     accent: "bg-success",
-    icon: "circleCheck",
+    icon: CircleCheck,
     color: "success",
     iconBox: "bg-success/12",
   },
   error: {
     accent: "bg-destructive",
-    icon: "error",
+    icon: CircleAlert,
     color: "destructive",
     iconBox: "bg-destructive/12",
   },
   warning: {
     accent: "bg-warning",
-    icon: "warning",
+    icon: TriangleAlert,
     color: "warning",
     iconBox: "bg-warning/12",
   },
   info: {
     accent: "bg-muted-foreground",
-    icon: "info",
+    icon: Info,
     color: "muted-foreground",
     iconBox: "bg-muted",
   },
@@ -143,7 +144,7 @@ export function ToastHost(props: ToastHostProps) {
                   )}
                 >
                   <Icon
-                    name={toastLook[toast().tone].icon}
+                    icon={toastLook[toast().tone].icon}
                     color={toastLook[toast().tone].color}
                     size={14}
                   />

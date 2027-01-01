@@ -1,4 +1,5 @@
 import { View } from "nsh";
+import { RefreshCw, X } from "nsh-icon-lucide";
 import { IconButton, Label, ProgressBar, Spinner, Tooltip } from "../components/ui";
 import { progressPercent } from "../lib/format";
 import { isCancellable, operationDetail, operationTitle } from "../lib/operation-text";
@@ -65,7 +66,7 @@ export function OperationRow(props: OperationRowProps) {
             <If when={props.snapshot.kind === "install"}>
               {() => (
                 <IconButton
-                  icon="refresh"
+                  icon={RefreshCw}
                   label={text("common.retry")}
                   onPress={() => props.store.retryOperation(props.snapshot.id)}
                   testID="operation-retry"
@@ -73,7 +74,7 @@ export function OperationRow(props: OperationRowProps) {
               )}
             </If>
             <IconButton
-              icon="close"
+              icon={X}
               label={text("common.close")}
               onPress={() => props.store.downloads.dismiss(props.snapshot.id)}
             />
@@ -83,7 +84,7 @@ export function OperationRow(props: OperationRowProps) {
       <If when={isCancellable(props.snapshot)}>
         {() => (
           <IconButton
-            icon="close"
+            icon={X}
             label={text("common.cancel")}
             onPress={() => props.store.cancelOperation(props.snapshot.id)}
             testID="operation-cancel"

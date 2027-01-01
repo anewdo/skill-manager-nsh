@@ -1,6 +1,6 @@
 import { computed, linkedSignal, Scroll, View } from "nsh";
-import { Icon } from "../components/icon";
-import { Button, Label, Popover, Pressable, Spinner } from "../components/ui";
+import { TriangleAlert } from "nsh-icon-lucide";
+import { Button, Icon, Label, Popover, Pressable, Spinner } from "../components/ui";
 import type { OperationSnapshot } from "../lib/types";
 import type { AppStore } from "../store";
 import { OperationRow } from "./OperationRow";
@@ -41,7 +41,7 @@ export function OperationsIndicator(props: { store: AppStore }) {
               accessibilityLabel={text("operations.title")}
               testID="operations-indicator"
             >
-              <If when={running()} else={<Icon name="warning" color="destructive" />}>
+              <If when={running()} else={<Icon icon={TriangleAlert} color="destructive" />}>
                 {() => <Spinner />}
               </If>
               <Label class="flex-1">{text("operations.title")}</Label>

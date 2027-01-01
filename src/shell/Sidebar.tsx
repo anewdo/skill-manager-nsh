@@ -1,6 +1,6 @@
 import { View } from "nsh";
-import { Icon, type IconName } from "../components/icon";
-import { Label, NavList, NavRow } from "../components/ui";
+import { Bot, Download, Folder, Library, Package, Settings } from "nsh-icon-lucide";
+import { Icon, Label, NavList, NavRow } from "../components/ui";
 import type { MessageKey } from "../i18n";
 import type { AppStore } from "../store";
 import { OperationsIndicator } from "./OperationsIndicator";
@@ -17,16 +17,16 @@ export type PageId =
 
 interface NavEntry {
   page: PageId;
-  icon: IconName;
+  icon: string;
   label: MessageKey;
 }
 
 const navEntries: NavEntry[] = [
-  { page: "marketplace", icon: "download", label: "nav.marketplace" },
-  { page: "library", icon: "library", label: "nav.library" },
-  { page: "agent-management", icon: "bot", label: "nav.agentManagement" },
-  { page: "agents", icon: "folder", label: "nav.agents" },
-  { page: "settings", icon: "settings", label: "nav.settings" },
+  { page: "marketplace", icon: Download, label: "nav.marketplace" },
+  { page: "library", icon: Library, label: "nav.library" },
+  { page: "agent-management", icon: Bot, label: "nav.agentManagement" },
+  { page: "agents", icon: Folder, label: "nav.agents" },
+  { page: "settings", icon: Settings, label: "nav.settings" },
 ];
 
 /** The Operations indicator's button: a text line, its padding and its border. */
@@ -44,7 +44,7 @@ export function Sidebar(props: SidebarProps) {
     <View class="h-full w-[220px] gap-4 border-r border-sidebar-border bg-sidebar px-3 pt-4 pb-3">
       <View class="shrink-0 flex-row items-center gap-2.5 px-2">
         <View class="h-7 w-7 items-center justify-center rounded-(--radius-md) bg-primary shadow-sm">
-          <Icon name="package" size={16} color="primary-foreground" />
+          <Icon icon={Package} size={16} color="primary-foreground" />
         </View>
         <View class="flex-1 gap-0.5">
           <Label variant="strong">{text("app.title")}</Label>
@@ -63,7 +63,7 @@ export function Sidebar(props: SidebarProps) {
                   label={text(entry().label)}
                   leading={
                     <Icon
-                      name={entry().icon}
+                      icon={entry().icon}
                       color={selected() ? "primary-foreground" : "muted-foreground"}
                     />
                   }

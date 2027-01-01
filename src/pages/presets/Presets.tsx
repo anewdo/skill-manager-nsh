@@ -1,11 +1,12 @@
 import { List, View, windowSize } from "nsh";
-import { Icon } from "../../components/icon";
+import { Layers, Package, Plus, Search, SearchX } from "nsh-icon-lucide";
 import { PresetRefreshNotice } from "../../components/preset-refresh-notice";
 import {
   Badge,
   Button,
   Drawer,
   EmptyState,
+  Icon,
   Label,
   Page,
   PageHeader,
@@ -63,7 +64,7 @@ export function PresetsPage(props: { store: AppStore }) {
       <If when={c.preset() === null}>
         {() => (
           <EmptyState
-            icon="layers"
+            icon={Layers}
             title={text("presets.empty")}
             hint={text("presets.noneHint")}
           />
@@ -76,7 +77,7 @@ export function PresetsPage(props: { store: AppStore }) {
             <PageHeader
               title={preset().name}
               subtitle={text("presets.syncHint")}
-              leading={<Icon name="layers" size={28} color="primary" />}
+              leading={<Icon icon={Layers} size={28} color="primary" />}
             >
               <Badge
                 label={text("presets.subtitle", { count: c.memberCount() })}
@@ -84,7 +85,7 @@ export function PresetsPage(props: { store: AppStore }) {
               />
               <Button
                 label={text("presets.addSkill")}
-                icon="plus"
+                icon={Plus}
                 variant="primary"
                 onPress={c.openDrawer}
                 testID="preset-add-skill"
@@ -98,7 +99,7 @@ export function PresetsPage(props: { store: AppStore }) {
             <Toolbar>
               <TextField
                 class="w-[260px]"
-                icon="search"
+                icon={Search}
                 value={c.query()}
                 placeholder={text("common.searchSkills")}
                 clearLabel={text("common.clear")}
@@ -109,10 +110,10 @@ export function PresetsPage(props: { store: AppStore }) {
 
             <If when={c.members().length === 0}>
               {() => (
-                <EmptyState icon="package" title={text("common.noSkills")}>
+                <EmptyState icon={Package} title={text("common.noSkills")}>
                   <Button
                     label={text("presets.addSkill")}
-                    icon="plus"
+                    icon={Plus}
                     variant="primary"
                     onPress={c.openDrawer}
                     testID="preset-empty-add-skill"
@@ -123,7 +124,7 @@ export function PresetsPage(props: { store: AppStore }) {
 
             <If when={c.members().length > 0 && c.filtered().length === 0}>
               {() => (
-                <EmptyState icon="searchX" title={text("common.noMatches")} />
+                <EmptyState icon={SearchX} title={text("common.noMatches")} />
               )}
             </If>
 
@@ -164,7 +165,7 @@ export function PresetsPage(props: { store: AppStore }) {
         <View class="flex-1 gap-3">
           <PresetRefreshNotice store={props.store} failed={c.refreshFailed()} />
           <TextField
-            icon="search"
+            icon={Search}
             value={c.drawerQuery()}
             placeholder={text("common.searchSkills")}
             clearLabel={text("common.clear")}
@@ -175,7 +176,7 @@ export function PresetsPage(props: { store: AppStore }) {
           <If when={c.libraryCount() === 0}>
             {() => (
               <EmptyState
-                icon="package"
+                icon={Package}
                 title={text("common.noSkills")}
                 hint={text("agents.deploy.emptyHint")}
               />
@@ -186,7 +187,7 @@ export function PresetsPage(props: { store: AppStore }) {
             when={c.libraryCount() > 0 && c.drawerSkills().length === 0}
           >
             {() => (
-              <EmptyState icon="searchX" title={text("common.noMatches")} />
+              <EmptyState icon={SearchX} title={text("common.noMatches")} />
             )}
           </If>
 

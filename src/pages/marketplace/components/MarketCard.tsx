@@ -1,6 +1,6 @@
 import { View } from "nsh";
-import { Icon } from "../../../components/icon";
-import { Button, Card, Label } from "../../../components/ui";
+import { Check, Download, Eye } from "nsh-icon-lucide";
+import { Button, Card, Icon, Label } from "../../../components/ui";
 import type { MessageKey } from "../../../i18n";
 import { formatCount } from "../../../lib/format";
 import type { InstallStatus, MarketplaceSkill } from "../../../lib/types";
@@ -27,7 +27,7 @@ export function InstallButton(props: InstallButtonProps) {
   return (
     <Button
       label={props.text(statusKeys[props.status])}
-      icon={props.status === "installed" ? "check" : "download"}
+      icon={props.status === "installed" ? Check : Download}
       variant={props.status === "installed" ? "ghost" : "primary"}
       size="sm"
       busy={props.status === "queued" || props.status === "installing"}
@@ -67,7 +67,7 @@ export function MarketCard(props: MarketCardProps) {
               <If when={props.status === "installed"}>
                 {() => (
                   <View class="absolute -right-1 -bottom-1 h-4 w-4 items-center justify-center rounded-full border border-card bg-success">
-                    <Icon name="check" size={10} color="primary-foreground" />
+                    <Icon icon={Check} size={10} color="primary-foreground" />
                   </View>
                 )}
               </If>
@@ -86,7 +86,7 @@ export function MarketCard(props: MarketCardProps) {
       <View class="flex-1" />
       <View class="flex-row items-center gap-2">
         <View class="flex-row items-center gap-1 rounded-full bg-muted px-2 py-0.5">
-          <Icon name="download" size={12} />
+          <Icon icon={Download} size={12} />
           <Label variant="caption" tone="muted">
             {formatCount(props.entry.installs)}
           </Label>
@@ -94,7 +94,7 @@ export function MarketCard(props: MarketCardProps) {
         <View class="flex-1" />
         <Button
           label={props.text("marketplace.card.preview")}
-          icon="preview"
+          icon={Eye}
           variant="ghost"
           size="sm"
           onPress={() => props.onPreview(props.entry)}

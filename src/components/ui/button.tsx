@@ -1,6 +1,6 @@
 import { View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { Icon, type IconColor, type IconName } from "../icon";
+import { Icon, type IconColor } from "./icon";
 import { cx } from "./cx";
 import { Spinner } from "./feedback";
 import { Label, type LabelTone } from "./text";
@@ -105,7 +105,7 @@ export interface ButtonProps {
   onPress: () => void;
   variant?: ButtonVariant;
   size?: ButtonSize;
-  icon?: IconName;
+  icon?: string;
   disabled?: boolean;
   /** Shows a rotating indicator in place of the icon and blocks presses. */
   busy?: boolean;
@@ -125,7 +125,7 @@ export function Button(props: ButtonProps) {
         {() => <Spinner size={14} color={buttonIconColor[variant()]} />}
       </If>
       <If when={props.busy === true ? undefined : props.icon}>
-        {(icon) => <Icon name={icon()} size={14} color={buttonIconColor[variant()]} />}
+        {(icon) => <Icon icon={icon()} size={14} color={buttonIconColor[variant()]} />}
       </If>
       <Label
         variant={props.size === "sm" ? "caption" : "body"}
@@ -183,7 +183,7 @@ const iconButtonClass: Record<IconButtonTone, Record<IconButtonSize, string>> = 
 };
 
 export interface IconButtonProps {
-  icon: IconName;
+  icon: string;
   /** What it does: read by screen readers and shown as its tooltip. */
   label: string;
   onPress: () => void;
@@ -218,7 +218,7 @@ export function IconButton(props: IconButtonProps) {
     >
       <If
         when={props.busy === true}
-        else={<Icon name={props.icon} size={size() === "sm" ? 14 : 16} color={color()} />}
+        else={<Icon icon={props.icon} size={size() === "sm" ? 14 : 16} color={color()} />}
       >
         {() => <Spinner size={size() === "sm" ? 12 : 14} color={color()} />}
       </If>
@@ -232,7 +232,7 @@ const floatingButtonClass =
   "active:scale-(--press-scale) active:translate-y-0";
 
 export interface FloatingButtonProps {
-  icon: IconName;
+  icon: string;
   /** What it does: read by screen readers and shown as its tooltip. */
   label: string;
   onPress: () => void;
@@ -251,7 +251,7 @@ export function FloatingButton(props: FloatingButtonProps) {
       tooltip={<Tip text={props.label} />}
       testID={props.testID}
     >
-      <Icon name={props.icon} color="foreground" size={18} />
+      <Icon icon={props.icon} color="foreground" size={18} />
     </BaseButton>
   );
 }

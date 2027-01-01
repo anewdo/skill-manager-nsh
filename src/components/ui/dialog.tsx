@@ -1,5 +1,6 @@
 import { View, type JSX } from "nsh";
 import { Dialog } from "nsh/base";
+import { X } from "nsh-icon-lucide";
 import { cx } from "./cx";
 import { IconButton } from "./button";
 import { Label } from "./text";
@@ -58,7 +59,7 @@ export function Modal(props: ModalProps) {
             </If>
           </View>
           <IconButton
-            icon="close"
+            icon={X}
             label={props.closeLabel}
             onPress={props.onClose}
             testID="modal-close"

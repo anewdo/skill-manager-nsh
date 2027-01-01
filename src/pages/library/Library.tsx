@@ -1,4 +1,5 @@
 import { effect, List, untracked, View, windowSize } from "nsh";
+import { Check, CircleCheck, Package, RefreshCw, Search, SearchX, Store, Trash, X } from "nsh-icon-lucide";
 import {
   Banner,
   Button,
@@ -65,7 +66,7 @@ export function LibraryPage(props: LibraryPageProps) {
       <PageHeader title={text("nav.library")}>
         <TextField
           class="w-[260px]"
-          icon="search"
+          icon={Search}
           value={c.query()}
           placeholder={text("common.searchSkills")}
           clearLabel={text("common.clear")}
@@ -74,7 +75,7 @@ export function LibraryPage(props: LibraryPageProps) {
         />
         <Button
           label={text("library.refreshLocal")}
-          icon="refresh"
+          icon={RefreshCw}
           variant="secondary"
           busy={props.store.libraryRefreshing()}
           disabled={c.busy() || props.store.libraryRefreshing()}
@@ -117,14 +118,14 @@ export function LibraryPage(props: LibraryPageProps) {
                 {text("library.selectedCount", { count: c.selected().length })}
               </Label>
               <IconButton
-                icon="close"
+                icon={X}
                 label={text("library.clearSelection")}
                 disabled={c.selected().length === 0}
                 onPress={c.clearSelection}
               />
               <Button
                 label={text("library.deleteSelected", { count: c.selected().length })}
-                icon="trash"
+                icon={Trash}
                 variant="danger"
                 size="sm"
                 disabled={c.selectedBusy() || c.selected().length === 0}
@@ -137,7 +138,7 @@ export function LibraryPage(props: LibraryPageProps) {
         <View class="flex-1" />
         <Button
           label={c.selecting() ? text("library.selectDone") : text("library.select")}
-          icon={c.selecting() ? "check" : "circleCheck"}
+          icon={c.selecting() ? Check : CircleCheck}
           variant={c.selecting() ? "soft" : "secondary"}
           size="sm"
           disabled={c.skills().length === 0}
@@ -172,10 +173,10 @@ export function LibraryPage(props: LibraryPageProps) {
 
       <If when={c.skills().length === 0 && props.store.skillsError() === null}>
         {() => (
-          <EmptyState icon="package" title={text("common.noSkills")}>
+          <EmptyState icon={Package} title={text("common.noSkills")}>
             <Button
               label={text("library.openMarketplace")}
-              icon="store"
+              icon={Store}
               variant="primary"
               onPress={props.onOpenMarketplace}
               testID="library-open-marketplace"
@@ -185,7 +186,7 @@ export function LibraryPage(props: LibraryPageProps) {
       </If>
 
       <If when={c.skills().length > 0 && c.filtered().length === 0}>
-        {() => <EmptyState icon="searchX" title={text("common.noMatches")} />}
+        {() => <EmptyState icon={SearchX} title={text("common.noMatches")} />}
       </If>
 
       <If when={c.filtered().length > 0 && c.view() === "list"}>

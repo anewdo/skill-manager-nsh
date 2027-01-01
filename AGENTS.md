@@ -21,9 +21,8 @@ src/store/                 # index.ts（应用状态与操作跟踪）、downloa
 src/shell/                 # 侧边栏导航与全局任务指示
 src/lib/                   # api.ts（参数转换、摘要用途和临时任务）、types.ts（前端 DTO）、errors.ts、format.ts、operation-text.ts
 src/i18n/                  # zh_CN.ts / en.ts 文案表与 index.ts（translate、MessageKey）
-src/components/ui/         # shadcn 式通用 UI 层：包装 nsh/base 无样式原语，提供带主题令牌、variant/size/slot 的通用控件
-src/components/            # 跨页面业务组件：组合 ui 组件与领域类型/store（如 agent-brand.tsx、skill-detail-modal.tsx）
-src/components/icon.tsx    # 图标集，规范见 docs/icon-usage.md
+src/components/ui/         # shadcn 式通用 UI 层：包装 nsh/base 无样式原语与 nsh-icon（ui/icon.tsx），提供带主题令牌、variant/size/slot 的通用控件
+src/components/            # 跨页面业务组件：组合 ui 组件与领域类型/store（如 agent-brand.tsx、skill-detail-modal.tsx）；品牌图标 data URI 在 brand-icons.ts
 src/pages/<page>/          # 技能库、市场、设置等：<Page>.tsx（视图）、controller.ts（状态与动作）、model.ts（纯函数）、components/（本页组件）
 ext/skills-manager-nsh-native/              # 应用自己的 Rust nshm crate
 ext/skills-manager-nsh-native/Cargo.toml    # Rust crate 配置

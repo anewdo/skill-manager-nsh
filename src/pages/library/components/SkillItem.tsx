@@ -1,4 +1,5 @@
 import { View } from "nsh";
+import { CircleArrowUp, Info, Pencil, RefreshCw, Trash } from "nsh-icon-lucide";
 import { AgentBrand } from "../../../components/agent-brand";
 import { Badge, Button, Card, Checkbox, IconButton, Label, ListRow } from "../../../components/ui";
 import type { DeploymentAgent, InstalledSkill } from "../../../lib/types";
@@ -97,7 +98,7 @@ function SkillActions(props: SkillItemProps) {
         {() => (
           <Button
             label={props.text("library.update")}
-            icon="update"
+            icon={CircleArrowUp}
             size="sm"
             busy={props.updating}
             disabled={props.busy}
@@ -109,7 +110,7 @@ function SkillActions(props: SkillItemProps) {
       <If when={hasRemoteSource(props.skill.source)}>
         {() => (
           <IconButton
-            icon="refresh"
+            icon={RefreshCw}
             label={props.text("library.checkAll")}
             busy={props.checking}
             disabled={props.busy}
@@ -119,20 +120,20 @@ function SkillActions(props: SkillItemProps) {
         )}
       </If>
       <IconButton
-        icon="info"
+        icon={Info}
         label={props.text("library.detail.title")}
         onPress={() => props.onStatus(props.skill)}
         testID={`library-status-${props.skill.displayName}`}
       />
       <IconButton
-        icon="rename"
+        icon={Pencil}
         label={props.text("common.rename")}
         disabled={props.busy || deployed()}
         onPress={() => props.onRename(props.skill)}
         testID={`library-rename-${props.skill.displayName}`}
       />
       <IconButton
-        icon="trash"
+        icon={Trash}
         label={props.text("common.delete")}
         tone="danger"
         disabled={props.busy}

@@ -10,7 +10,8 @@ import geminiCli from "../../assets/agents/gemini-cli.svg";
 import pi from "../../assets/agents/pi.svg";
 import qoder from "../../assets/agents/qoder.svg";
 import trae from "../../assets/agents/trae.svg";
-import { Icon } from "./icon";
+import { Bot } from "nsh-icon-lucide";
+import { Icon } from "./ui";
 
 const BRANDS: Record<string, ImageAsset> = {
   antigravity,
@@ -36,7 +37,7 @@ export function AgentBrand(props: { agentKey: string; size?: number; class?: str
     >
       <If
         when={BRANDS[props.agentKey]}
-        else={<Icon name="bot" size={Math.round(size * 0.6)} color="muted-foreground" />}
+        else={<Icon icon={Bot} size={Math.round(size * 0.6)} color="muted-foreground" />}
       >
         {(asset) => (
           <Image

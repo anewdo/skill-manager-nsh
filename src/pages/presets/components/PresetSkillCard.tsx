@@ -1,6 +1,6 @@
 import { View } from "nsh";
-import { Icon } from "../../../components/icon";
-import { Card, Label } from "../../../components/ui";
+import { Layers } from "nsh-icon-lucide";
+import { Card, Icon, Label } from "../../../components/ui";
 import type { InstalledSkill } from "../../../lib/types";
 import type { TextFn } from "../../../store";
 
@@ -25,7 +25,7 @@ export function PresetSkillCard(props: {
       <View class="flex-1" />
       <View class="flex-row items-center gap-1.5">
         <View class="flex-1" />
-        <Icon name="layers" size={12} color="muted-foreground" />
+        <Icon icon={Layers} size={12} color="muted-foreground" />
       </View>
     </Card>
   );

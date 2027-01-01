@@ -1,8 +1,9 @@
 import { computed, Scroll, signal, View } from "nsh";
-import { Icon } from "../../../components/icon";
+import { ChevronDown, Folder, Trash } from "nsh-icon-lucide";
 import {
   controlTriggerClass,
   cx,
+  Icon,
   IconButton,
   Label,
   Popover,
@@ -94,7 +95,7 @@ export function ProjectSelect(props: ProjectSelectProps) {
           }
           testID={props.testID}
         >
-          <Icon name="folder" size={14} />
+          <Icon icon={Folder} size={14} />
           <If
             when={selected()}
             else={
@@ -109,7 +110,7 @@ export function ProjectSelect(props: ProjectSelectProps) {
               </Label>
             )}
           </If>
-          <Icon name="chevronDown" size={14} />
+          <Icon icon={ChevronDown} size={14} />
         </Pressable>
       }
     >
@@ -144,7 +145,7 @@ export function ProjectSelect(props: ProjectSelectProps) {
                 }
               >
                 <Icon
-                  name="folder"
+                  icon={Folder}
                   size={14}
                   color={isSelected(option().path) ? "primary" : "muted-foreground"}
                 />
@@ -153,7 +154,7 @@ export function ProjectSelect(props: ProjectSelectProps) {
                 </Label>
               </Pressable>
               <IconButton
-                icon="trash"
+                icon={Trash}
                 label={props.removeLabel}
                 tone="danger"
                 size="sm"
@@ -174,7 +175,7 @@ export function ProjectSelect(props: ProjectSelectProps) {
         accessibilityLabel={props.chooseProjectLabel}
         testID={props.testID === undefined ? undefined : `${props.testID}-choose-project`}
       >
-        <Icon name="folder" size={14} />
+        <Icon icon={Folder} size={14} />
         <Label variant="body">{props.chooseProjectLabel}</Label>
       </Pressable>
     </Popover>

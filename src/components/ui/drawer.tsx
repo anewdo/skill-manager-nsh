@@ -1,5 +1,6 @@
 import { View, type JSX } from "nsh";
 import { Sheet } from "nsh/base";
+import { X } from "nsh-icon-lucide";
 import { IconButton } from "./button";
 import { Label } from "./text";
 
@@ -48,7 +49,7 @@ export function Drawer(props: DrawerProps) {
             </If>
           </View>
           <IconButton
-            icon="close"
+            icon={X}
             label={props.closeLabel}
             onPress={props.onClose}
             testID="drawer-close"

@@ -7,7 +7,8 @@ import {
   Tab,
   Tabs,
 } from "nsh/base";
-import { Icon, type IconName } from "../icon";
+import { Check, ChevronDown, Minus, X } from "nsh-icon-lucide";
+import { Icon } from "./icon";
 import { cx } from "./cx";
 import { IconButton } from "./button";
 import { Label } from "./text";
@@ -24,7 +25,7 @@ export interface TextFieldProps {
   onSubmit?: () => void;
   onBlur?: () => void;
   /** An icon before the text, as a search field has. */
-  icon?: IconName;
+  icon?: string;
   /** With it, a button that empties the field shows while it has text. */
   clearLabel?: string;
   /** Layout classes only: its width or `flex-1`. */
@@ -42,7 +43,7 @@ export function TextField(props: TextFieldProps) {
         props.class,
       )}
     >
-      <If when={props.icon}>{(icon) => <Icon name={icon()} size={14} />}</If>
+      <If when={props.icon}>{(icon) => <Icon icon={icon()} size={14} />}</If>
       <Input
         class="flex-1 text-sm text-foreground placeholder:text-muted-foreground"
         value={props.value}
@@ -56,7 +57,7 @@ export function TextField(props: TextFieldProps) {
       <If when={props.clearLabel !== undefined && props.value !== ""}>
         {() => (
           <IconButton
-            icon="close"
+            icon={X}
             label={props.clearLabel ?? ""}
             size="sm"
             onPress={() => props.onChange("")}
@@ -102,7 +103,7 @@ export function SelectField<T extends string>(props: SelectFieldProps<T>) {
           <Label variant="body" lines={1} class="flex-1">
             {selected()?.label ?? ""}
           </Label>
-          <Icon name="chevronDown" size={14} />
+          <Icon icon={ChevronDown} size={14} />
         </View>
       }
       testID={props.testID}
@@ -193,7 +194,7 @@ export interface PageTabsProps<T extends string> {
   /** The text of a tab; read again when what it reads changes. */
   label: (option: T) => string;
   /** The icon at the start of a tab. */
-  icon: (option: T) => IconName;
+  icon: (option: T) => string;
   /** The user picked another tab than `value`. */
   onChange: (option: T) => void;
   /** Layout classes for the tab bar. */
@@ -226,7 +227,7 @@ export function PageTabs<T extends string>(props: PageTabsProps<T>) {
           >
             <View class="flex-row items-center gap-2">
               <Icon
-                name={props.icon(option())}
+                icon={props.icon(option())}
                 size={18}
                 color={option() === props.value ? "primary" : "muted-foreground"}
               />
@@ -269,7 +270,7 @@ export function Checkbox(props: CheckboxProps) {
         <If when={props.checked || props.indeterminate === true}>
           {() => (
             <Icon
-              name={props.checked ? "check" : "minus"}
+              icon={props.checked ? Check : Minus}
               size={12}
               color="primary-foreground"
             />

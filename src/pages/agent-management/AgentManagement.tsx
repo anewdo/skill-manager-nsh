@@ -10,13 +10,14 @@ import {
   type ViewRef,
 } from "nsh";
 import { AgentBrand } from "../../components/agent-brand";
-import { Icon } from "../../components/icon";
+import { Bot, Check, Folder, GripVertical, Pencil, RefreshCw, Trash, X } from "nsh-icon-lucide";
 import {
   Badge,
   Banner,
   Button,
   Card,
   EmptyState,
+  Icon,
   IconButton,
   Label,
   LoadingState,
@@ -77,7 +78,7 @@ function InlineEditor(props: {
         <If when={props.field === "global"}>
           {() => (
             <IconButton
-              icon="folder"
+              icon={Folder}
               size="sm"
               label={text("agents.chooseDirectory")}
               onPress={() => void c.chooseDirectory("edit")}
@@ -86,7 +87,7 @@ function InlineEditor(props: {
           )}
         </If>
         <IconButton
-          icon="check"
+          icon={Check}
           tone="primary"
           size="sm"
           label={text("common.save")}
@@ -95,7 +96,7 @@ function InlineEditor(props: {
           testID={`agent-edit-save-${props.field}`}
         />
         <IconButton
-          icon="close"
+          icon={X}
           size="sm"
           label={text("common.cancel")}
           onPress={c.cancelEdit}
@@ -138,7 +139,7 @@ function AgentCardBody(props: {
   };
   const editButton = (field: AgentEditField) => (
     <IconButton
-      icon="rename"
+      icon={Pencil}
       size="sm"
       label={text("agents.edit")}
       disabled={c.isBusy(agent().key)}
@@ -162,7 +163,7 @@ function AgentCardBody(props: {
           {...(props.gripHandlers ?? {})}
         >
           <Icon
-            name="grip"
+            icon={GripVertical}
             size={16}
             color={c.draggingKey() === agent().key ? "primary" : "muted-foreground"}
           />
@@ -193,7 +194,7 @@ function AgentCardBody(props: {
         <If when={agent().is_custom}>
           {() => (
             <IconButton
-              icon="trash"
+              icon={Trash}
               tone="danger"
               size="sm"
               label={text("common.delete")}
@@ -465,7 +466,7 @@ export function AgentManagementPage(props: { store: AppStore }) {
         />
         <Button
           label={text("common.refresh")}
-          icon="refresh"
+          icon={RefreshCw}
           busy={c.refreshing()}
           onPress={() => void c.refresh()}
           testID="agent-management-refresh"
@@ -497,7 +498,7 @@ export function AgentManagementPage(props: { store: AppStore }) {
           props.store.agentsError() === null ? (
             <LoadingState label={text("common.loading")} />
           ) : (
-            <EmptyState icon="bot" title={text("agents.managementEmpty")} />
+            <EmptyState icon={Bot} title={text("agents.managementEmpty")} />
           )
         }
       </If>
@@ -653,7 +654,7 @@ export function AgentManagementPage(props: { store: AppStore }) {
                 testID="agent-create-global"
               />
               <IconButton
-                icon="folder"
+                icon={Folder}
                 label={text("agents.chooseDirectory")}
                 onPress={() => void c.chooseDirectory("create")}
                 testID="agent-create-choose-directory"

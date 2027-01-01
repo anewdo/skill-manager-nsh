@@ -1,5 +1,6 @@
 export { cx } from "./cx";
 export { Collapsible, type CollapsibleProps } from "./collapsible";
+export { Icon, type IconColor, type IconProps } from "./icon";
 export { Label, Markdown, type LabelTone, type LabelVariant } from "./text";
 export {
   Button,

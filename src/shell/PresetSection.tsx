@@ -1,6 +1,6 @@
 import { Scroll, View } from "nsh";
-import { Icon } from "../components/icon";
-import { Button, Collapsible, cx, IconButton, Label, Modal, NavList, NavRow, Pressable, TextField } from "../components/ui";
+import { ChevronRight, Layers, Pencil, Plus, Trash } from "nsh-icon-lucide";
+import { Button, Collapsible, cx, Icon, IconButton, Label, Modal, NavList, NavRow, Pressable, TextField } from "../components/ui";
 import type { AppStore } from "../store";
 import { createPresetSidebarController } from "./preset-sidebar";
 import type { PageId } from "./Sidebar";
@@ -49,14 +49,14 @@ export function PresetSection(props: PresetSectionProps) {
                               actions={
                                 <>
                                   <IconButton
-                                    icon="rename"
+                                    icon={Pencil}
                                     label={text("common.rename")}
                                     size="sm"
                                     onPress={() => controller.startRename(preset())}
                                     testID={`preset-rename-${preset().id}`}
                                   />
                                   <IconButton
-                                    icon="trash"
+                                    icon={Trash}
                                     label={text("common.delete")}
                                     tone="danger"
                                     size="sm"
@@ -89,7 +89,7 @@ export function PresetSection(props: PresetSectionProps) {
               onPress={controller.startCreate}
               testID="preset-create"
             >
-              <Icon name="plus" size={16} color="muted-foreground" />
+              <Icon icon={Plus} size={16} color="muted-foreground" />
               <Label tone="muted">{text("presets.new")}</Label>
             </Pressable>
           </View>
@@ -104,7 +104,7 @@ export function PresetSection(props: PresetSectionProps) {
           testID="presets-toggle"
         >
           <Icon
-            name="layers"
+            icon={Layers}
             color={props.current === "presets" ? "primary" : "muted-foreground"}
           />
           <Label
@@ -114,7 +114,7 @@ export function PresetSection(props: PresetSectionProps) {
             {text("nav.presets")}
           </Label>
           <Icon
-            name="chevronRight"
+            icon={ChevronRight}
             size={14}
             color="muted-foreground"
             class={collapsed() ? "rotate-0" : "rotate-90"}

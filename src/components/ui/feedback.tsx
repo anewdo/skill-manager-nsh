@@ -1,6 +1,7 @@
 import { View, token, type JSX } from "nsh";
 import { Progress } from "nsh/base";
-import { Icon, type IconColor, type IconName } from "../icon";
+import { CircleAlert, CircleCheck, Info, TriangleAlert } from "nsh-icon-lucide";
+import { Icon, type IconColor } from "./icon";
 import { cx } from "./cx";
 import { Label, type LabelTone } from "./text";
 
@@ -102,12 +103,12 @@ export function SkeletonRows(props: { count?: number }) {
     </View>
   );
 }
-const toneIcon: Record<Tone, IconName> = {
-  neutral: "info",
-  info: "info",
-  success: "circleCheck",
-  warning: "warning",
-  danger: "error",
+const toneIcon: Record<Tone, string> = {
+  neutral: Info,
+  info: Info,
+  success: CircleCheck,
+  warning: TriangleAlert,
+  danger: CircleAlert,
 };
 
 const toneIconColor: Record<Tone, IconColor> = {
@@ -166,7 +167,7 @@ export function Banner(props: BannerProps) {
           bannerIconClass[props.tone],
         )}
       >
-        <Icon name={toneIcon[props.tone]} color={toneIconColor[props.tone]} size={14} />
+        <Icon icon={toneIcon[props.tone]} color={toneIconColor[props.tone]} size={14} />
       </View>
       <Label class="flex-1">{props.message}</Label>
       {props.children}
@@ -223,7 +224,7 @@ export function Badge(props: BadgeProps) {
 }
 
 export interface EmptyStateProps {
-  icon: IconName;
+  icon: string;
   title: string;
   hint?: string;
   /** Its action, below the texts. */
@@ -236,7 +237,7 @@ export function EmptyState(props: EmptyStateProps) {
     <View class="flex-1 items-center justify-center gap-4 p-12">
       <View class="h-14 w-14 items-center justify-center rounded-2xl border border-border bg-card shadow-card">
         <View class="h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
-          <Icon name={props.icon} size={20} color="primary" />
+          <Icon icon={props.icon} size={20} color="primary" />
         </View>
       </View>
       <View class="items-center gap-1">

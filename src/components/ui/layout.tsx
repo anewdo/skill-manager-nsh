@@ -1,5 +1,5 @@
 import { View, type Bounds, type JSX, type StyleProp, type ViewStyle } from "nsh";
-import { Icon, type IconName } from "../icon";
+import { Icon } from "./icon";
 import { cx } from "./cx";
 import { Label } from "./text";
 
@@ -144,7 +144,7 @@ export function ListGroup(props: ListGroupProps) {
 }
 
 export interface SectionProps {
-  icon: IconName;
+  icon: string;
   title: string;
   children?: JSX.Element;
 }
@@ -155,7 +155,7 @@ export function Section(props: SectionProps) {
     <Card>
       <View class="flex-row items-center gap-2.5 px-5 pt-4 pb-3">
         <View class="h-7 w-7 items-center justify-center rounded-(--radius-md) bg-primary/10">
-          <Icon name={props.icon} color="primary" size={15} />
+          <Icon icon={props.icon} color="primary" size={15} />
         </View>
         <Label variant="strong">{props.title}</Label>
       </View>

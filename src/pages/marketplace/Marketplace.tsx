@@ -1,5 +1,6 @@
 import { List, View, windowSize } from "nsh";
-import type { IconName } from "../../components/icon";
+import { ArrowUp, BookOpen, RefreshCw, Search, SearchX, Store, Upload } from "nsh-icon-lucide";
+import { githubMark } from "../../components/brand-icons";
 import {
   Banner,
   Button,
@@ -44,10 +45,10 @@ const tabKeys: Record<MarketplaceTab, MessageKey> = {
   url: "marketplace.tab.url",
 };
 
-const tabIcons: Record<MarketplaceTab, IconName> = {
-  square: "bookOpen",
-  local: "upload",
-  url: "github",
+const tabIcons: Record<MarketplaceTab, string> = {
+  square: BookOpen,
+  local: Upload,
+  url: githubMark,
 };
 
 export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: string) => void }) {
@@ -73,7 +74,7 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
             <Toolbar>
               <TextField
                 class="min-w-0 flex-1 max-w-[320px]"
-                icon="search"
+                icon={Search}
                 value={c.query()}
                 placeholder={text("marketplace.searchPlaceholder")}
                 clearLabel={text("common.clear")}
@@ -83,7 +84,7 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
               />
               <Button
                 label={text("common.refresh")}
-                icon="refresh"
+                icon={RefreshCw}
                 busy={c.loading()}
                 onPress={c.refresh}
                 testID="marketplace-refresh"
@@ -183,7 +184,7 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
             <If when={c.entries() !== null && c.filtered().length === 0}>
               {() => (
                 <EmptyState
-                  icon={c.searching() ? "searchX" : "store"}
+                  icon={c.searching() ? SearchX : Store}
                   title={c.searching() ? text("common.noMatches") : text("common.noSkills")}
                   hint={c.searching() ? undefined : text("marketplace.emptyHint")}
                 />
@@ -218,7 +219,7 @@ export function MarketplacePage(props: { store: AppStore; onOpenLibrary: (id: st
                   <If when={c.scrolled()}>
                     {() => (
                       <FloatingButton
-                        icon="arrowUp"
+                        icon={ArrowUp}
                         label={text("marketplace.backToTop")}
                         class="absolute right-6 bottom-6"
                         onPress={c.scrollToTop}

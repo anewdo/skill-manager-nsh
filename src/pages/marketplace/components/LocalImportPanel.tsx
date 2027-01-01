@@ -1,12 +1,13 @@
 import { List, Scroll, View } from "nsh";
 import { AgentBrand } from "../../../components/agent-brand";
-import { Icon } from "../../../components/icon";
+import { ChevronDown, ChevronRight, Download, Folder, Package, RefreshCw } from "nsh-icon-lucide";
 import {
   Badge,
   Banner,
   Button,
   Checkbox,
   EmptyState,
+  Icon,
   Label,
   ListGroup,
   ListRow,
@@ -48,7 +49,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
         <View class="flex-1" />
         <Button
           label={text("import.local.scan")}
-          icon="refresh"
+          icon={RefreshCw}
           variant="ghost"
           busy={c.localLoading()}
           disabled={c.localBusy()}
@@ -57,21 +58,21 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
         />
         <Button
           label={text("import.local.chooseFolder")}
-          icon="folder"
+          icon={Folder}
           disabled={c.localBusy()}
           onPress={c.chooseFolder}
           testID="import-local-folder"
         />
         <Button
           label={text("import.local.chooseZip")}
-          icon="package"
+          icon={Package}
           disabled={c.localBusy()}
           onPress={c.chooseZip}
           testID="import-local-zip"
         />
         <Button
           label={text("import.action", { count: c.localSelected() })}
-          icon="download"
+          icon={Download}
           variant="primary"
           busy={c.localChecking()}
           disabled={c.localBusy() || c.localSelected() === 0}
@@ -161,7 +162,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
       <If when={c.localRows().length === 0 && !c.localLoading()}>
         {() => (
           <EmptyState
-            icon="folder"
+            icon={Folder}
             title={text("common.noSkills")}
             hint={text("import.local.emptyHint")}
           />
@@ -190,7 +191,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                       >
                         <If
                           when={groupAgentKey(group())}
-                          else={<Icon name="folder" size={18} />}
+                          else={<Icon icon={Folder} size={18} />}
                         >
                           {(key) => <AgentBrand agentKey={key()} size={20} />}
                         </If>
@@ -204,7 +205,7 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                             : text("import.local.groupRoots", { count: group().roots.length })}
                         </Label>
                         <Icon
-                          name={c.collapsedGroups().has(group().key) ? "chevronRight" : "chevronDown"}
+                          icon={c.collapsedGroups().has(group().key) ? ChevronRight : ChevronDown}
                         />
                       </ListRow>
                       <If when={!c.collapsedGroups().has(group().key)}>
