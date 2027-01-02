@@ -66,11 +66,13 @@ interface WorkspaceTarget {
 interface DeploymentRequest extends DeploymentChoice {
   targetKey: string;
   skillId: string;
+  description: string;
 }
 
 interface PresetToggleRequest {
   presetName: string;
   next: boolean;
+  description: string;
 }
 
 export interface PresetButtonView {
@@ -401,6 +403,7 @@ export function createAgentsController(store: AppStore) {
       return;
     }
     const key = candidateKey(target.key, entry.name);
+    const description = `${entry.display_name ?? entry.name} · ${targetName()} · ${entry.path}`;
     setKeyActive(cleanupPending, key, true);
     store.startOperation({
       kind: "clear_dangling_link",
@@ -413,17 +416,15 @@ export function createAgentsController(store: AppStore) {
       onTerminal: (snapshot) => {
         setKeyActive(cleanupPending, key, false);
         if (snapshot.state === "failed") {
-          store.notify("error", deployFailureText(text, store.errorText, snapshot.error));
+          store.notify({ tone: "error", title: text("operation.kind.clear_dangling_link"),
+            message: deployFailureText(text, store.errorText, snapshot.error), details: [description] });
         } else if (snapshot.state === "cancelled") {
-          store.notify("info", text("common.cancelled"));
+          store.toast("info", text("common.cancelled"));
         } else {
           const warningPath = snapshot.result;
-          store.notify(
-            warningPath === null ? "success" : "warning",
-            warningPath === null
-              ? text("agents.cleanup.done")
-              : text("agents.cleanup.backupFailed", { path: warningPath }),
-          );
+          if (warningPath === null) store.toast("success", text("agents.cleanup.done"));
+          else store.notify({ tone: "warning", title: text("operation.kind.clear_dangling_link"),
+            message: text("agents.cleanup.backupFailed", { path: warningPath }), details: [description, warningPath] });
         }
       },
     });
@@ -453,19 +454,18 @@ export function createAgentsController(store: AppStore) {
     manualRefresh.set({ source: readSource(), kind: "drawer" });
   }
 
-  function reportDeploymentFailure(failure: AppError): void {
+  function reportDeploymentFailure(failure: AppError, request: DeploymentRequest): void {
     const reason =
       failure.details !== null && typeof failure.details === "object"
         ? (failure.details as { reason?: unknown }).reason
         : undefined;
-    if (reason === "link_failed") {
-      store.notify("error", text("agents.deploy.linkFailed"));
-    } else if (failure.code === "NOT_FOUND") {
+    if (failure.code === "NOT_FOUND") {
       // 库记录已变化，同步列表以移除失效候选。
       void store.refreshSkills();
-    } else {
-      store.notify("error", deployFailureText(text, store.errorText, failure));
     }
+    store.notify({ tone: "error", title: text(request.next ? "operation.kind.deploy" : "operation.kind.undeploy"),
+      message: reason === "link_failed" ? text("agents.deploy.linkFailed") : deployFailureText(text, store.errorText, failure),
+      details: [request.description] });
   }
 
   /** Settles the captured request even if the user opened another target. */
@@ -479,11 +479,11 @@ export function createAgentsController(store: AppStore) {
     pendingDeployments.set(pending);
 
     if (snapshot.state === "cancelled") {
-      store.notify("info", text("common.cancelled"));
+      store.toast("info", text("common.cancelled"));
       return;
     }
     if (snapshot.state === "failed") {
-      reportDeploymentFailure(snapshot.error);
+      reportDeploymentFailure(snapshot.error, request);
       return;
     }
 
@@ -497,10 +497,8 @@ export function createAgentsController(store: AppStore) {
     }
     if (outcome.warning !== undefined) {
       if (outcome.warning === "backup_cleanup_failed") {
-        store.notify(
-          "warning",
-          text("agents.deploy.cleanupFailed", { path: outcome.warningPath ?? "" }),
-        );
+        store.notify({ tone: "warning", title: text(request.next ? "operation.kind.deploy" : "operation.kind.undeploy"),
+          message: text("agents.deploy.cleanupFailed", { path: outcome.warningPath ?? "" }), details: [request.description] });
       } else {
         console.warn(`[deploy] unknown warning=${JSON.stringify(outcome.warning)}`);
       }
@@ -540,6 +538,7 @@ export function createAgentsController(store: AppStore) {
     const request: DeploymentRequest = {
       targetKey: target.key,
       skillId: fresh.skill_id,
+      description: `${fresh.display_name} · ${targetName()} · ${target.root}`,
       next,
       mode,
     };
@@ -598,7 +597,7 @@ export function createAgentsController(store: AppStore) {
   /** Persists the chosen project history through the store's serialized settings queue. */
   function persistProjectHistory(next: string[]): void {
     store.saveSettings({ project_history: next }).catch((error: unknown) => {
-      store.notify("error", store.errorText(toAppError(error)));
+      store.notify({ tone: "error", title: text("operation.failed"), message: store.errorText(toAppError(error)) });
     });
   }
 
@@ -618,7 +617,7 @@ export function createAgentsController(store: AppStore) {
       }
       useProject(displayPath(picked));
     } catch (error) {
-      store.notify("error", store.errorText(toAppError(error)));
+      store.notify({ tone: "error", title: text("operation.failed"), message: store.errorText(toAppError(error)) });
     }
   }
 
@@ -635,8 +634,10 @@ export function createAgentsController(store: AppStore) {
   }
 
   function presetFailureText(failure: PresetSkillFailure): string {
-    return text("agents.presets.failure", {
+    const agent = store.agents().find((item) => item.key === failure.agentKey)?.display_name ?? failure.agentKey;
+    return text("presets.notice.failure", {
       skill: failure.skillName,
+      agent,
       reason: deployFailureText(text, store.errorText, failure.error),
     });
   }
@@ -646,32 +647,23 @@ export function createAgentsController(store: AppStore) {
     snapshot: OperationTerminal<PresetDeploymentOutcome>,
   ): void {
     if (snapshot.state === "cancelled") {
-      store.notify("info", text("common.cancelled"));
+      store.toast("info", text("common.cancelled"));
       return;
     }
     if (snapshot.state === "failed") {
-      store.notify(
-        "error",
-        deployFailureText(text, store.errorText, snapshot.error),
-      );
+      store.notify({ tone: "error", title: text("operation.kind.preset_sync"),
+        message: deployFailureText(text, store.errorText, snapshot.error), details: [request.description] });
       return;
     }
     const outcome = snapshot.result;
-    const summary = text(
-      request.next ? "presets.notice.enabled" : "presets.notice.disabled",
-      {
-        name: request.presetName,
-        changed: outcome.changed,
-      },
-    );
-    if (outcome.failures.length === 0) {
-      store.notify("success", summary);
+    if (outcome.failures.length > 0) {
+      store.notify({ tone: "warning", title: text("operation.kind.preset_sync"),
+        message: text("notification.presetFailures", { name: request.presetName, count: outcome.failures.length }),
+        details: [request.description, ...outcome.failures.map(presetFailureText)] });
     } else {
-      const shown = outcome.failures.slice(0, 3).map(presetFailureText).join(" · ");
-      store.notify(
-        "warning",
-        `${summary} · ${shown}${outcome.failures.length > 3 ? " …" : ""}`,
-      );
+      store.toast("success", text(request.next ? "presets.notice.enabled" : "presets.notice.disabled", {
+        name: request.presetName, changed: outcome.changed,
+      }));
     }
   }
 
@@ -696,6 +688,7 @@ export function createAgentsController(store: AppStore) {
     const request: PresetToggleRequest = {
       presetName: preset.name,
       next,
+      description: `${preset.name} · ${targetName()} · ${target.root}`,
     };
     store.startPresetOperation(preset.id, {
       kind: "preset_sync",

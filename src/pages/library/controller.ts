@@ -1,7 +1,7 @@
 import { LibraryNative } from "skills-manager-nsh-native";
 import { computed, resource, signal } from "nsh";
 import { agentKeysForSkills } from "../../lib/deploy";
-import { libraryRecoveryPath, toAppError } from "../../lib/errors";
+import { toAppError } from "../../lib/errors";
 import { deleteSkills } from "../../lib/library";
 import { pendingOperations } from "../../lib/queue";
 import { applyUpdate, checkUpdates } from "../../lib/update";
@@ -33,7 +33,7 @@ export type LibraryController = ReturnType<typeof createLibraryController>;
 
 /**
  * The library page's state and what the user can do on it. Results are
- * reported as toasts; progress shows in the app-wide operations indicator.
+ * reported through the store; progress shows in the app-wide operations indicator.
  */
 export function createLibraryController(store: AppStore) {
   const text = store.text;
@@ -140,7 +140,8 @@ export function createLibraryController(store: AppStore) {
   });
 
   function fail(error: unknown): void {
-    store.notify("error", store.errorText(toAppError(error)));
+    const message = store.errorText(toAppError(error));
+    store.notify({ tone: "error", title: text("operation.failed"), message });
   }
 
   // Selection
@@ -290,7 +291,7 @@ export function createLibraryController(store: AppStore) {
         ],
       },
       run: (task) => deleteSkills(items, task),
-      onTerminal: reportDelete,
+      onTerminal: (snapshot) => reportDelete(snapshot, items),
     });
   }
 
@@ -335,9 +336,9 @@ export function createLibraryController(store: AppStore) {
       return;
     }
     const activeChecks = checkingIds();
-    const ids = skills()
-      .filter((skill) => hasRemoteSource(skill.source) && !activeChecks.has(skill.id) && !skillBusy(skill.id))
-      .map((skill) => skill.id);
+    const candidates = skills()
+      .filter((skill) => hasRemoteSource(skill.source) && !activeChecks.has(skill.id) && !skillBusy(skill.id));
+    const ids = candidates.map((skill) => skill.id);
     if (ids.length === 0) {
       return;
     }
@@ -347,7 +348,7 @@ export function createLibraryController(store: AppStore) {
       run: (task) => checkUpdates(ids, task),
       onTerminal: (snapshot) => {
         checking.set(false);
-        reportCheck(snapshot);
+        reportCheck(snapshot, candidates);
       },
     });
   }
@@ -364,8 +365,7 @@ export function createLibraryController(store: AppStore) {
         const remaining = new Set(checkingIds());
         remaining.delete(skill.id);
         checkingIds.set(remaining);
-        const name = skillById(skills(), skill.id)?.displayName ?? skill.id;
-        reportCheck(snapshot, name);
+        reportCheck(snapshot, [skill], skill.displayName);
       },
     });
   }
@@ -383,7 +383,7 @@ export function createLibraryController(store: AppStore) {
 
   function reportFailure(snapshot: OperationTerminal): void {
     if (snapshot.state === "cancelled") {
-      store.notify("info", text("common.cancelled"));
+      store.toast("info", text("common.cancelled"));
     } else if (snapshot.state === "failed") {
       const target = locallyModifiedSkill(snapshot.error);
       if (target === null) fail(snapshot.error);
@@ -391,7 +391,7 @@ export function createLibraryController(store: AppStore) {
     }
   }
 
-  function reportCheck(snapshot: OperationTerminal<CheckUpdatesReport>, singleCheckName?: string): void {
+  function reportCheck(snapshot: OperationTerminal<CheckUpdatesReport>, submitted: readonly InstalledSkill[], singleCheckName?: string): void {
     if (snapshot.state !== "succeeded") {
       reportFailure(snapshot);
       return;
@@ -399,36 +399,36 @@ export function createLibraryController(store: AppStore) {
     const result = snapshot.result;
     const failed = result.failed.length;
     const available = result.checked.filter((item) => item.update_state === "available").length;
+    let summary: string;
     if (result.cancelled) {
-      store.notify(failed > 0 ? "warning" : "info", text("library.notice.checkCancelled", {
-        checked: result.checked.length, count: available, failed,
-      }));
-      return;
+      summary = text("library.notice.checkCancelled", { checked: result.checked.length, count: available, failed });
+    } else if (failed > 0) {
+      summary = text(available === 0 ? "library.notice.checkFailed" : "library.notice.checkDoneFailed", { count: available, failed });
+    } else if (singleCheckName !== undefined) {
+      summary = text(available > 0 ? "library.notice.checkOneAvailable" : "library.notice.checkOneUpToDate", { name: singleCheckName });
+    } else {
+      summary = available === 0 ? text("library.notice.checkNone") : text("library.notice.checkDone", { count: available });
     }
-    if (singleCheckName !== undefined) {
-      if (failed > 0) {
-        store.notify("warning", store.errorText(result.failed[0].error));
-        return;
-      }
-      store.notify(
-        available > 0 ? "info" : "success",
-        text(available > 0 ? "library.notice.checkOneAvailable" : "library.notice.checkOneUpToDate",
-          { name: singleCheckName }),
-      );
-      return;
+    if (failed > 0) {
+      const submittedById = new Map(submitted.map((skill) => [skill.id, skill]));
+      const processedIds = new Set([...result.failed, ...result.checked].map((item) => item.id));
+      store.notify({ tone: "warning", title: text("operation.kind.check_updates"), message: summary,
+        details: [
+          ...result.failed.map((item) => {
+            const skill = submittedById.get(item.id);
+            return `${skill?.displayName ?? item.id} · ${skill?.rootRelpath ?? item.id} · ${store.errorText(item.error)}`;
+          }),
+          ...result.checked.map((item) => text(item.update_state === "available"
+            ? "library.notice.checkOneAvailable" : "library.notice.checkOneUpToDate", { name: item.display_name })),
+          ...submitted.filter((skill) => result.cancelled && !processedIds.has(skill.id)).map((skill) =>
+            `${skill.displayName} · ${skill.rootRelpath} · ${text("common.cancelled")}`),
+        ] });
+    } else {
+      store.toast(result.cancelled || available > 0 ? "info" : "success", summary);
     }
-    if (failed === 0) {
-      store.notify("success", available === 0
-        ? text("library.notice.checkNone")
-        : text("library.notice.checkDone", { count: available }));
-      return;
-    }
-    store.notify("warning", available === 0
-      ? text("library.notice.checkFailed", { failed })
-      : text("library.notice.checkDoneFailed", { count: available, failed }));
   }
 
-  function reportDelete(snapshot: OperationTerminal<DeleteReport>): void {
+  function reportDelete(snapshot: OperationTerminal<DeleteReport>, submitted: readonly InstalledSkill[]): void {
     if (snapshot.state !== "succeeded") {
       reportFailure(snapshot);
       return;
@@ -438,27 +438,30 @@ export function createLibraryController(store: AppStore) {
     const failures = result.failed;
     clearSelection();
     selecting.set(false);
-    if (!result.cancelled && deleted === 0 && failures.length === 1) {
-      fail(failures[0].error);
-      return;
-    }
     const summary = failures.length === 0
       ? text("library.notice.deleteDone", { count: deleted })
       : text("library.notice.deletePartial", { count: deleted, failed: failures.length });
-    store.notify(
-      failures.length > 0 ? "warning" : result.cancelled ? "info" : "success",
-      result.cancelled ? `${summary} · ${text("common.cancelled")}` : summary,
-    );
-    for (const failure of failures) {
-      if (libraryRecoveryPath(failure.error) !== null) {
-        store.notify("warning", store.errorText(failure.error));
+    const message = result.cancelled ? `${summary} · ${text("common.cancelled")}` : summary;
+    if (failures.length > 0 || result.deleted.some((item) => item.cleanupWarning)) {
+      const removedById = new Map(result.deleted.map((item) => [item.id, item]));
+      const failedById = new Map(failures.map((item) => [item.id, item]));
+      const abnormalDetails: string[] = [];
+      const otherDetails: string[] = [];
+      for (const skill of submitted) {
+        const removed = removedById.get(skill.id);
+        const failure = failedById.get(skill.id);
+        const status = failure ? store.errorText(failure.error)
+          : removed ? text("library.notice.deleteDone", { count: 1 }) : text("common.cancelled");
+        const cleanup = removed?.cleanupWarning;
+        const detail = `${skill.displayName} · ${skill.rootRelpath} · ${status}${cleanup
+          ? ` · ${text("library.notice.deleteCleanupWarning", { detail: cleanup })}` : ""}`;
+        (failure || cleanup ? abnormalDetails : otherDetails).push(detail);
       }
-    }
-    const cleanupDetails = result.deleted
-      .map((item) => item.cleanupWarning)
-      .filter((warning): warning is string => warning != null && warning.length > 0);
-    if (cleanupDetails.length > 0) {
-      store.notify("warning", text("library.notice.deleteCleanupWarning", { detail: cleanupDetails.join("; ") }));
+      store.notify({ tone: "warning", title: text("operation.kind.delete"),
+        message: result.deleted.some((item) => item.cleanupWarning)
+          ? `${message} · ${text("notification.cleanupFailures")}` : message, details: [...abnormalDetails, ...otherDetails] });
+    } else {
+      store.toast(result.cancelled ? "info" : "success", message);
     }
   }
 
@@ -467,7 +470,7 @@ export function createLibraryController(store: AppStore) {
       reportFailure(snapshot);
       return;
     }
-    store.notify("success", text("library.notice.renamed", { name: snapshot.result.displayName }));
+    store.toast("success", text("library.notice.renamed", { name: snapshot.result.displayName }));
   }
 
   function reportUpdate(snapshot: OperationTerminal<UpdateOutcome>): void {
@@ -477,12 +480,13 @@ export function createLibraryController(store: AppStore) {
     }
     const result = snapshot.result;
     if (result.copyFailures.length > 0) {
-      store.notify("warning", text("library.notice.updatedCopiesFailed", {
-        paths: result.copyFailures.map((failure) => failure.path).join(", "),
-      }));
+      store.notify({ tone: "warning", title: text("operation.kind.apply_update"),
+        message: `${text("library.notice.updated", { name: result.skill.displayName })} · ${text("notification.copyFailures", { count: result.copyFailures.length })}`,
+        details: result.copyFailures.map((failure) => text("library.notice.updatedCopiesFailed", { paths: failure.path })),
+      });
       return;
     }
-    store.notify("success", text("library.notice.updated", { name: result.skill.displayName }));
+    store.toast("success", text("library.notice.updated", { name: result.skill.displayName }));
   }
 
   return {

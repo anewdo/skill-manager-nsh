@@ -16,11 +16,11 @@ function setup() {
     onProgress: (snapshot) => downloads.sample(snapshot),
     onTerminal: (snapshot) => downloads.forget(snapshot.id),
   });
-  downloads = createDownloads(queue.operations, queue.dismissFailed);
+  downloads = createDownloads(queue.operations);
   return { queue, downloads };
 }
 
-test("closing and clearing failures release their records while active tasks stay visible", async () => {
+test("failed operations leave the task list while active tasks stay visible", async () => {
   const { queue, downloads } = setup();
   const installGate = deferred();
   const localGate = deferred();
@@ -35,14 +35,12 @@ test("closing and clearing failures release their records while active tasks sta
   expect(downloads.queue().map((item) => item.id)).toEqual([install, local, url]);
   localGate.reject({ code: "IO", message: "locked", retryable: false });
   await localDone.promise;
-  expect(downloads.queue().map((item) => item.id)).toEqual([install, url, local]);
-  downloads.dismiss(local);
+  expect(downloads.queue().map((item) => item.id)).toEqual([install, url]);
   expect(queue.operation(local)).toBeNull();
   const failedDone = deferred();
   const failed = queue.start({ kind: "import_local", run: async () => { throw new Error("failed"); },
     onTerminal: () => failedDone.resolve() });
   await failedDone.promise;
-  downloads.clearFailed();
   expect(queue.operation(failed)).toBeNull();
   expect(downloads.queue().map((item) => item.id)).toEqual([install, url]);
   installGate.resolve();
@@ -50,7 +48,7 @@ test("closing and clearing failures release their records while active tasks sta
   expect(queue.operations()).toEqual({});
 });
 
-test("terminal handling drops transfer samples and displayed speed before failed dismissal", async () => {
+test("terminal handling drops failed tasks and their transfer samples and displayed speed", async () => {
   const originalNow = Date.now;
   const originalInterval = globalThis.setInterval;
   let now = 0;
@@ -78,7 +76,6 @@ test("terminal handling drops transfer samples and displayed speed before failed
     expect(downloads.speeds()).toEqual({});
     tick();
     expect(downloads.speeds()).toEqual({});
-    downloads.dismiss(id);
     expect(queue.operations()).toEqual({});
   } finally {
     Date.now = originalNow;

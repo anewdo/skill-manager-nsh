@@ -155,7 +155,7 @@ export function createMarketplaceController(store: AppStore) {
     try {
       await store.saveSettings({ show_market_avatars: value });
     } catch (error) {
-      store.notify("error", store.errorText(toAppError(error)));
+      store.notify({ tone: "error", title: store.text("operation.failed"), message: store.errorText(toAppError(error)) });
     }
   }
 
@@ -212,7 +212,7 @@ export function createMarketplaceController(store: AppStore) {
         throw appError("INTERNAL", "failed to open the skills.sh detail page");
       }
     } catch (error) {
-      store.notify("error", store.errorText(toAppError(error)));
+      store.notify({ tone: "error", title: store.text("operation.failed"), message: store.errorText(toAppError(error)) });
     }
   }
 

@@ -12,7 +12,8 @@ export type LabelTone =
   | "success"
   | "warning"
   | "info"
-  | "onPrimary";
+  | "onPrimary"
+  | "inverse";
 
 const variantClass: Record<LabelVariant, string> = {
   title: "text-lg font-semibold",
@@ -31,6 +32,7 @@ const toneClass: Record<LabelTone, string> = {
   warning: "text-warning",
   info: "text-info",
   onPrimary: "text-primary-foreground",
+  inverse: "text-background",
 };
 
 export interface LabelProps {

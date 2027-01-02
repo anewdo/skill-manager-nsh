@@ -79,7 +79,7 @@ test("an interval boundary counts as due and unsupported values fall back to thr
   expect(fallback.ids).toEqual(["old"]);
 });
 
-test("plans due checks with session attempts, failure backoff and a startup delay", () => {
+test("plans due checks with session attempts and failure backoff", () => {
   const attempts = new Map([
     [
       "backoff",
@@ -100,10 +100,9 @@ test("plans due checks with session attempts, failure backoff and a startup dela
     3,
     NOW,
     attempts,
-    NOW + 5 * 60 * 1000,
   );
-  expect(plan.ids).toEqual([]);
-  expect(plan.nextAt).toBe(NOW + 5 * 60 * 1000);
+  expect(plan.ids).toEqual(["never"]);
+  expect(plan.nextAt).toBe(NOW + 30 * 60 * 1000);
 
   const immediate = planUpdateChecks(
     [
@@ -113,7 +112,6 @@ test("plans due checks with session attempts, failure backoff and a startup dela
     3,
     NOW,
     attempts,
-    null,
   );
   expect(immediate.ids).toEqual(["stale"]);
   expect(immediate.nextAt).toBe(NOW + 30 * 60 * 1000);
@@ -135,7 +133,6 @@ test("orders due Skills by their latest attempt so failures do not starve others
     3,
     NOW,
     attempts,
-    null,
   );
   expect(plan.ids).toEqual(["never", "stale", "failing"]);
 });

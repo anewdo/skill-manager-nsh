@@ -47,7 +47,6 @@ function dueAtFor(
   intervalMs: number,
   now: number,
   attempt: UpdateCheckAttempt | undefined,
-  notBefore: number | null,
 ): { dueAt: number; checkedAt: number | null } | null {
   if (!hasRemoteSource(skill)) {
     return null;
@@ -55,7 +54,7 @@ function dueAtFor(
   const checkedAt = checkedAtFor(skill, attempt);
   const baseDue = checkedAt === null ? now : checkedAt + intervalMs;
   return {
-    dueAt: Math.max(baseDue, attempt?.retryAt ?? 0, notBefore ?? 0),
+    dueAt: Math.max(baseDue, attempt?.retryAt ?? 0),
     checkedAt,
   };
 }
@@ -66,14 +65,13 @@ export function planUpdateChecks(
   intervalHours: number,
   now: number,
   attempts: ReadonlyMap<string, UpdateCheckAttempt> = new Map(),
-  notBefore: number | null = null,
 ): UpdateCheckPlan {
   const intervalMs = normalizeUpdateCheckInterval(intervalHours) * HOUR_MS;
   const due: { id: string; attemptedAt: number; name: string }[] = [];
   let nextAt: number | null = null;
   for (const skill of skills) {
     const attempt = attempts.get(skill.id);
-    const schedule = dueAtFor(skill, intervalMs, now, attempt, notBefore);
+    const schedule = dueAtFor(skill, intervalMs, now, attempt);
     if (schedule === null) {
       continue;
     }

@@ -1,9 +1,9 @@
 import { List, View } from "nsh";
 import { Download, Search } from "nsh-icon-lucide";
 import { githubMark } from "../../../components/brand-icons";
-import { Badge, Banner, Button, Checkbox, EmptyState, Label, ListRow, Modal, Notices, Spinner, TextField, Toolbar } from "../../../components/ui";
+import { Banner, Button, Checkbox, EmptyState, Label, ListRow, Notices, Spinner, TextField, Toolbar } from "../../../components/ui";
 import type { MessageKey } from "../../../i18n";
-import type { AppError, LocalImportItem, UrlCandidate } from "../../../lib/types";
+import type { AppError, UrlCandidate } from "../../../lib/types";
 import type { AppStore } from "../../../store";
 import type { UrlImportController } from "../url-import-controller";
 
@@ -50,16 +50,6 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
             <Button label={text("common.retry")} variant="ghost" size="sm" onPress={() => void c.discover()} />
           </Banner>}
         </If>
-        <If when={c.pendingId()}>
-          {() => <Banner tone="info" message={text("import.running")}>
-            <Button label={text("common.cancel")} variant="ghost" size="sm" onPress={c.cancel} testID="import-url-cancel" />
-          </Banner>}
-        </If>
-        <If when={c.summary()}>
-          {(summary) => <Banner tone="info" message={summary()} testID="import-url-summary">
-            <Button label={text("import.local.results")} variant="ghost" size="sm" onPress={() => c.reportOpen.set(true)} testID="import-url-results" />
-          </Banner>}
-        </If>
         <If when={c.discovery()}>
           {(discovery) => <View class="gap-1">
             <Label variant="caption" tone="muted" selectable>{`${discovery().repository} · ${discovery().git_ref} · ${discovery().revision.slice(0, 12)}`}</Label>
@@ -73,7 +63,7 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
       <If when={c.discovery() !== null && c.candidates().length === 0}>
         {() => <EmptyState icon={githubMark} title={text("common.noSkills")} hint={text("import.url.emptyHint")} />}
       </If>
-      <If when={c.discovery() === null && !c.loading() && c.error() === null && c.report() === null}>
+      <If when={c.discovery() === null && !c.loading() && c.error() === null}>
         {() => <EmptyState icon={githubMark} title={text("import.url.initial")} />}
       </If>
       <If when={c.candidates().length > 0}>
@@ -105,29 +95,6 @@ export function UrlImportPanel(props: { store: AppStore; controller: UrlImportCo
           </List>
         </>}
       </If>
-      <Modal open={c.reportOpen()} title={text("import.local.results")} size="lg"
-        closeLabel={text("common.close")} onClose={() => c.reportOpen.set(false)}>
-        <List<LocalImportItem> each={c.report()?.items ?? []} keyExtractor={(item) => item.candidate_id}
-          estimatedItemSize={104} class="h-[360px]" contentClass="gap-2" testID="import-url-result-list">
-          {(item) => <ListRow>
-            <View class="flex-1 gap-1">
-              <View class="flex-row items-center gap-2">
-                <Label variant="strong">{item().name}</Label>
-                <Badge label={text(`import.local.status.${item().status}`)} tone={item().status === "failed" ? "danger" : item().status === "cancelled" ? "neutral" : "success"} />
-              </View>
-              <Label variant="caption" tone="muted">{item().path || "/"}</Label>
-              <If when={item().skill?.displayName !== item().name ? item().skill?.displayName ?? null : null}>
-                {(name) => <Label variant="caption">{"→ " + name()}</Label>}
-              </If>
-              <If when={item().error}>{(error) => <Label variant="caption" tone="danger">{props.store.errorText(error())}</Label>}</If>
-            </View>
-            <If when={item().skill?.source}>
-              {() => <Button label={text("nav.library")} size="sm" variant="ghost"
-                onPress={() => { c.reportOpen.set(false); props.onOpenLibrary(item().skill!.id); }} />}
-            </If>
-          </ListRow>}
-        </List>
-      </Modal>
     </View>
   );
 }

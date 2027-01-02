@@ -364,10 +364,11 @@ test("queue start defers run and settles a synchronous throw as failed", async (
 
   expect(ran).toBe(false);
   expect(queue.operation(id)?.state).toBe("queued");
-  await queue.finished(id);
+  const terminal = await queue.finished(id);
   expect(ran).toBe(true);
-  expect(queue.operation(id)?.state).toBe("failed");
-  expect(queue.operation(id)?.error?.code).toBe("CONFLICT");
+  expect(terminal.state).toBe("failed");
+  expect(terminal.error?.code).toBe("CONFLICT");
+  expect(queue.operation(id)).toBeNull();
 });
 
 test("a network task cancelled while waiting for the write lock releases the queue without committing", async () => {

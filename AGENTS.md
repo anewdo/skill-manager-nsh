@@ -17,8 +17,8 @@ App.tsx                    # nsh UI 入口（外壳、页面保活）
 theme.json                 # 设计令牌：Light / Dark 两套颜色与圆角，nsh.json 的 "theme" 指向它
 nsh.json                   # mixed 工程配置，dependencies 指向 ext/ 下的原生 crate
 assets/                    # 被 TSX 导入的图片资源
-src/store/                 # index.ts（应用状态与操作跟踪）、downloads.ts（下载队列）、toasts.ts
-src/shell/                 # 侧边栏导航与全局任务指示
+src/store/                 # index.ts（应用状态与操作跟踪）、downloads.ts（任务队列）、toasts.ts、notifications.ts
+src/shell/                 # 侧边栏导航、底部状态栏与通知中心
 src/lib/                   # api.ts（参数转换、摘要用途和临时任务）、types.ts（前端 DTO）、errors.ts、format.ts、operation-text.ts
 src/i18n/                  # zh_CN.ts / en.ts 文案表与 index.ts（translate、MessageKey）
 src/components/ui/         # shadcn 式通用 UI 层：包装 nsh/base 无样式原语与 nsh-icon（ui/icon.tsx），提供带主题令牌、variant/size/slot 的通用控件
@@ -71,7 +71,7 @@ ext/skills-manager-nsh-native/src/core/sources/ # common.rs：来源共用类型
 
 - 页面首次打开后保持挂载（`App.tsx` 的 `PageSlot`），切页只切换显示。页面状态放在各自的 `controller.ts`，共享状态放在 `src/store/`。
 - 长列表用 `nsh` 的 `List`（虚拟化、回收行）；小规模固定内容用 `Scroll` + `Each`。
-- 对话框统一用 `Modal`，操作结果统一用 `store.notify` 的 Toast，进行中的操作统一显示在侧边栏底部的任务指示里。
+- 简短结果用 `store.toast`，需要确认的结果用 `store.notify`。底部状态栏左侧管理任务，右侧铃铛管理通知。详情与确认用 `Modal`，见[操作反馈规范](docs/reference/feedback.md)。
 - `nsh test` 的无界面运行会读写真实的 `~/.skills-manager-nsh`。常驻测试只做不改变已保存设置和技能库的操作；会安装、删除或改设置的实机验收脚本放在 `temp/`，用完删除。
 
 ## 验证与文档

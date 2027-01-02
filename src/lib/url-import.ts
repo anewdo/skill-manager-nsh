@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import { appError, toAppError } from "./errors";
 import { emitProgress } from "./operation";
 import { skillRootPath } from "./library";
+import { localImportItemFromOutcome } from "./local-import-model";
 import { appDataDirectory } from "./paths";
 import { requireLibraryDirectory } from "./skill-file";
 import { cancelledOperationError } from "./queue";
@@ -333,16 +334,7 @@ export function createUrlImportSession(): UrlImportSession {
               staged.dispose();
             }
             bySource.set(candidate.source.sourceKey, outcome.skill);
-            const item: LocalImportItem = {
-              candidate_id: candidate.id,
-              name: candidate.name,
-              path: candidate.path,
-              status: "added",
-              skill: outcome.skill,
-              error: null,
-              unmanaged_copy: null,
-            };
-            report.items.push(item);
+            report.items.push(localImportItemFromOutcome(candidate, outcome));
             completed.add(candidate.id);
           } catch (error) {
             const failure = toAppError(error);

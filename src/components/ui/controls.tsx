@@ -12,6 +12,7 @@ import { Icon } from "./icon";
 import { cx } from "./cx";
 import { IconButton } from "./button";
 import { Label } from "./text";
+import { useFeedbackBoundary } from "./floating-feedback";
 
 /** Shared box and interaction classes for input and dropdown triggers. */
 export const controlTriggerClass =
@@ -208,9 +209,11 @@ export interface PageTabsProps<T extends string> {
  * indicator, so it slides from the tab left to the one picked.
  */
 export function PageTabs<T extends string>(props: PageTabsProps<T>) {
+  const boundary = useFeedbackBoundary();
   return (
     <Tabs
       class={cx("flex-row gap-6 border-b border-border px-6", props.class)}
+      {...boundary}
       indicatorClass="bottom-0 h-0.5 rounded-full bg-primary"
     >
       <Each of={props.options}>

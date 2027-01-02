@@ -30,7 +30,7 @@ async function withLibrary(run: (fixture: {
   store: ReturnType<typeof createAppStore>;
   controller: ReturnType<typeof createLibraryController>;
   records: Map<string, InstalledSkill>;
-  notices: { tone: string; message: string }[];
+  notices: { tone: string; message: string; details?: readonly string[] }[];
   nextTerminal(): Promise<void>;
 }) => Promise<void>) {
   const original = {
@@ -40,7 +40,7 @@ async function withLibrary(run: (fixture: {
     canonicalize: SourcesNative.canonicalize, download: SourcesNative.download,
   };
   const records = new Map(["one", "two"].map((id) => [id, skill(id)]));
-  const notices: { tone: string; message: string }[] = [];
+  const notices: { tone: string; message: string; details?: readonly string[] }[] = [];
   let terminal = deferred();
   StoreNative.skills = async () => [...records.values()];
   StoreNative.skill = async (id) => records.get(id) ?? null;
@@ -58,7 +58,8 @@ async function withLibrary(run: (fixture: {
   try {
     const store = createAppStore();
     store.skills.set([...records.values()]);
-    store.notify = (tone, message) => { notices.push({ tone, message }); };
+    store.notify = ({ tone, message, details }) => { notices.push({ tone, message, details }); };
+    store.toast = (tone, message) => { notices.push({ tone, message }); };
     const startOperation = store.startOperation;
     store.startOperation = <T>(input: StartOperationInput<T>) => startOperation({
       ...input, onTerminal: (snapshot) => { input.onTerminal?.(snapshot); terminal.resolve(); },
@@ -169,10 +170,12 @@ test("mixed deletion checks each authorization and preserves partial results acr
     await finished;
     await refreshed.promise;
     expect(calls).toEqual([["one", true], ["two", false], ["three", false], ["four", false]]);
-    expect(notices).toEqual([
-      { tone: "warning", message: "已删除 2 个，1 个失败 · 已取消" },
-      { tone: "warning", message: "部分残留文件未能清理：/library/.backup" },
-    ]);
+    expect(notices.length).toBe(1);
+    expect(notices[0].tone).toBe("warning");
+    expect(notices[0].message).toBe(`已删除 2 个，1 个失败 · 已取消 · ${store.text("notification.cleanupFailures")}`);
+    expect(notices[0].details?.length).toBe(5);
+    expect(notices[0].details?.some((detail) => detail.includes("/library/.backup"))).toBe(true);
+    expect(notices[0].details?.some((detail) => detail.includes("two") && detail.includes(store.text("error.local_modified")))).toBe(true);
     expect(store.skills().find((item) => item.id === "two")?.localState).toBe("modified");
     const retry = nextTerminal();
     c.requestDelete(["two"]);
@@ -211,7 +214,11 @@ test("update checks report queued cancellation, completion and partial cancellat
     const partial = nextTerminal();
     c.checkAll();
     await partial;
-    expect(notices).toEqual([{ tone: "warning", message: "已检查 1 个，0 个有更新，1 个失败 · 已取消" }]);
+    expect(notices.length).toBe(1);
+    expect(notices[0].tone).toBe("warning");
+    expect(notices[0].message).toBe("已检查 1 个，0 个有更新，1 个失败 · 已取消");
+    expect(notices[0].details?.length).toBe(3);
+    expect(notices[0].details?.[0].includes("two")).toBe(true);
   });
 });
 
@@ -226,9 +233,10 @@ test("partial deletion reports the preserved original backup path", async () => 
     c.requestDelete(["one", "two"]);
     c.confirmDelete();
     await finished;
-    expect(notices).toEqual([
-      { tone: "warning", message: "已删除 1 个，1 个失败" },
-      { tone: "warning", message: store.text("error.library_rollback_failed", { path }) },
-    ]);
+    expect(notices.length).toBe(1);
+    expect(notices[0].tone).toBe("warning");
+    expect(notices[0].message).toBe("已删除 1 个，1 个失败");
+    expect(notices[0].details?.length).toBe(2);
+    expect(notices[0].details?.[0]).toBe(`two · two · ${store.text("error.library_rollback_failed", { path })}`);
   });
 });

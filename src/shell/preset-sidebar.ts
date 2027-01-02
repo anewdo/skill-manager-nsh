@@ -138,7 +138,7 @@ export function createPresetSidebarController(store: AppStore) {
       await store.deletePreset(target.id);
       deleteTarget.set(null);
     } catch (error) {
-      store.notify("error", store.errorText(toAppError(error)));
+      store.notify({ tone: "error", title: store.text("operation.kind.preset_sync"), message: store.errorText(toAppError(error)) });
     } finally {
       deleteBusy.set(false);
     }

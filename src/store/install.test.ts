@@ -11,9 +11,10 @@ function deferred<T = void>() {
   return { promise, resolve, reject };
 }
 
-test("restarting a resolved marketplace source releases its old retry and shares one pending status", async () => {
+test("install notification retries survive task cleanup and prevent duplicate pending installs", async () => {
   const original = { register: TasksNative.register, cancel: TasksNative.cancel, unregister: TasksNative.unregister,
-    validate: LibraryNative.validateInstallSource, stage: SourcesNative.stageSnapshot, fetch: SourcesNative.fetchSnapshot };
+    validate: LibraryNative.validateInstallSource, commit: LibraryNative.commitPrepared,
+    stage: SourcesNative.stageSnapshot, fetch: SourcesNative.fetchSnapshot };
   let started = deferred();
   let finished = deferred();
   let download = deferred<StagedSkill>();
@@ -28,22 +29,28 @@ test("restarting a resolved marketplace source releases its old retry and shares
     sourceKey: "github:owner/repo/market-name", subpath: null };
   const resolved: SkillSource = { ...source, sourceKey: "github:owner/repo/skills/real-directory", subpath: "skills/real-directory" };
   const label = { name: "market-name", source: "owner/repo" };
+  const installed: InstalledSkill = { id: "real-directory", displayName: "demo", rootRelpath: "real-directory", rootKey: "real-directory",
+    source: resolved, installedRevision: null, remoteRevision: null, baselineHash: null, protectionHash: null,
+    currentHash: null, localState: "clean", updateState: "unknown", updateCheckedAt: null,
+    createdAt: 1, updatedAt: 1, lastError: null };
+  LibraryNative.commitPrepared = async () => ({ skill: installed, reused: false, updated: false, unmanagedCopy: null, copyFailures: [] });
   try {
     const store = createAppStore();
     store.startInstall(source, label);
     await started.promise;
     download.reject({ code: "NETWORK", message: "offline", retryable: true });
     await finished.promise;
-    const failed = store.downloads.queue()[0].id;
+    const failed = store.notifications()[0];
+    expect(store.downloads.queue()).toEqual([]);
     expect(store.installStatus(source)).toBe("available");
     started = deferred();
     finished = deferred();
     download = deferred<StagedSkill>();
     store.startInstall(resolved, label);
-    store.retryOperation(failed);
+    failed.retry?.();
     await started.promise;
     expect(store.downloads.queue().length).toBe(1);
-    expect(store.downloads.queue()[0].id === failed).toBe(false);
+    expect(store.retryingNotifications().has(failed.id)).toBe(true);
     expect(store.installStatus(source)).toBe("installing");
     expect(store.installStatus(resolved)).toBe("installing");
     expect(attempts).toBe(2);
@@ -60,24 +67,83 @@ test("restarting a resolved marketplace source releases its old retry and shares
     await started.promise;
     download.reject({ code: "NETWORK", message: "offline", retryable: true });
     await finished.promise;
-    const stale = store.downloads.queue()[0].id;
-    const installed: InstalledSkill = { id: "real-directory", displayName: "demo", rootRelpath: "real-directory", rootKey: "real-directory",
-      source: resolved, installedRevision: null, remoteRevision: null, baselineHash: null, protectionHash: null,
-      currentHash: null, localState: "clean", updateState: "unknown", updateCheckedAt: null,
-      createdAt: 1, updatedAt: 1, lastError: null };
-    store.skills.set([installed]);
-    store.retryOperation(stale);
+    const stale = store.notifications()[0];
+    expect(store.notifications().length).toBe(1);
+    expect(stale.id).toBe(failed.id);
+    expect(store.downloads.queue()).toEqual([]);
+    started = deferred();
+    finished = deferred();
+    download = deferred<StagedSkill>();
+    stale.retry?.();
+    stale.retry?.();
+    await started.promise;
+    expect(attempts).toBe(4);
+    expect(store.retryingNotifications().has(stale.id)).toBe(true);
+    expect(store.downloads.queue().length).toBe(1);
+    download.reject({ code: "IO", message: "locked", retryable: false });
+    await finished.promise;
+    expect(store.notifications().length).toBe(1);
+    expect(store.notifications()[0].id).toBe(stale.id);
+    expect(store.notifications()[0].createdAt).toBe(stale.createdAt);
+    expect(store.notifications()[0].message).toBe(store.text("error.io"));
+    expect(store.retryingNotifications().size).toBe(0);
+    started = deferred();
+    finished = deferred();
+    download = deferred<StagedSkill>();
+    store.notifications()[0].retry?.();
+    await started.promise;
+    store.clearNotifications();
+    download.reject({ code: "NETWORK", message: "offline again", retryable: true });
+    await finished.promise;
+    expect(store.notifications().length).toBe(1);
+    expect(store.notifications()[0].id === stale.id).toBe(false);
+    expect(store.retryingNotifications().size).toBe(0);
+    started = deferred();
+    finished = deferred();
+    download = deferred<StagedSkill>();
     store.startInstall(resolved, label);
+    await started.promise;
+    download.resolve({ dispose() {} } as StagedSkill);
+    await finished.promise;
     expect(store.downloads.queue()).toEqual([]);
     expect(store.installStatus(source)).toBe("installed");
-    expect(attempts).toBe(3);
+    expect(store.notifications()).toEqual([]);
+    expect(store.toastMessage()?.tone).toBe("success");
+    expect(attempts).toBe(6);
   } finally {
     TasksNative.register = original.register;
     TasksNative.cancel = original.cancel;
     TasksNative.unregister = original.unregister;
     LibraryNative.validateInstallSource = original.validate;
+    LibraryNative.commitPrepared = original.commit;
     SourcesNative.stageSnapshot = original.stage;
     SourcesNative.fetchSnapshot = original.fetch;
+  }
+});
+
+test("installed lineage conflicts show a warning notification without an ineffective retry", async () => {
+  const original = { register: TasksNative.register, unregister: TasksNative.unregister,
+    validate: LibraryNative.validateInstallSource };
+  const finished = deferred();
+  TasksNative.register = () => {};
+  TasksNative.unregister = () => finished.resolve();
+  LibraryNative.validateInstallSource = async () => {
+    throw { code: "CONFLICT", message: "already installed", retryable: false, details: { skillId: "existing" } };
+  };
+  try {
+    const store = createAppStore();
+    store.startInstall({ sourceType: "github", repository: "conflict/repo", sourceKey: "github:conflict/repo/demo", subpath: "demo" },
+      { name: "demo", source: "conflict/repo" });
+    await finished.promise;
+    expect(store.downloads.queue()).toEqual([]);
+    expect(store.notifications().length).toBe(1);
+    expect(store.notifications()[0].tone).toBe("warning");
+    expect(store.notifications()[0].retry).toBeUndefined();
+    expect(store.notifications()[0].title).toBe(store.text("notification.installFailed", { name: "demo" }));
+  } finally {
+    TasksNative.register = original.register;
+    TasksNative.unregister = original.unregister;
+    LibraryNative.validateInstallSource = original.validate;
   }
 });
 

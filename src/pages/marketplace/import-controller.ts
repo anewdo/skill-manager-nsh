@@ -1,3 +1,4 @@
+import { reportImport } from "./import-feedback";
 import { computed, signal } from "nsh";
 import { toAppError } from "../../lib/errors";
 import { agentKeysForTargets } from "../../lib/deploy";
@@ -9,7 +10,7 @@ import type {
   OperationTerminal,
 } from "../../lib/types";
 import type { AppStore } from "../../store";
-import { groupCandidates, localImportRows, settledImport, summarizeImport } from "./import-model";
+import { groupCandidates, localImportRows, settledImport } from "./import-model";
 import { createUrlImportController } from "./url-import-controller";
 
 export type MarketplaceTab = "square" | "local" | "url";
@@ -60,25 +61,7 @@ export function createImportController(store: AppStore) {
   const localBusy = computed(
     () => localLoading() || localChecking() || localReimport() !== null || localPendingId() !== null,
   );
-  const localReport = signal<LocalImportReport | null>(null);
-  const localReportOpen = signal(false);
   let agentPathsScanned = false;
-  const localSummary = computed(() => {
-    const report = localReport();
-    return report === null ? null : summarizeImport(report, text);
-  });
-  const localFailures = computed(() => {
-    const report = localReport();
-    if (report === null) return [];
-    return report.items
-      .filter((item) => item.status === "failed")
-      .map((item) => ({
-        id: item.candidate_id,
-        name: item.name,
-        reason:
-          item.error === null ? text("operation.failed") : store.errorText(item.error),
-      }));
-  });
   const localHasZip = computed(() => localDiscovery().sources.some((source) => source.kind === "zip"));
   const localSelected = computed(
     () => localCandidates().filter((candidate) => localSelectedIds().has(candidate.id)).length,
@@ -111,9 +94,9 @@ export function createImportController(store: AppStore) {
       localSelectedIds.set(
         reset ? new Set<string>() : new Set([...localSelectedIds()].filter((id) => valid.has(id))),
       );
-      localReport.set(null);
     } catch (error) {
-      store.notify("error", store.errorText(toAppError(error)));
+      const message = store.errorText(toAppError(error));
+      store.notify({ tone: "error", title: text("operation.kind.import_local"), message });
     } finally {
       localLoading.set(false);
     }
@@ -168,37 +151,12 @@ export function createImportController(store: AppStore) {
   let submitted: ImportCandidate[] = [];
 
   function settleLocal(snapshot: OperationTerminal<LocalImportReport>): void {
-    const { report, tone } = settledImport(snapshot, submitted);
-    localReport.set(report);
+    const report = settledImport(snapshot, submitted);
     localSelectedIds.set(new Set<string>());
-    store.notify(tone, summarizeImport(report, text));
-    for (const item of report.items) {
-      if (item.copy_failures && item.copy_failures.length > 0 && item.skill) {
-        store.notify(
-          "warning",
-          text("library.notice.updatedCopiesFailed", {
-            paths: item.copy_failures.map((failure) => failure.path).join(", "),
-          }),
-        );
-      }
-      if (item.unmanaged_copy && item.skill) {
-        store.notify(
-          "info",
-          text("install.unmanagedCopy", {
-            copy: item.unmanaged_copy,
-            installed: item.skill.rootRelpath,
-          }),
-        );
-      }
-    }
+    reportImport(report, store, "import_local");
     localDiscovery.set(localImportSession.snapshot());
     submitted = [];
     localPendingId.set(null);
-  }
-
-  function cancelLocal(): void {
-    const id = localPendingId();
-    if (id !== null) store.cancelOperation(id);
   }
 
   function startLocalImport(
@@ -207,7 +165,6 @@ export function createImportController(store: AppStore) {
   ): void {
     submitted = candidates;
     const ids = submitted.map((candidate) => candidate.id);
-    localReport.set(null);
     localPendingId.set(
       store.startOperation({
         kind: "import_local",
@@ -236,7 +193,8 @@ export function createImportController(store: AppStore) {
         startLocalImport(candidates, inspection);
       }
     } catch (error) {
-      store.notify("error", store.errorText(toAppError(error)));
+      const message = store.errorText(toAppError(error));
+      store.notify({ tone: "error", title: text("operation.kind.import_local"), message });
     } finally {
       localChecking.set(false);
     }
@@ -263,11 +221,6 @@ export function createImportController(store: AppStore) {
     localChecking,
     localReimport,
     localBusy,
-    localPendingId,
-    localReport,
-    localReportOpen,
-    localSummary,
-    localFailures,
     localHasZip,
     localRows,
     localSelectedIds,
@@ -282,7 +235,6 @@ export function createImportController(store: AppStore) {
     chooseZip,
     dropLocal,
     discardLocal,
-    cancelLocal,
     toggleLocal,
     toggleAllLocal,
     importLocalSelected,

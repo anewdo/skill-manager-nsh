@@ -93,11 +93,66 @@ test("failed network saves roll back and prevent checking an older configuration
     expect(c.testBusy()).toBe(false);
     expect(c.testChecks()).toEqual([]);
     expect(requests).toBe(0);
+    expect(store.notifications().length).toBe(1);
+    expect(store.notifications()[0].tone).toBe("error");
+    expect(store.notifications()[0].title).toBe(store.text("settings.saveFailed"));
+    expect(store.notifications()[0].message).toBe(store.text("error.io"));
     await c.testConnectivity();
     expect(requests).toBe(1);
   } finally {
     HttpNative.testConnectivity = original.probe;
     StoreNative.saveSettings = original.save;
+  }
+});
+
+test("an outdated save failure leaves newer settings and notifications unchanged", async () => {
+  const original = StoreNative.saveSettings;
+  const first = deferred<Settings>();
+  let writes = 0;
+  const store = createAppStore();
+  store.settings.set(settings());
+  StoreNative.saveSettings = async (value) => ++writes === 1 ? first.promise : value;
+  try {
+    const c = createSettingsController(store);
+    const outdated = c.setMirrorEnabled(true);
+    const latest = c.setMirrorEnabled(false);
+    await settle();
+    first.reject(appError("IO", "outdated save failed"));
+    await outdated;
+    await latest;
+    expect(c.mirrorEnabled()).toBe(false);
+    expect(store.settings()?.githubMirror.enabled).toBe(false);
+    expect(store.notifications()).toEqual([]);
+    expect(writes).toBe(2);
+  } finally {
+    StoreNative.saveSettings = original;
+  }
+});
+
+test("custom proxy validation stays beside the field and valid drafts retain normalized saving", async () => {
+  const original = StoreNative.saveSettings;
+  const writes: Settings[] = [];
+  const store = createAppStore();
+  store.settings.set(settings());
+  StoreNative.saveSettings = async (value) => { writes.push(value); return value; };
+  try {
+    const c = createSettingsController(store);
+    c.setProxyMode("custom");
+    expect(await c.saveCustomUrl()).toBe(false);
+    expect(c.proxyUrlError()).toBe(store.text("settings.proxy.required"));
+    c.editCustomUrl("invalid draft?");
+    expect(c.proxyUrlError()).toBeNull();
+    expect(await c.saveCustomUrl()).toBe(false);
+    expect(c.proxyUrlError()).toBe(store.text("error.invalid_input"));
+    expect(store.notifications()).toEqual([]);
+    expect(writes).toEqual([]);
+    c.editCustomUrl("socks5h://127.0.0.1");
+    expect(c.proxyUrlError()).toBeNull();
+    expect(await c.saveCustomUrl()).toBe(true);
+    expect(writes[0].proxy).toEqual({ mode: "custom", customUrl: "socks5h://127.0.0.1:1080" });
+    expect(store.notifications()).toEqual([]);
+  } finally {
+    StoreNative.saveSettings = original;
   }
 });
 

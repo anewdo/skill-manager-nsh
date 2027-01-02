@@ -49,7 +49,7 @@ import type {
 } from "../../lib/types";
 import { gridColumnsFor } from "../../lib/window";
 import type { AppStore, TextFn } from "../../store";
-import { Toasts } from "../../shell/Toasts";
+import { DrawerToastLayer, DrawerToasts } from "../../shell/Toasts";
 import { createAgentsController, type AgentsController } from "./controller";
 import { filterEntries } from "./model";
 import type { DeploymentRowView } from "./deployment";
@@ -317,6 +317,11 @@ function AgentList(props: {
 export function AgentsPage(props: { store: AppStore; onManageAgents: () => void }) {
   const text = props.store.text;
   const c = createAgentsController(props.store);
+  const toastLayer = DrawerToastLayer();
+  const openDrawer = () => {
+    c.openDrawer();
+    if (c.drawerOpen()) toastLayer?.set(true);
+  };
   const showLoading = signal(false);
   effect(() => {
     c.targetSource();
@@ -445,7 +450,7 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
             icon={Plus}
             variant="primary"
             disabled={c.targetRoot() === null}
-            onPress={c.openDrawer}
+            onPress={openDrawer}
             testID="agents-deploy-open"
           />
           <Button
@@ -693,15 +698,13 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
         </View>
       </View>
 
-      <If when={!c.drawerOpen()}>
-        {() => <Toasts store={props.store} placement="bottomRight" />}
-      </If>
       <Drawer
         open={c.drawerOpen()}
         title={text("agents.deploy.title", { name: c.targetName() })}
         subtitle={c.targetRoot() ?? undefined}
         closeLabel={text("common.close")}
         onClose={c.closeDrawer}
+        onClosed={() => toastLayer?.set(false)}
         footer={
           <View class="flex-row items-center justify-between">
             <Label variant="caption" tone="muted">
@@ -724,14 +727,16 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
         }
       >
         <View class="flex-1 gap-3">
-          <TextField
-            icon={Search}
-            value={c.drawerQuery()}
-            placeholder={text("common.searchSkills")}
-            clearLabel={text("common.clear")}
-            onChange={(value) => c.drawerQuery.set(value)}
-            testID="deploy-search"
-          />
+          <DrawerToasts store={props.store}>
+            <TextField
+              icon={Search}
+              value={c.drawerQuery()}
+              placeholder={text("common.searchSkills")}
+              clearLabel={text("common.clear")}
+              onChange={(value) => c.drawerQuery.set(value)}
+              testID="deploy-search"
+            />
+          </DrawerToasts>
 
           <If when={c.drawer() === null && c.drawerError() === null}>
             {() => <LoadingState label={text("common.loading")} />}
@@ -793,9 +798,6 @@ export function AgentsPage(props: { store: AppStore; onManageAgents: () => void 
               </List>
           </View>
 
-          <If when={c.drawerOpen()}>
-            {() => <Toasts store={props.store} placement="topCenter" />}
-          </If>
         </View>
       </Drawer>
 

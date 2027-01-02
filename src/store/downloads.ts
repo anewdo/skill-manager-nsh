@@ -6,7 +6,7 @@ const SPEED_WINDOW_MS = 3000;
 const SPEED_TICK_MS = 500;
 
 export interface Downloads {
-  /** 全部用户任务（含部署/撤回与预设同步），依次显示运行中、排队中和失败项。 */
+  /** 全部运行中和排队中的用户任务（含部署/撤回与预设同步）。 */
   readonly queue: () => OperationSnapshot[];
   /** Transferred bytes per second of the operations a sample pair covers. */
   readonly speeds: Signal<Record<string, number>>;
@@ -16,10 +16,6 @@ export interface Downloads {
   sample(snapshot: OperationSnapshot): void;
   /** Drops the samples of an operation that ended. */
   forget(id: string): void;
-  /** 释放一个失败任务。 */
-  dismiss(id: string): void;
-  /** 释放全部失败任务。 */
-  clearFailed(): void;
 }
 
 function sameRates(left: Record<string, number>, right: Record<string, number>): boolean {
@@ -30,7 +26,6 @@ function sameRates(left: Record<string, number>, right: Record<string, number>):
 /** The download queue derived from the operations the app has seen. */
 export function createDownloads(
   operations: () => Record<string, OperationSnapshot>,
-  dismissOperation: (id: string) => void,
 ): Downloads {
   const speeds = signal<Record<string, number>>({});
   const samples = new Map<string, { at: number; bytes: number }[]>();
@@ -47,10 +42,7 @@ export function createDownloads(
         }
         return left.created_at - right.created_at;
       });
-    const failed = tasks
-      .filter((snapshot) => snapshot.state === "failed")
-      .sort((left, right) => left.updated_at - right.updated_at);
-    return [...active, ...failed];
+    return active;
   });
 
   function sample(snapshot: OperationSnapshot): void {
@@ -105,14 +97,6 @@ export function createDownloads(
     }
   }
 
-  function clearFailed(): void {
-    for (const snapshot of queue()) {
-      if (snapshot.state === "failed") {
-        dismissOperation(snapshot.id);
-      }
-    }
-  }
-
   return {
     queue,
     speeds,
@@ -121,7 +105,5 @@ export function createDownloads(
     },
     sample,
     forget,
-    dismiss: dismissOperation,
-    clearFailed,
   };
 }

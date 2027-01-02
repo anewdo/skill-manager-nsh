@@ -2,7 +2,7 @@ import { mount, resource, signal, View, type JSX } from "nsh";
 import { Scrollbar } from "nsh/base";
 import { Application, displays, Window } from "nsh/desktop";
 import { TasksNative } from "skills-manager-nsh-native";
-import { Banner, Button, Label, Notices } from "./src/components/ui";
+import { Banner, Button, FloatingFeedbackArea, Label, Notices } from "./src/components/ui";
 import { primaryWorkArea, startingWindowBounds } from "./src/lib/window";
 import { AgentManagementPage } from "./src/pages/agent-management/AgentManagement";
 import { AgentsPage } from "./src/pages/agents/Agents";
@@ -11,7 +11,8 @@ import { MarketplacePage } from "./src/pages/marketplace/Marketplace";
 import { PresetsPage } from "./src/pages/presets/Presets";
 import { SettingsPage } from "./src/pages/settings/Settings";
 import { Sidebar, type PageId } from "./src/shell/Sidebar";
-import { Toasts } from "./src/shell/Toasts";
+import { DrawerToastLayer, Toasts } from "./src/shell/Toasts";
+import { StatusBar } from "./src/shell/StatusBar";
 import { createAppStore, type AppStore } from "./src/store";
 
 /**
@@ -23,7 +24,16 @@ function PageSlot(props: {
   current: PageId;
   visited: ReadonlySet<PageId>;
   children: () => JSX.Element;
+  onFeedbackBottom: (page: PageId, bottom: number) => void;
 }) {
+  const boundaries = new Map<object, number>();
+  const feedbackArea = {
+    update: (owner: object, bottom: number | null) => {
+      if (bottom === null) boundaries.delete(owner);
+      else boundaries.set(owner, bottom);
+      props.onFeedbackBottom(props.page, Math.max(14, ...boundaries.values()));
+    },
+  };
   return (
     <If when={props.visited.has(props.page)}>
       {() => (
@@ -32,7 +42,9 @@ function PageSlot(props: {
           style={{ display: props.current === props.page ? "flex" : "none" }}
           testID={`page-${props.page}`}
         >
-          {props.children()}
+          <FloatingFeedbackArea.Provider value={feedbackArea}>
+            {props.children()}
+          </FloatingFeedbackArea.Provider>
         </View>
       )}
     </If>
@@ -103,65 +115,79 @@ function Workspace(props: { store: AppStore }) {
   const page = signal<PageId>("marketplace");
   const libraryFocusId = signal<string | null>(null);
   const visited = signal<ReadonlySet<PageId>>(new Set<PageId>(["marketplace"]));
+  const drawerToastVisible = signal(false);
+  const toastTops = signal<Partial<Record<PageId, number>>>({ marketplace: 160, library: 112 });
+  const feedbackBottom = (current: PageId, bottom: number) => {
+    if (toastTops()[current] !== bottom) toastTops.set({ ...toastTops(), [current]: bottom });
+  };
   const openPage = (next: PageId): void => {
     if (!visited().has(next)) {
       visited.set(new Set([...visited(), next]));
     }
     page.set(next);
   };
+  const openLibrary = (id: string): void => {
+    libraryFocusId.set(id);
+    openPage("library");
+  };
 
   return (
-    <View class="flex-1 flex-row bg-background">
-      <Sidebar store={store} current={page()} onNavigate={openPage} />
-      <View class="flex-1">
-        <If when={store.settingsError()}>
-          {(error) => (
-            <View class="pt-4">
-              <Notices>
-                <Banner
-                  tone="warning"
-                  message={store.errorText(error())}
-                >
-                  <Button
-                    label={store.text("common.retry")}
-                    variant="ghost"
-                    size="sm"
-                    onPress={() => void store.refreshSettings()}
-                  />
-                </Banner>
-              </Notices>
-            </View>
-          )}
+    <DrawerToastLayer.Provider value={drawerToastVisible}>
+      <View class="flex-1 bg-background">
+        <View class="min-h-0 flex-1 flex-row">
+          <Sidebar store={store} current={page()} onNavigate={openPage} />
+          <View class="flex-1">
+            <If when={store.settingsError()}>
+              {(error) => (
+                <View class="pt-4">
+                  <Notices>
+                    <Banner
+                      tone="warning"
+                      message={store.errorText(error())}
+                    >
+                      <Button
+                        label={store.text("common.retry")}
+                        variant="ghost"
+                        size="sm"
+                        onPress={() => void store.refreshSettings()}
+                      />
+                    </Banner>
+                  </Notices>
+                </View>
+              )}
+            </If>
+            <PageSlot page="library" current={page()} visited={visited()} onFeedbackBottom={feedbackBottom}>
+              {() => <LibraryPage store={store} onOpenMarketplace={() => openPage("marketplace")}
+                focusSkillId={libraryFocusId()} onFocusHandled={() => libraryFocusId.set(null)} />}
+            </PageSlot>
+            <PageSlot page="marketplace" current={page()} visited={visited()} onFeedbackBottom={feedbackBottom}>
+              {() => <MarketplacePage store={store} onOpenLibrary={openLibrary} />}
+            </PageSlot>
+            <PageSlot page="agents" current={page()} visited={visited()} onFeedbackBottom={feedbackBottom}>
+              {() => (
+                <AgentsPage
+                  store={store}
+                  onManageAgents={() => openPage("agent-management")}
+                />
+              )}
+            </PageSlot>
+            <PageSlot page="presets" current={page()} visited={visited()} onFeedbackBottom={feedbackBottom}>
+              {() => <PresetsPage store={store} />}
+            </PageSlot>
+            <PageSlot page="agent-management" current={page()} visited={visited()} onFeedbackBottom={feedbackBottom}>
+              {() => <AgentManagementPage store={store} />}
+            </PageSlot>
+            <PageSlot page="settings" current={page()} visited={visited()} onFeedbackBottom={feedbackBottom}>
+              {() => <SettingsPage store={store} />}
+            </PageSlot>
+          </View>
+        </View>
+        <StatusBar store={store} onOpenLibrary={openLibrary} />
+        <If when={!drawerToastVisible()}>
+          {() => <Toasts store={store} top={toastTops()[page()] ?? 14} />}
         </If>
-        <PageSlot page="library" current={page()} visited={visited()}>
-          {() => <LibraryPage store={store} onOpenMarketplace={() => openPage("marketplace")}
-            focusSkillId={libraryFocusId()} onFocusHandled={() => libraryFocusId.set(null)} />}
-        </PageSlot>
-        <PageSlot page="marketplace" current={page()} visited={visited()}>
-          {() => <MarketplacePage store={store} onOpenLibrary={(id) => { libraryFocusId.set(id); openPage("library"); }} />}
-        </PageSlot>
-        <PageSlot page="agents" current={page()} visited={visited()}>
-          {() => (
-            <AgentsPage
-              store={store}
-              onManageAgents={() => openPage("agent-management")}
-            />
-          )}
-        </PageSlot>
-        <PageSlot page="presets" current={page()} visited={visited()}>
-          {() => <PresetsPage store={store} />}
-        </PageSlot>
-        <PageSlot page="agent-management" current={page()} visited={visited()}>
-          {() => <AgentManagementPage store={store} />}
-        </PageSlot>
-        <PageSlot page="settings" current={page()} visited={visited()}>
-          {() => <SettingsPage store={store} />}
-        </PageSlot>
       </View>
-      <If when={page() !== "agents" && page() !== "presets"}>
-        {() => <Toasts store={store} placement="bottomRight" />}
-      </If>
-    </View>
+    </DrawerToastLayer.Provider>
   );
 }
 

@@ -107,28 +107,24 @@ export function createPresetsController(store: AppStore) {
     });
   }
 
-  function failureSuffix(failures: readonly PresetSkillFailure[]): string {
-    const shown = failures.slice(0, 3).map(failureText).join(" · ");
-    return failures.length > 3 ? `${shown} …` : shown;
-  }
-
   function settleMembership(
+    name: string,
     snapshot: OperationTerminal<PresetSyncOutcome>,
   ): void {
     if (snapshot.state === "cancelled") {
-      store.notify("info", text("common.cancelled"));
+      store.toast("info", text("common.cancelled"));
       return;
     }
     if (snapshot.state === "failed") {
-      store.notify(
-        "error",
-        store.errorText(snapshot.error),
-      );
+      store.notify({ tone: "error", title: text("operation.kind.preset_sync"),
+        message: `${name} · ${store.errorText(snapshot.error)}` });
       return;
     }
     const outcome = snapshot.result;
     if (outcome.failures.length > 0) {
-      store.notify("warning", failureSuffix(outcome.failures));
+      store.notify({ tone: "warning", title: text("operation.kind.preset_sync"),
+        message: text("notification.presetFailures", { name, count: outcome.failures.length }),
+        details: outcome.failures.map(failureText) });
     }
   }
 
@@ -151,7 +147,7 @@ export function createPresetsController(store: AppStore) {
       ),
       run: (task) =>
         PresetsNative.setPresetSkill(current.id, skill.id, next, task.id, task.onEvent),
-      onTerminal: settleMembership,
+      onTerminal: (snapshot) => settleMembership(current.name, snapshot),
     }, { skillId: skill.id, included: next });
   }
 

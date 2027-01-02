@@ -3,6 +3,7 @@ import { cx } from "./cx";
 
 /** The theme tokens an icon may take its color from. */
 export type IconColor =
+  | "background"
   | "foreground"
   | "muted-foreground"
   | "primary"
@@ -17,6 +18,7 @@ export type IconColor =
   | "info";
 
 const colorClass: Record<IconColor, string> = {
+  background: "text-background",
   foreground: "text-foreground",
   "muted-foreground": "text-muted-foreground",
   primary: "text-primary",

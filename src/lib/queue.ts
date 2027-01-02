@@ -73,7 +73,6 @@ export interface OperationQueue {
   readonly operations: Signal<Record<string, OperationSnapshot>>;
   start<T>(input: StartOperationInput<T>, onChange?: (event: OperationChange) => void): string;
   cancel(id: string): void;
-  dismissFailed(id: string): void;
   operation(id: string): OperationSnapshot | null;
   /** Acquires the given write locks (default: library write lock) and runs a standalone write section. */
   runWithWriteLock<T>(section: () => Promise<T>, locks?: WriteLockSet): Promise<T>;
@@ -182,7 +181,7 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
       options.onTerminal?.(next);
       handler?.(next);
     } finally {
-      if (next.state !== "failed") release(id);
+      release(id);
     }
   }
 
@@ -190,10 +189,6 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     const remaining = { ...operations() };
     delete remaining[id];
     operations.set(remaining);
-  }
-
-  function dismissFailed(id: string): void {
-    if (operations()[id]?.state === "failed") release(id);
   }
 
   function handleEvent(id: string, event: OperationEvent, onChange?: (event: OperationChange) => void): void {
@@ -409,7 +404,6 @@ export function createOperationQueue(options: OperationQueueOptions): OperationQ
     operations,
     start,
     cancel,
-    dismissFailed,
     operation,
     runWithWriteLock: withLockSet,
     runBackground,

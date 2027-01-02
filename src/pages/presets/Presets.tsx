@@ -17,7 +17,7 @@ import {
 import type { InstalledSkill } from "../../lib/types";
 import { gridColumnsFor } from "../../lib/window";
 import type { AppStore } from "../../store";
-import { Toasts } from "../../shell/Toasts";
+import { DrawerToastLayer, DrawerToasts } from "../../shell/Toasts";
 import { createPresetsController } from "./controller";
 import type { PresetDrawerRow } from "./model";
 import { PresetPreviewModal } from "./components/PresetPreviewModal";
@@ -57,6 +57,11 @@ function PresetSkillRow(props: {
 export function PresetsPage(props: { store: AppStore }) {
   const text = props.store.text;
   const c = createPresetsController(props.store);
+  const toastLayer = DrawerToastLayer();
+  const openDrawer = () => {
+    c.openDrawer();
+    if (c.drawerOpen()) toastLayer?.set(true);
+  };
   const columns = () => gridColumnsFor(windowSize().width);
 
   return (
@@ -87,7 +92,7 @@ export function PresetsPage(props: { store: AppStore }) {
                 label={text("presets.addSkill")}
                 icon={Plus}
                 variant="primary"
-                onPress={c.openDrawer}
+                onPress={openDrawer}
                 testID="preset-add-skill"
               />
             </PageHeader>
@@ -115,7 +120,7 @@ export function PresetsPage(props: { store: AppStore }) {
                     label={text("presets.addSkill")}
                     icon={Plus}
                     variant="primary"
-                    onPress={c.openDrawer}
+                    onPress={openDrawer}
                     testID="preset-empty-add-skill"
                   />
                 </EmptyState>
@@ -153,25 +158,25 @@ export function PresetsPage(props: { store: AppStore }) {
         )}
       </If>
 
-      <If when={!c.drawerOpen()}>
-        {() => <Toasts store={props.store} placement="bottomRight" />}
-      </If>
       <Drawer
         open={c.drawerOpen()}
         title={text("agents.deploy.title", { name: c.preset()?.name ?? "" })}
         closeLabel={text("common.close")}
         onClose={c.closeDrawer}
+        onClosed={() => toastLayer?.set(false)}
       >
         <View class="flex-1 gap-3">
           <PresetRefreshNotice store={props.store} failed={c.refreshFailed()} />
-          <TextField
-            icon={Search}
-            value={c.drawerQuery()}
-            placeholder={text("common.searchSkills")}
-            clearLabel={text("common.clear")}
-            onChange={(value) => c.drawerQuery.set(value)}
-            testID="preset-drawer-search"
-          />
+          <DrawerToasts store={props.store}>
+            <TextField
+              icon={Search}
+              value={c.drawerQuery()}
+              placeholder={text("common.searchSkills")}
+              clearLabel={text("common.clear")}
+              onChange={(value) => c.drawerQuery.set(value)}
+              testID="preset-drawer-search"
+            />
+          </DrawerToasts>
 
           <If when={c.libraryCount() === 0}>
             {() => (
@@ -211,9 +216,6 @@ export function PresetsPage(props: { store: AppStore }) {
             )}
           </If>
 
-          <If when={c.drawerOpen()}>
-            {() => <Toasts store={props.store} placement="topCenter" />}
-          </If>
         </View>
       </Drawer>
 

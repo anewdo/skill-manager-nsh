@@ -2,10 +2,15 @@ import { View, type Bounds, type JSX, type StyleProp, type ViewStyle } from "nsh
 import { Icon } from "./icon";
 import { cx } from "./cx";
 import { Label } from "./text";
+import { useFeedbackBoundary } from "./floating-feedback";
 
 /** The root of a page: it fills the area beside the sidebar. */
 export function Page(props: { children?: JSX.Element }) {
   return <View class="flex-1 bg-background">{props.children}</View>;
+}
+
+export function StatusBarFrame(props: { children?: JSX.Element }) {
+  return <View class="h-8 shrink-0 flex-row items-center gap-2 border-t border-border/70 bg-sidebar px-2">{props.children}</View>;
 }
 
 export interface PageHeaderProps {
@@ -18,8 +23,9 @@ export interface PageHeaderProps {
 }
 
 export function PageHeader(props: PageHeaderProps) {
+  const boundary = useFeedbackBoundary(props.children !== undefined);
   return (
-    <View class="flex-row items-center gap-3 px-6 pt-5 pb-3">
+    <View class="flex-row items-center gap-3 px-6 pt-5 pb-3" {...boundary}>
       {props.leading}
       <View class="flex-1 gap-0.5">
         <Label variant="title">{props.title}</Label>
@@ -38,7 +44,8 @@ export function PageHeader(props: PageHeaderProps) {
 
 /** A row of filters and view options under a page's header. */
 export function Toolbar(props: { children?: JSX.Element }) {
-  return <View class="flex-row items-center gap-3 px-6 pb-3">{props.children}</View>;
+  const boundary = useFeedbackBoundary();
+  return <View class="flex-row items-center gap-3 px-6 pb-3" {...boundary}>{props.children}</View>;
 }
 
 /** The messages a page shows above its content; it takes no room while empty. */

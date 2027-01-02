@@ -1,15 +1,33 @@
-import { ToastHost, type ToastPlacement } from "../components/ui";
+import { cleanup, context, signal, View, type JSX, type Signal, type ViewRef } from "nsh";
+import { ToastHost } from "../components/ui";
 import type { AppStore } from "../store";
 
-/** The store's toast stack, drawn at one window edge. */
-export function Toasts(props: { store: AppStore; placement: ToastPlacement }) {
+/** Sheet has a separate modal root; only its host is mounted while it is open. */
+export const DrawerToastLayer = context<Signal<boolean> | null>(null);
+
+/** Measures the drawer's search area in its modal root. */
+export function DrawerToasts(props: { store: AppStore; children?: JSX.Element }) {
+  const top = signal(132);
+  let view: ViewRef | undefined;
+  let alive = true;
+  cleanup(() => { alive = false; });
+  return (
+    <View ref={(value) => { view = value; }} onLayout={() => {
+      void view?.measure().then((frame) => {
+        if (alive && frame) top.set(frame.pagePosition.y + frame.bounds.size.height + 8);
+      });
+    }}>
+      {props.children}
+      <Toasts store={props.store} top={top()} />
+    </View>
+  );
+}
+
+export function Toasts(props: { store: AppStore; top?: number }) {
   return (
     <ToastHost
-      toasts={props.store.toasts()}
-      onDismiss={props.store.dismissToast}
-      placement={props.placement}
-      onExpandedChange={props.store.setToastsExpanded}
-      onCancel={props.store.dismissNewestToast}
+      message={props.store.toastMessage()}
+      top={props.top}
     />
   );
 }

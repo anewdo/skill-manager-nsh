@@ -142,8 +142,6 @@ export function createAgentManagementController(store: AppStore) {
       await store.updateAgent(agent.key, patch);
       editing.set(null);
       draft.set("");
-      const name = current.field === "name" ? value.trim() : agent.display_name;
-      store.notify("success", text("agents.updated", { name }));
     } catch (error) {
       const failure = describe(error);
       editError.set(failure.message);
@@ -226,7 +224,7 @@ export function createAgentManagementController(store: AppStore) {
     try {
       await store.createAgent(draftValue);
       createOpen.set(false);
-      store.notify("success", text("agents.created", { name }));
+      store.toast("success", text("agents.created", { name }));
     } catch (error) {
       createError.set(describe(error));
     } finally {
@@ -267,7 +265,6 @@ export function createAgentManagementController(store: AppStore) {
     try {
       await store.deleteAgent(target.key);
       deleteTarget.set(null);
-      store.notify("success", text("agents.deleted", { name: target.display_name }));
     } catch (error) {
       const failure = toAppError(error);
       deleteError.set(agentDeleteError(failure, text) ?? store.errorText(failure));

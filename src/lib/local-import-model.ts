@@ -281,7 +281,7 @@ export function localSourceSkill(
  * successful row instead of turning it into `failed` with `skill: null`.
  */
 export function localImportItemFromOutcome(
-  candidate: ImportCandidate,
+  candidate: Pick<ImportCandidate, "id" | "name" | "path">,
   outcome: CommitOutcome,
 ): LocalImportItem {
   const status = outcome.reused ? "existing" : outcome.updated ? "updated" : "added";

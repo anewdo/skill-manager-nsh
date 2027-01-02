@@ -1,4 +1,5 @@
 export { cx } from "./cx";
+export { FloatingFeedbackArea, useFeedbackBoundary } from "./floating-feedback";
 export { Collapsible, type CollapsibleProps } from "./collapsible";
 export { Icon, type IconColor, type IconProps } from "./icon";
 export { Label, Markdown, type LabelTone, type LabelVariant } from "./text";
@@ -48,15 +49,12 @@ export {
   PageHeader,
   Section,
   SettingRow,
+  StatusBarFrame,
   Toolbar,
 } from "./layout";
 export { Modal, type ModalSize } from "./dialog";
 export { Drawer } from "./drawer";
 export {
   ToastHost,
-  MAX_TOASTS,
-  TOAST_WIDTH,
   type ToastMessage,
-  type ToastPlacement,
-  type ToastTone,
 } from "./toast";

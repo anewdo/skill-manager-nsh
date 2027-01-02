@@ -265,7 +265,7 @@ test("local import outcome mapping keeps committed skill with copy failures as n
     skill,
     reused: false,
     updated: true,
-    unmanagedCopy: null,
+    unmanagedCopy: "demo-original",
     copyFailures: [{ path: "C:\\agents\\demo", message: "locked" }],
   };
 
@@ -274,6 +274,7 @@ test("local import outcome mapping keeps committed skill with copy failures as n
   expect(item.skill?.id).toBe("skill-1");
   expect(item.error).toBeNull();
   expect(item.copy_failures?.map((failure) => failure.path)).toEqual(["C:\\agents\\demo"]);
+  expect(item.unmanaged_copy).toBe("demo-original");
 
   const clean = localImportItemFromOutcome(candidate, {
     ...outcome,

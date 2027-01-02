@@ -16,7 +16,6 @@ import {
   Spinner,
   Toolbar,
 } from "../../../components/ui";
-import type { LocalImportItem } from "../../../lib/types";
 import type { AppStore } from "../../../store";
 import type { ImportController } from "../import-controller";
 import type { ImportGroup, LocalImportRow } from "../import-model";
@@ -85,11 +84,9 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
         <Notices>
           <If when={c.localHasZip()}>
             {() => (
-              <Banner
-                tone="info"
-                message={text("import.local.zipSession")}
-                testID="import-local-zip-session"
-              />
+              <Label variant="caption" tone="muted" testID="import-local-zip-session">
+                {text("import.local.zipSession")}
+              </Label>
             )}
           </If>
           <If when={c.localLoading()}>
@@ -100,48 +97,6 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
               </View>
             )}
           </If>
-          <If when={c.localPendingId()}>
-            {() => (
-              <Banner tone="info" message={text("import.running")}>
-                <Button
-                  label={text("common.cancel")}
-                  size="sm"
-                  variant="ghost"
-                  onPress={c.cancelLocal}
-                  testID="import-local-cancel"
-                />
-              </Banner>
-            )}
-          </If>
-          <If when={c.localSummary()}>
-            {(summary) => (
-              <Banner
-                tone={c.localFailures().length > 0 ? "warning" : "info"}
-                message={summary()}
-                testID="import-local-summary"
-              >
-                <Button
-                  label={text("import.local.results")}
-                  size="sm"
-                  variant="ghost"
-                  onPress={() => c.localReportOpen.set(true)}
-                  testID="import-local-results"
-                />
-              </Banner>
-            )}
-          </If>
-          <Each of={c.localFailures()}>
-            {(failure) => (
-              <Banner
-                tone="danger"
-                message={text("import.local.failure", {
-                  name: failure().name,
-                  reason: failure().reason,
-                })}
-                testID={`import-local-failure-${failure().id}`}
-              />
-            )}
-          </Each>
           <If when={c.localDiscovery().sources.length > 0 || c.localDiscovery().issues.length > 0}>
             {() => (
               <View class="flex-row justify-end">
@@ -231,14 +186,13 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
                 </If>
                 <If when={row().source}>
                   {(source) => (
-                    <Banner
-                      tone="info"
-                      message={`${source().path}: ${text(
+                    <Label variant="caption" tone="muted" selectable>
+                      {`${source().path}: ${text(
                         source().status === "invalid"
                           ? "import.local.allInvalid"
                           : "import.local.sourceEmpty",
                       )}`}
-                    />
+                    </Label>
                   )}
                 </If>
                 <If when={row().issue}>
@@ -285,68 +239,6 @@ export function LocalImportPanel(props: { store: AppStore; controller: ImportCon
         </Scroll>
       </Modal>
 
-      <Modal
-        open={c.localReportOpen()}
-        title={text("import.local.results")}
-        closeLabel={text("common.close")}
-        onClose={() => c.localReportOpen.set(false)}
-        size="lg"
-      >
-        <List<LocalImportItem>
-          each={c.localReport()?.items ?? []}
-          keyExtractor={(item) => item.candidate_id}
-          estimatedItemSize={100}
-          class="h-[360px]"
-          contentClass="gap-2"
-          testID="import-local-result-list"
-        >
-          {(item) => (
-            <ListRow>
-              <View class="flex-1 gap-1">
-                <View class="flex-row items-center gap-2">
-                  <Label variant="strong">{item().name}</Label>
-                  <Badge
-                    label={text(`import.local.status.${item().status}`)}
-                    tone={item().status === "failed"
-                      ? "danger"
-                      : item().status === "cancelled"
-                        ? "neutral"
-                        : (item().copy_failures?.length ?? 0) > 0 ? "warning" : "success"}
-                  />
-                </View>
-                <Label variant="caption" tone="muted">{item().path}</Label>
-                <If when={item().skill?.displayName !== item().name ? item().skill?.displayName ?? null : null}>
-                  {(name) => <Label variant="caption">{"→ " + name()}</Label>}
-                </If>
-                <If when={item().unmanaged_copy}>
-                  {(copy) => (
-                    <Label variant="caption" tone="warning">
-                      {text("install.unmanagedCopy", {
-                        copy: copy(),
-                        installed: item().skill?.rootRelpath ?? "",
-                      })}
-                    </Label>
-                  )}
-                </If>
-                <If when={(item().copy_failures?.length ?? 0) > 0 ? item().copy_failures ?? null : null}>
-                  {(failures) => (
-                    <Label variant="caption" tone="warning">
-                      {text("library.notice.updatedCopiesFailed", {
-                        paths: failures().map((failure) => failure.path).join(", "),
-                      })}
-                    </Label>
-                  )}
-                </If>
-                <If when={item().error}>
-                  {(error) => (
-                    <Label variant="caption" tone="danger">{props.store.errorText(error())}</Label>
-                  )}
-                </If>
-              </View>
-            </ListRow>
-          )}
-        </List>
-      </Modal>
     </View>
   );
 }

@@ -37,7 +37,7 @@ export function createSettingsController(store: AppStore) {
   const updateCheckInterval = linkedSignal<UpdateCheckIntervalOption>(() =>
     updateCheckIntervalOption(store.settings()?.updateCheckIntervalHours ?? 3),
   );
-  const saveError = signal<string | null>(null);
+  const proxyUrlError = signal<string | null>(null);
 
   const destination = signal<string | null>(null);
   const directoryBusy = signal(false);
@@ -63,12 +63,14 @@ export function createSettingsController(store: AppStore) {
 
   async function persist(patch: SettingsPatch): Promise<boolean> {
     const request = ++saveRequest;
-    saveError.set(null);
     try {
       await store.saveSettings(patch);
       return true;
     } catch (error) {
-      if (request === saveRequest) saveError.set(store.errorText(toAppError(error)));
+      const message = store.errorText(toAppError(error));
+      if (request === saveRequest) {
+        store.notify({ tone: "error", title: text("settings.saveFailed"), message });
+      }
       return false;
     }
   }
@@ -118,8 +120,12 @@ export function createSettingsController(store: AppStore) {
     const request = ++proxySaveRequest;
     proxyMode.set(value);
     clearTest();
-    saveError.set(null);
+    proxyUrlError.set(null);
     if (value === "custom" && customUrl().trim() === "") return;
+    if (value === "custom" && tryNormalizeProxyUrl(customUrl()) === null) {
+      proxyUrlError.set(text("error.invalid_input"));
+      return;
+    }
     const proxy = value === "custom"
       ? { mode: value, custom_url: customUrl().trim() }
       : { mode: value };
@@ -134,7 +140,7 @@ export function createSettingsController(store: AppStore) {
     proxySaveRequest++;
     customUrl.set(value);
     clearTest();
-    saveError.set(null);
+    proxyUrlError.set(null);
   }
 
   /** Saves the custom proxy address when it differs from the saved one. */
@@ -144,12 +150,17 @@ export function createSettingsController(store: AppStore) {
     }
     const url = customUrl().trim();
     if (url === "") {
-      saveError.set(text("settings.proxy.required"));
+      proxyUrlError.set(text("settings.proxy.required"));
       return false;
     }
     const saved = store.settings()?.proxy;
     const normalized = tryNormalizeProxyUrl(url);
-    if (normalized !== null && saved?.mode === "custom" && saved.customUrl === normalized) {
+    if (normalized === null) {
+      proxyUrlError.set(text("error.invalid_input"));
+      return false;
+    }
+    proxyUrlError.set(null);
+    if (saved?.mode === "custom" && saved.customUrl === normalized) {
       return true;
     }
     proxySaveRequest++;
@@ -186,7 +197,6 @@ export function createSettingsController(store: AppStore) {
     clearTest();
     const request = ++mirrorEnabledSaveRequest;
     mirrorEnabled.set(value);
-    saveError.set(null);
     if (!(await persistNetwork({ github_mirror: { enabled: value } })) && request === mirrorEnabledSaveRequest) {
       mirrorEnabled.set(store.settings()?.githubMirror.enabled ?? false);
     }
@@ -196,7 +206,6 @@ export function createSettingsController(store: AppStore) {
     clearTest();
     const request = ++mirrorUrlSaveRequest;
     mirrorUrl.set(value);
-    saveError.set(null);
     if (!(await persistNetwork({ github_mirror: { url: value } })) && request === mirrorUrlSaveRequest) {
       mirrorUrl.set(normalizeMirrorUrl(store.settings()?.githubMirror.url ?? ""));
     }
@@ -205,7 +214,6 @@ export function createSettingsController(store: AppStore) {
   async function setAutoCheckUpdates(value: boolean): Promise<void> {
     const previous = autoCheckUpdates();
     autoCheckUpdates.set(value);
-    saveError.set(null);
     if (!(await persist({ auto_check_updates: value }))) {
       autoCheckUpdates.set(previous);
     }
@@ -214,7 +222,6 @@ export function createSettingsController(store: AppStore) {
   async function setUpdateCheckInterval(value: UpdateCheckIntervalOption): Promise<void> {
     const previous = updateCheckInterval();
     updateCheckInterval.set(value);
-    saveError.set(null);
     if (!(await persist({ update_check_interval_hours: updateCheckIntervalHours(value) }))) {
       updateCheckInterval.set(previous);
     }
@@ -227,7 +234,7 @@ export function createSettingsController(store: AppStore) {
     try {
       destination.set(await FileDialog.openFolder());
     } catch (error) {
-      store.notify("error", store.errorText(toAppError(error)));
+      store.notify({ tone: "error", title: text("settings.data.title"), message: store.errorText(toAppError(error)) });
     } finally {
       directoryBusy.set(false);
     }
@@ -242,11 +249,15 @@ export function createSettingsController(store: AppStore) {
       const pending = await StoreNative.scheduleDataDirectory(target);
       store.dataDirectory.set({ ...current, pending });
       destination.set(null);
-      store.notify("success", text(pending ? "settings.data.scheduled" : "settings.data.cancelled"));
+      if (pending) {
+        store.notify({ tone: "info", title: text("settings.data.title"), message: text("settings.data.scheduled"), details: [`${current.current} → ${pending}`] });
+      } else {
+        store.toast("success", text("settings.data.cancelled"));
+      }
     } catch (error) {
       const failure = toAppError(error);
       if (target === null) {
-        store.notify("error", store.errorText(failure));
+        store.notify({ tone: "error", title: text("settings.data.title"), message: store.errorText(failure) });
       } else {
         directoryError.set(failure.code === "PATH_CONFLICT"
           ? text("settings.data.overlap") : text("settings.data.invalid"));
@@ -264,8 +275,7 @@ export function createSettingsController(store: AppStore) {
     customUrl,
     mirrorEnabled,
     mirrorUrl,
-    saveError,
-    dismissSaveError: () => saveError.set(null),
+    proxyUrlError,
     setLanguage,
     setTheme,
     setDeployMode,

@@ -1,99 +1,31 @@
 import { View } from "nsh";
-import { RefreshCw, X } from "nsh-icon-lucide";
-import { IconButton, Label, ProgressBar, Spinner, Tooltip } from "../components/ui";
+import { X } from "nsh-icon-lucide";
+import { IconButton, Label, ListRow, ProgressBar, Spinner } from "../components/ui";
 import { progressPercent } from "../lib/format";
 import { isCancellable, operationDetail, operationTitle } from "../lib/operation-text";
 import type { OperationSnapshot } from "../lib/types";
 import type { AppStore } from "../store";
 
-export interface OperationRowProps {
-  store: AppStore;
-  snapshot: OperationSnapshot;
-}
-
-/** One operation: what it is, where it is, and the way to cancel or dismiss it. */
-export function OperationRow(props: OperationRowProps) {
+export function OperationRow(props: { store: AppStore; snapshot: OperationSnapshot }) {
   const text = props.store.text;
-  const failed = () => props.snapshot.state === "failed";
-  const detail = () =>
-    operationDetail(
-      text,
-      props.snapshot,
-      props.store.downloads.speeds()[props.snapshot.id],
-    );
   return (
-    <View class="flex-row items-center gap-2 rounded-(--radius-md) py-1.5 pr-2 transition-colors duration-150 hover:bg-accent/60">
-      <View
-        class="flex-1 gap-1 pl-2"
-        tooltip={
-          failed() ? (
-            <Tooltip
-              placement="top"
-              align="start"
-              offset={4}
-              variant="detail"
-              class="w-[344px]"
-            >
-              <Label variant="caption" tone="danger">
-                {detail()}
-              </Label>
-            </Tooltip>
-          ) : undefined
-        }
-      >
-        <View class="flex-row items-baseline gap-1.5">
-          <Label variant="strong" lines={1}>
-            {operationTitle(text, props.snapshot)}
-          </Label>
-          <If when={props.snapshot.label?.source}>
-            {(source) => (
-              <Label variant="caption" tone="muted" lines={1} class="flex-1">
-                {source()}
-              </Label>
-            )}
-          </If>
-        </View>
-        <Label variant="caption" tone={failed() ? "danger" : "muted"} lines={1}>
-          {detail()}
+    <ListRow plain>
+      <View class="min-w-0 flex-1 gap-1">
+        <Label variant="strong" lines={1}>{operationTitle(text, props.snapshot)}</Label>
+        <If when={props.snapshot.label?.source}>
+          {(source) => <Label variant="caption" tone="muted" lines={1}>{source()}</Label>}
+        </If>
+        <Label variant="caption" tone="muted" lines={2}>
+          {operationDetail(text, props.snapshot, props.store.downloads.speeds()[props.snapshot.id])}
         </Label>
         <If when={props.snapshot.state === "running"}>
           {() => <ProgressBar value={progressPercent(props.snapshot.progress)} />}
         </If>
       </View>
-      <If when={failed()}>
-        {() => (
-          <View class="flex-row items-center gap-1">
-            <If when={props.snapshot.kind === "install"}>
-              {() => (
-                <IconButton
-                  icon={RefreshCw}
-                  label={text("common.retry")}
-                  onPress={() => props.store.retryOperation(props.snapshot.id)}
-                  testID="operation-retry"
-                />
-              )}
-            </If>
-            <IconButton
-              icon={X}
-              label={text("common.close")}
-              onPress={() => props.store.downloads.dismiss(props.snapshot.id)}
-            />
-          </View>
-        )}
-      </If>
       <If when={isCancellable(props.snapshot)}>
-        {() => (
-          <IconButton
-            icon={X}
-            label={text("common.cancel")}
-            onPress={() => props.store.cancelOperation(props.snapshot.id)}
-            testID="operation-cancel"
-          />
-        )}
+        {() => <IconButton icon={X} label={text("common.cancel")} onPress={() => props.store.cancelOperation(props.snapshot.id)} testID="operation-cancel" />}
       </If>
-      <If when={props.snapshot.state !== "failed" && props.snapshot.cancel_requested}>
-        {() => <Spinner />}
-      </If>
-    </View>
+      <If when={props.snapshot.cancel_requested}>{() => <Spinner />}</If>
+    </ListRow>
   );
 }

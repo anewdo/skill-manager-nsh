@@ -1,9 +1,10 @@
+import { reportImport } from "./import-feedback";
 import { computed, signal } from "nsh";
 import { toAppError } from "../../lib/errors";
 import { urlImportSession } from "../../lib/url-import";
 import type { AppError, LocalImportReport, OperationTerminal, UrlCandidate, UrlDiscovery } from "../../lib/types";
 import type { AppStore } from "../../store";
-import { settledImport, summarizeImport } from "./import-model";
+import { settledImport } from "./import-model";
 
 export type UrlImportController = ReturnType<typeof createUrlImportController>;
 
@@ -14,14 +15,11 @@ export function createUrlImportController(store: AppStore) {
   const loading = signal(false);
   const error = signal<AppError | null>(null);
   const pendingId = signal<string | null>(null);
-  const report = signal<LocalImportReport | null>(null);
-  const reportOpen = signal(false);
   const candidates = computed(() => discovery()?.candidates ?? []);
   const selected = computed(() => candidates().filter((candidate) => selectedIds().has(candidate.id)));
   const allSelected = computed(() => candidates().length > 0 && selected().length === candidates().length);
   const someSelected = computed(() => selected().length > 0 && !allSelected());
   const busy = computed(() => loading() || pendingId() !== null);
-  const summary = computed(() => report() === null ? null : summarizeImport(report()!, store.text));
   let sequence = 0;
   let submitted: UrlCandidate[] = [];
   let invalidation: Promise<void> = Promise.resolve();
@@ -34,9 +32,11 @@ export function createUrlImportController(store: AppStore) {
     selectedIds.set(new Set<string>());
     loading.set(false);
     error.set(null);
-    report.set(null);
     invalidation = urlImportSession.discard();
-    void invalidation.catch((failure) => store.notify("error", store.errorText(toAppError(failure))));
+    void invalidation.catch((failure) => {
+      const message = store.errorText(toAppError(failure));
+      store.notify({ tone: "error", title: store.text("operation.kind.import_url"), message });
+    });
   }
 
   async function discover(): Promise<void> {
@@ -46,7 +46,6 @@ export function createUrlImportController(store: AppStore) {
     discovery.set(null);
     selectedIds.set(new Set<string>());
     error.set(null);
-    report.set(null);
     loading.set(true);
     try {
       await invalidation;
@@ -73,10 +72,9 @@ export function createUrlImportController(store: AppStore) {
   }
 
   function settle(snapshot: OperationTerminal<LocalImportReport>): void {
-    const { report: result, tone } = settledImport(snapshot, submitted);
-    report.set(result);
+    const result = settledImport(snapshot, submitted);
     selectedIds.set(new Set<string>());
-    store.notify(tone, summarizeImport(result, store.text));
+    reportImport(result, store, "import_url");
     discovery.set(urlImportSession.snapshot());
     submitted = [];
     pendingId.set(null);
@@ -87,7 +85,6 @@ export function createUrlImportController(store: AppStore) {
     if (busy() || session === null || selected().length === 0) return;
     submitted = selected();
     const ids = submitted.map((candidate) => candidate.id);
-    report.set(null);
     pendingId.set(
       store.startOperation({
         kind: "import_url",
@@ -97,11 +94,6 @@ export function createUrlImportController(store: AppStore) {
     );
   }
 
-  function cancel(): void {
-    const id = pendingId();
-    if (id !== null) store.cancelOperation(id);
-  }
-
   return { query, discovery, candidates, selectedIds, selected, allSelected, someSelected, loading,
-    error, pendingId, report, reportOpen, busy, summary, editQuery, discover, toggle, toggleAll, importSelected, cancel };
+    error, pendingId, busy, editQuery, discover, toggle, toggleAll, importSelected };
 }

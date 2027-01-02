@@ -1,4 +1,4 @@
-import type { JSX } from "nsh";
+import type { JSX, StyleProp, ViewStyle } from "nsh";
 import { Popover as BasePopover, type Align, type Placement } from "nsh/base";
 import { cx } from "./cx";
 
@@ -17,6 +17,7 @@ export interface PopoverProps {
   variant?: "default" | "raised";
   /** Layout classes only: width, overflow or maximum height. */
   class?: string;
+  style?: StyleProp<ViewStyle>;
 }
 
 const paddingClass = { none: "p-0", sm: "p-1", md: "p-2" };
@@ -40,6 +41,7 @@ export function Popover(props: PopoverProps) {
         props.class,
       )}
       popupStartingClass={props.variant === "raised" ? "translate-y-2 scale-95 opacity-0" : "scale-95 opacity-0"}
+      popupStyle={props.style}
       popupEndingClass={props.variant === "raised" ? "translate-y-1 scale-95 opacity-0" : "scale-95 opacity-0"}
       trigger={props.trigger}
     >

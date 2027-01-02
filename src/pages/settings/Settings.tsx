@@ -1,10 +1,9 @@
 import { Scroll, View } from "nsh";
-import { CircleAlert, CircleCheck, Database, Globe, Palette, X } from "nsh-icon-lucide";
+import { CircleAlert, CircleCheck, Database, Globe, Palette } from "nsh-icon-lucide";
 import {
   Banner,
   Button,
   Icon,
-  IconButton,
   Label,
   Modal,
   Page,
@@ -67,18 +66,6 @@ export function SettingsPage(props: { store: AppStore }) {
       <Scroll class="flex-1">
         <View class="flex-row justify-center">
           <View class="flex-1 max-w-[720px] gap-4 px-6 pt-5 pb-6">
-            <If when={c.saveError()}>
-              {(message) => (
-                <Banner tone="danger" message={message()} testID="settings-save-error">
-                  <IconButton
-                    icon={X}
-                    label={text("common.close")}
-                    onPress={c.dismissSaveError}
-                  />
-                </Banner>
-              )}
-            </If>
-
             <Section icon={Palette} title={text("settings.appearance.title")}>
               <SettingRow label={text("settings.language")}>
                 <Segmented
@@ -126,6 +113,13 @@ export function SettingsPage(props: { store: AppStore }) {
                       <Label variant="caption" tone="muted">
                         {text("settings.proxy.urlHint")}
                       </Label>
+                      <If when={c.proxyUrlError()}>
+                        {(message) => (
+                          <Label variant="caption" tone="danger" testID="settings-proxy-url-error">
+                            {message()}
+                          </Label>
+                        )}
+                      </If>
                     </View>
                   </SettingRow>
                 )}

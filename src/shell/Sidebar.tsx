@@ -3,7 +3,6 @@ import { Bot, Download, Folder, Library, Package, Settings } from "nsh-icon-luci
 import { Icon, Label, NavList, NavRow } from "../components/ui";
 import type { MessageKey } from "../i18n";
 import type { AppStore } from "../store";
-import { OperationsIndicator } from "./OperationsIndicator";
 import { PresetSection } from "./PresetSection";
 
 /** The pages the app has. */
@@ -28,9 +27,6 @@ const navEntries: NavEntry[] = [
   { page: "agents", icon: Folder, label: "nav.agents" },
   { page: "settings", icon: Settings, label: "nav.settings" },
 ];
-
-/** The Operations indicator's button: a text line, its padding and its border. */
-const OPERATIONS_PLACEHOLDER_CLASS = "min-h-[38px] shrink-0";
 
 export interface SidebarProps {
   store: AppStore;
@@ -86,10 +82,6 @@ export function Sidebar(props: SidebarProps) {
         </View>
       </View>
 
-      {/* The queue's place at the foot of the sidebar stays taken while nothing runs. */}
-      <View class={OPERATIONS_PLACEHOLDER_CLASS}>
-        <OperationsIndicator store={props.store} />
-      </View>
     </View>
   );
 }

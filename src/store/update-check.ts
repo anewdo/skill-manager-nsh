@@ -23,6 +23,8 @@ export interface UpdateCheckTimers {
   cancel(handle: number): void;
 }
 
+export type StartupUpdateProgress = { done: number; total: number };
+
 export interface UpdateCheckSchedulerOptions {
   settings(): Settings | null;
   skills(): readonly InstalledSkill[];
@@ -35,6 +37,8 @@ export interface UpdateCheckSchedulerOptions {
     run: (context: OperationContext) => Promise<CheckUpdatesReport>,
     onEvent: (event: OperationEvent) => void,
   ): BackgroundRun<CheckUpdatesReport>;
+  onStartupUpdates(count: number): void;
+  onStartupProgress(progress: StartupUpdateProgress | null): void;
   timers?: UpdateCheckTimers;
 }
 
@@ -80,6 +84,20 @@ export function createUpdateCheckScheduler(
   let startupReadyAt: number | null = null;
   let batchNotBefore = 0;
   let activeRun: BackgroundRun<CheckUpdatesReport> | null = null;
+  let startupPending: Set<string> | null = null;
+  let startupAvailable = 0;
+  let startupTotal = 0;
+  let startupProgress: StartupUpdateProgress | null = null;
+
+  function syncStartupProgress(): void {
+    if (startupPending?.size === 0) startupPending = null;
+    const next = startupPending !== null && startupTotal > 0
+      ? { done: startupTotal - startupPending.size, total: startupTotal }
+      : null;
+    if (next?.done === startupProgress?.done && next?.total === startupProgress?.total) return;
+    startupProgress = next;
+    options.onStartupProgress(next);
+  }
 
   function clearTimer(): void {
     if (timer !== null) {
@@ -104,7 +122,9 @@ export function createUpdateCheckScheduler(
   ): void {
     const now = timers.now();
     const reported = new Set<string>();
+    const previousAvailable = startupAvailable;
     for (const item of report.checked) {
+      if (startupPending?.delete(item.id) && item.update_state === "available") startupAvailable++;
       reported.add(item.id);
       const previous = ledger.get(item.id);
       const checkedAt =
@@ -117,7 +137,9 @@ export function createUpdateCheckScheduler(
         lastAttemptAt: item.checked_at,
       });
     }
+    if (startupAvailable > previousAvailable) options.onStartupUpdates(startupAvailable);
     for (const failure of report.failed) {
+      startupPending?.delete(failure.id);
       logError(failure.error, `update-check skill=${failure.id}`);
       reported.add(failure.id);
       const previous = ledger.get(failure.id);
@@ -134,6 +156,7 @@ export function createUpdateCheckScheduler(
       if (reported.has(id)) {
         continue;
       }
+      startupPending?.delete(id);
       const previous = ledger.get(id);
       ledger.set(id, {
         checkedAt: Math.max(previous?.checkedAt ?? 0, runStartedAt),
@@ -146,6 +169,7 @@ export function createUpdateCheckScheduler(
   function recordBatchFailure(ids: readonly string[], at: number): void {
     const retryAt = at + FAILURE_RETRY_MS;
     for (const id of ids) {
+      startupPending?.delete(id);
       const previous = ledger.get(id);
       ledger.set(id, {
         checkedAt: previous?.checkedAt ?? null,
@@ -162,7 +186,13 @@ export function createUpdateCheckScheduler(
     const refresh: { promise: Promise<void> | null } = { promise: null };
     try {
       const handle = options.runBackground(
-        (context) => options.runCheck(ids, context),
+        (context) => {
+          if (startupPending !== null && startupTotal === 0) {
+            startupTotal = startupPending.size;
+            syncStartupProgress();
+          }
+          return options.runCheck(ids, context);
+        },
         (event) => {
           if (event.type === "library-metadata-changed") {
             refresh.promise = options.refreshSkills();
@@ -189,6 +219,7 @@ export function createUpdateCheckScheduler(
     } finally {
       activeRun = null;
       running = false;
+      syncStartupProgress();
       void reconcile();
     }
   }
@@ -201,6 +232,8 @@ export function createUpdateCheckScheduler(
     }
     const current = options.settings();
     if (current === null || !current.autoCheckUpdates) {
+      startupPending = null;
+      syncStartupProgress();
       activeRun?.cancel();
       return;
     }
@@ -220,25 +253,31 @@ export function createUpdateCheckScheduler(
     }
     const latest = options.settings();
     if (latest === null || !latest.autoCheckUpdates) {
+      startupPending = null;
+      syncStartupProgress();
       activeRun?.cancel();
       return;
     }
     const currentSkills = options.skills();
     pruneLedger(currentSkills);
     const now = timers.now();
-    const plan = planUpdateChecks(
-      currentSkills,
-      latest.updateCheckIntervalHours,
-      now,
-      ledger,
-      Math.max(startupReadyAt ?? 0, batchNotBefore),
-    );
-    if (plan.ids.length > 0) {
+    const plan = planUpdateChecks(currentSkills, latest.updateCheckIntervalHours, now, ledger);
+    // 启动时到期的条目可能已被手动检查、删除，或因失败进入退避期。
+    if (startupPending !== null) {
+      const due = new Set(plan.ids);
+      for (const id of startupPending) {
+        if (!due.has(id)) startupPending.delete(id);
+      }
+      syncStartupProgress();
+    }
+    const notBefore = Math.max(startupReadyAt ?? 0, batchNotBefore);
+    if (plan.ids.length > 0 && now >= notBefore) {
       void run(plan.ids.slice(0, MAX_CHECKS_PER_BATCH));
       return;
     }
-    if (plan.nextAt !== null) {
-      const delay = Math.max(0, plan.nextAt - now);
+    const dueAt = plan.ids.length > 0 ? now : plan.nextAt;
+    if (dueAt !== null) {
+      const delay = Math.max(dueAt, notBefore) - now;
       timer = timers.schedule(() => {
         timer = null;
         void reconcile();
@@ -257,6 +296,10 @@ export function createUpdateCheckScheduler(
           return;
         }
         ready = true;
+        const current = options.settings();
+        if (current?.autoCheckUpdates) {
+          startupPending = new Set(planUpdateChecks(options.skills(), current.updateCheckIntervalHours, timers.now()).ids);
+        }
         startupReadyAt = timers.now() + STARTUP_DELAY_MS;
         void reconcile();
       };
@@ -268,10 +311,6 @@ export function createUpdateCheckScheduler(
       }
       ledger.clear();
       batchNotBefore = 0;
-      const current = options.settings();
-      if (current === null || !current.autoCheckUpdates) {
-        activeRun?.cancel();
-      }
       void reconcile();
     },
     queueBusyChanged(busy) {

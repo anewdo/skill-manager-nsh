@@ -12,6 +12,7 @@ export interface DrawerProps {
   closeLabel: string;
   /** The user asked to close it: set `open` to false. */
   onClose: () => void;
+  onClosed?: () => void;
   /** Its content, under the header. */
   children?: JSX.Element;
   footer?: JSX.Element;
@@ -27,6 +28,7 @@ export function Drawer(props: DrawerProps) {
       closeOnBackdropPress
       accessibilityLabel={props.title}
       popupClass="h-full w-[460px] border-l border-border bg-popover shadow-overlay"
+      popupStyle={{ maxWidth: "100%" }}
       backdropClass="bg-overlay"
       footerClass="border-t border-border bg-popover px-4 py-3"
       footer={props.footer}
@@ -35,6 +37,7 @@ export function Drawer(props: DrawerProps) {
           props.onClose();
         }
       }}
+      onClose={props.onClosed}
     >
       <View class="h-full gap-3 p-4">
         <View class="flex-row items-start gap-3">

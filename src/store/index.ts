@@ -1,6 +1,5 @@
 import { AgentsNative, PresetsNative, StoreNative, TasksNative, type DataDirectory } from "skills-manager-nsh-native";
 import { computed, setColorScheme, signal, type Signal } from "nsh";
-import type { ToastMessage, ToastTone } from "../components/ui";
 import { computeAgentSummaries, loadAgentAdapters } from "../lib/agents";
 import * as api from "../lib/api";
 import { busyDeploymentAgents, loadDeploymentSummary } from "../lib/deploy";
@@ -44,8 +43,9 @@ import type {
   SkillDetail,
 } from "../lib/types";
 import { createDownloads, type Downloads } from "./downloads";
-import { createToasts } from "./toasts";
-import { createUpdateCheckScheduler, type UpdateCheckScheduler } from "./update-check";
+import { createToasts, type ToastMessage, type ToastTone } from "./toasts";
+import { createNotifications, type AppNotification, type NotificationInput } from "./notifications";
+import { createUpdateCheckScheduler, type StartupUpdateProgress, type UpdateCheckScheduler } from "./update-check";
 
 export type TextFn = (key: MessageKey, params?: MessageParams) => string;
 
@@ -85,7 +85,10 @@ export interface AppStore {
   /** 排队或运行中的部署写任务涉及的全部 Agent。 */
   readonly agentDeploymentPending: () => ReadonlySet<string>;
   readonly updatingSkillIds: () => ReadonlySet<string>;
-  readonly toasts: Signal<ToastMessage[]>;
+  readonly toastMessage: () => ToastMessage | null;
+  readonly notifications: () => readonly AppNotification[];
+  readonly retryingNotifications: () => ReadonlySet<string>;
+  readonly startupUpdateProgress: () => StartupUpdateProgress | null;
   readonly downloads: Downloads;
   /** A message in the language of the settings; reactive. */
   readonly text: TextFn;
@@ -123,15 +126,11 @@ export interface AppStore {
     membership?: PresetSyncState["membership"],
   ): string | null;
   startInstall(source: SkillSource, label: OperationLabel, preview?: SkillPreview): void;
-  /** 释放市场安装失败项，再按其来源重试。 */
-  retryOperation(id: string): void;
   cancelOperation(id: string): void;
-  notify(tone: ToastTone, message: string): void;
-  dismissToast(id: string): void;
-  /** Hold the toasts' timeouts while the stack is expanded under the pointer. */
-  setToastsExpanded(expanded: boolean): void;
-  /** Escape or the back button: dismiss the newest toast. */
-  dismissNewestToast(): void;
+  toast(tone: ToastTone, message: string, durationMs?: number): void;
+  notify(input: NotificationInput): void;
+  dismissNotification(id: string): void;
+  clearNotifications(): void;
 }
 
 /** The app's shared state: settings, the skill library and operations. */
@@ -156,6 +155,9 @@ export function createAppStore(): AppStore {
   const selectedAgentKey = signal<string | null>(null);
   const agentVisibilityPending = signal<ReadonlySet<string>>(new Set());
   const toasts = createToasts();
+  const notifications = createNotifications();
+  const startupUpdateProgress = signal<StartupUpdateProgress | null>(null);
+  let startupUpdateNotificationId: string | null = null;
   let downloads: Downloads;
   let autoUpdates: UpdateCheckScheduler | null = null;
   const queue = createOperationQueue({
@@ -176,7 +178,7 @@ export function createAppStore(): AppStore {
     onCancelFailed: (error) => notifyFailure(error),
     onNetworkBusyChange: (busy) => autoUpdates?.queueBusyChanged(busy),
   });
-  downloads = createDownloads(queue.operations, queue.dismissFailed);
+  downloads = createDownloads(queue.operations);
   const pendingOperations = computed(() => activeQueueOperations(downloads.queue()));
   const installedSources = computed(() => installedSourceIndex(skills()));
   const pendingInstalls = computed(() => {
@@ -200,6 +202,20 @@ export function createAppStore(): AppStore {
     refreshSkills: () => refreshSkills(),
     runCheck: (ids, context) => checkUpdates(ids, context, { recordFailures: false }),
     runBackground: (run, onEvent) => queue.runBackground(run, onEvent),
+    onStartupProgress: startupUpdateProgress.set,
+    onStartupUpdates: (count) => {
+      const input: NotificationInput = {
+        tone: "info",
+        title: text("settings.update.autoCheck"),
+        message: text("notification.updatesAvailable", { count }),
+      };
+      if (startupUpdateNotificationId === null) {
+        startupUpdateNotificationId = notifications.push(input);
+      } else {
+        // 用户清除后保留本轮 ID，后续批次只更新仍在列表中的通知。
+        notifications.update(startupUpdateNotificationId, input);
+      }
+    },
   });
 
   let started = false;
@@ -224,7 +240,7 @@ export function createAppStore(): AppStore {
   }
 
   function notifyFailure(error: unknown): void {
-    toasts.push("error", errorText(toAppError(error)));
+    notifications.push({ tone: "error", title: text("operation.failed"), message: errorText(toAppError(error)) });
   }
 
   /** 元数据刷新等待在途本地刷新，避免覆盖新发现的缺失状态。 */
@@ -519,6 +535,7 @@ export function createAppStore(): AppStore {
   }
 
   async function updateAgent(key: string, patch: AgentPatch): Promise<void> {
+    const name = patch.displayName ?? agents().find((agent) => agent.key === key)?.display_name ?? key;
     const result = await queue.runWithWriteLock(() => {
       ensureAgentIdle(key);
       return api.updateAgent(key, patch);
@@ -526,10 +543,11 @@ export function createAppStore(): AppStore {
     await refreshAgents();
     await refreshDeployments();
     await refreshPresets();
-    reportReleaseFailures(result.warnings);
+    reportAgentChange(name, result.warnings, "agents.updated");
   }
 
   async function deleteAgent(key: string): Promise<void> {
+    const name = agents().find((agent) => agent.key === key)?.display_name ?? key;
     const result = await queue.runWithWriteLock(() => {
       ensureAgentIdle(key);
       return AgentsNative.delete(key);
@@ -537,7 +555,7 @@ export function createAppStore(): AppStore {
     await refreshAgents();
     await refreshDeployments();
     await refreshPresets();
-    reportReleaseFailures(result.warnings);
+    reportAgentChange(name, result.warnings, "agents.deleted");
   }
 
   function ensureAgentIdle(key: string): void {
@@ -548,11 +566,17 @@ export function createAppStore(): AppStore {
     }
   }
 
-  /** A site an old Agent directory still holds; the user has to remove it. */
-  function reportReleaseFailures(failures: ReleaseFailure[]): void {
-    for (const failure of failures) {
-      toasts.push("warning", text("agents.releaseFailed", { path: failure.path }));
+  function reportAgentChange(name: string, failures: ReleaseFailure[], successKey: MessageKey): void {
+    if (failures.length === 0) {
+      toasts.push("success", text(successKey, { name }));
+      return;
     }
+    notifications.push({
+      tone: "warning",
+      title: text(successKey, { name }),
+      message: text("agents.releaseFailures"),
+      details: [...new Set(failures.map((failure) => failure.path))],
+    });
   }
 
   async function setAllAgentsVisible(visible: boolean): Promise<void> {
@@ -584,7 +608,7 @@ export function createAppStore(): AppStore {
       setColorScheme(value.theme);
       autoUpdates?.settingsChanged();
       if (interval !== loaded.updateCheckIntervalHours) {
-        toasts.push("warning", text("settings.update.intervalInvalid"));
+        notifications.push({ tone: "info", title: text("notification.attention"), message: text("settings.update.intervalInvalid") });
       }
     } catch (error) {
       settingsError.set(toAppError(error));
@@ -601,9 +625,11 @@ export function createAppStore(): AppStore {
     downloads.start();
     const settingsLoaded = loadSettings();
     if (directory.relinkPending || directory.pending !== null) {
-      void settingsLoaded.then(() => toasts.push("warning", text(
-        directory.relinkPending ? "settings.data.relinkPending" : "settings.data.failed",
-      )));
+      void settingsLoaded.then(() => notifications.push({
+        tone: "warning", title: text("notification.attention"), message: text(
+          directory.relinkPending ? "settings.data.relinkPending" : "settings.data.failed",
+        ),
+      }));
     }
     settingsReady = settingsLoaded;
     const skillsLoaded = refreshLibrary();
@@ -694,15 +720,12 @@ export function createAppStore(): AppStore {
     });
   }
 
-  function retryOperation(id: string): void {
-    const snapshot = queue.operation(id);
-    if (snapshot?.state === "failed" && snapshot.installSource !== undefined && snapshot.label !== undefined) {
-      startInstall(snapshot.installSource, snapshot.label);
-    }
-  }
-
   /** Reports an install that reached a terminal state and stops tracking it. */
-  function settleInstall(snapshot: OperationTerminal<InstallResult>): void {
+  function settleInstall(
+    snapshot: OperationTerminal<InstallResult>, source: SkillSource, label: OperationLabel,
+    notificationId?: string,
+  ): void {
+    if (notificationId !== undefined) notifications.setRetrying(notificationId, false);
     if (snapshot.state === "cancelled") {
       toasts.push("info", text("common.cancelled"));
       return;
@@ -710,40 +733,45 @@ export function createAppStore(): AppStore {
     if (snapshot.state === "failed") {
       const error = snapshot.error;
       const conflictId = conflictSkillId(error);
-      if (conflictId === null) {
-        notifyFailure(error);
-        return;
-      }
       const existing = skills().find((item) => item.id === conflictId);
-      toasts.push(
-        "warning",
-        text("install.conflict", { name: existing?.displayName ?? conflictId }),
-      );
+      let id = notifications.list().some((entry) => entry.id === notificationId) ? notificationId : undefined;
+      const input: NotificationInput = {
+        sourceKeys: sourceIdentityKeys(source),
+        tone: conflictId === null ? "error" : "warning",
+        title: text("notification.installFailed", { name: label.name }),
+        message: conflictId === null ? errorText(error) : text("install.conflict", { name: existing?.displayName ?? conflictId }),
+        retry: conflictId === null ? () => {
+          if (notifications.list().some((entry) => entry.id === id)) startInstall(source, label);
+        } : undefined,
+      };
+      if (id === undefined) id = notifications.push(input);
+      else notifications.update(id, input);
       return;
     }
+    if (notificationId !== undefined) notifications.dismiss(notificationId);
     const result = snapshot.result;
     const name = result.displayName;
     skills.set([...skills().filter((skill) => skill.id !== result.id), result]);
-    toasts.push("success", text("install.succeeded", { name }));
     if (result.unmanaged_copy) {
       toasts.push(
         "info",
         text("install.unmanagedCopy", {
           copy: result.unmanaged_copy,
           installed: result.rootRelpath,
-        }),
+        }), 4000,
       );
+    } else {
+      toasts.push("success", text("install.succeeded", { name }));
     }
   }
 
   function startInstall(source: SkillSource, label: OperationLabel, preview?: SkillPreview): void {
     const keys = sourceIdentityKeys(source);
-    for (const operation of Object.values(queue.operations())) {
-      if (operation.state !== "failed" || operation.installSource === undefined ||
-        !sourceIdentityKeys(operation.installSource).some((key) => keys.includes(key))) continue;
-      downloads.dismiss(operation.id);
-    }
-    if (installStatus(source) !== "available") return;
+    const previous = notifications.list().find((entry) => entry.sourceKeys?.some((key) => keys.includes(key)));
+    const status = installStatus(source);
+    if (status === "installed" && previous !== undefined) notifications.dismiss(previous.id);
+    if (status !== "available") return;
+    if (previous !== undefined) notifications.setRetrying(previous.id, true);
     const retained = retainMarketInstall(source, preview);
     startOperation({
       kind: "install",
@@ -752,7 +780,7 @@ export function createAppStore(): AppStore {
       run: (task) => installFromSource(retained.source, task, retained.lease),
       onTerminal: (snapshot) => {
         retained.lease?.release();
-        settleInstall(snapshot);
+        settleInstall(snapshot, retained.source, label, previous?.id);
       },
     });
   }
@@ -783,7 +811,10 @@ export function createAppStore(): AppStore {
     agentVisibilityPending,
     agentDeploymentPending,
     updatingSkillIds,
-    toasts: toasts.list,
+    toastMessage: toasts.message,
+    notifications: notifications.list,
+    retryingNotifications: notifications.retrying,
+    startupUpdateProgress,
     downloads,
     text,
     errorText,
@@ -811,11 +842,10 @@ export function createAppStore(): AppStore {
     startOperation,
     startPresetOperation,
     startInstall,
-    retryOperation,
     cancelOperation,
-    notify: toasts.push,
-    dismissToast: toasts.dismiss,
-    setToastsExpanded: toasts.setExpanded,
-    dismissNewestToast: toasts.dismissNewest,
+    toast: toasts.push,
+    notify: (input) => { notifications.push(input); },
+    dismissNotification: notifications.dismiss,
+    clearNotifications: notifications.clear,
   };
 }
